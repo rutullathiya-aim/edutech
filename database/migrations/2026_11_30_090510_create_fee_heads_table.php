@@ -23,6 +23,7 @@ return new class extends Migration
             $table->timestamps();
 
             $table->unique(['school_id', 'name'], 'fh_school_name_unique');
+            $table->unique(['school_id', 'code'], 'fh_school_code_unique');
             $table->unique(['school_id', 'id'], 'fh_school_id_unique');
             $table->index(['school_id', 'sort_order'], 'fh_school_sort_index');
 

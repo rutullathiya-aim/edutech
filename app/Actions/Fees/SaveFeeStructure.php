@@ -4,12 +4,14 @@ namespace App\Actions\Fees;
 
 use App\Actions\Fees\Concerns\AuthorizesLockedFeeActions;
 use App\Actions\Fees\Data\SaveFeeStructureResult;
+use App\Enums\FeeChargeKind;
 use App\Models\AcademicYear;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
 use App\Models\FeeStructureLine;
 use App\Models\Grade;
 use App\Models\User;
+use App\Support\Money;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
@@ -63,6 +65,12 @@ class SaveFeeStructure
                 ]);
             }
 
+            if ($amountPaise > Money::MAX_LINE_PAISE) {
+                throw ValidationException::withMessages([
+                    "lines.{$index}" => __('Fee amount cannot exceed :max.', ['max' => Money::format(Money::MAX_LINE_PAISE)]),
+                ]);
+            }
+
             $key = "{$headId}|{$installmentId}";
 
             if (isset($submittedMap[$key])) {
@@ -96,6 +104,32 @@ class SaveFeeStructure
             if ($lockedYear->isClosed()) {
                 throw ValidationException::withMessages([
                     'academic_year_id' => __('Fee structure cannot be changed for a closed academic year.'),
+                ]);
+            }
+
+            $chargeStats = DB::table('fee_charges as fc')
+                ->join('enrollments as e', static function ($join): void {
+                    $join->on('e.id', '=', 'fc.enrollment_id')
+                        ->on('e.school_id', '=', 'fc.school_id');
+                })
+                ->join('sections as s', static function ($join): void {
+                    $join->on('s.id', '=', 'e.section_id')
+                        ->on('s.school_id', '=', 'fc.school_id');
+                })
+                ->where('fc.school_id', $school->id)
+                ->where('fc.academic_year_id', $lockedYear->id)
+                ->where('s.grade_id', $lockedGrade->id)
+                ->where('fc.kind', FeeChargeKind::Structure->value)
+                ->whereNull('fc.cancelled_at')
+                ->selectRaw('COUNT(*) as total_count, COALESCE(SUM(CASE WHEN fc.paid_paise > 0 THEN 1 ELSE 0 END), 0) as paid_count')
+                ->first();
+
+            $totalStructureCharges = (int) ($chargeStats->total_count ?? 0);
+            $paidStructureCharges = (int) ($chargeStats->paid_count ?? 0);
+
+            if ($paidStructureCharges > 0) {
+                throw ValidationException::withMessages([
+                    'lines' => __('Cannot edit fee structure once payments have been recorded against charges for this grade and year.'),
                 ]);
             }
 
@@ -213,7 +247,7 @@ class SaveFeeStructure
                 newTotalPaise: $newTotalPaise,
                 lineCount: count($positiveSubmitted),
                 changed: $changed,
-                hasUnpaidStructureCharges: false,
+                hasUnpaidStructureCharges: $totalStructureCharges > 0,
             );
         });
     }

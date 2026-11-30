@@ -29,15 +29,24 @@ class DeleteFeeInstallment
 
         Gate::forUser($actor)->authorize('delete', $feeInstallment);
 
-        DB::transaction(function () use ($actor, $school, $feeInstallment): void {
-            $lockedInstallment = FeeInstallment::query()
-                ->whereKey($feeInstallment->id)
+        $academicYearId = FeeInstallment::query()
+            ->whereKey($feeInstallment->id)
+            ->value('academic_year_id');
+
+        if (! is_string($academicYearId)) {
+            throw (new ModelNotFoundException)->setModel(FeeInstallment::class, [$feeInstallment->id]);
+        }
+
+        DB::transaction(function () use ($actor, $school, $academicYearId, $feeInstallment): void {
+            $lockedYear = AcademicYear::query()
+                ->where('school_id', $school->id)
+                ->whereKey($academicYearId)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $lockedYear = AcademicYear::query()
-                ->where('school_id', $school->id)
-                ->whereKey($lockedInstallment->academic_year_id)
+            $lockedInstallment = FeeInstallment::query()
+                ->where('academic_year_id', $lockedYear->id)
+                ->whereKey($feeInstallment->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -52,6 +61,12 @@ class DeleteFeeInstallment
             if ($lockedInstallment->structureLines()->exists()) {
                 throw ValidationException::withMessages([
                     'fee_installment' => __('This instalment is referenced in a grade fee structure. Clear its fee amounts first.'),
+                ]);
+            }
+
+            if ($lockedInstallment->feeCharges()->exists()) {
+                throw ValidationException::withMessages([
+                    'fee_installment' => __('This instalment already has student fee charges and cannot be deleted.'),
                 ]);
             }
 

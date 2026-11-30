@@ -10,6 +10,11 @@ use InvalidArgumentException;
 class Money
 {
     /**
+     * Maximum single fee structure line, override, concession, or late fee amount (₹10,00,000.00 = 10 lakh rupees).
+     */
+    public const int MAX_LINE_PAISE = 100_000_000;
+
+    /**
      * Words for numbers 0 through 19.
      *
      * @var array<int, string>
@@ -74,7 +79,7 @@ class Money
 
         $rupeesRaw = $parts[0];
 
-        if (preg_match('/^(?:\d+|\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)$/', $rupeesRaw) !== 1) {
+        if (preg_match('/^(?:\d+|\d{1,2}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)$/', $rupeesRaw) !== 1) {
             throw new InvalidArgumentException('Amount must be a non-negative rupee number.');
         }
 

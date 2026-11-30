@@ -113,6 +113,19 @@ class SaveFeeHead
                 ]);
             }
 
+            $codeExists = FeeHead::query()
+                ->whereRaw('LOWER(code) = ?', [mb_strtolower($normalizedCode)])
+                ->when($lockedHead instanceof FeeHead, static function ($query) use ($lockedHead): void {
+                    $query->where('id', '!=', $lockedHead->id);
+                })
+                ->exists();
+
+            if ($codeExists) {
+                throw ValidationException::withMessages([
+                    'code' => __('A fee head with this code already exists in this school.'),
+                ]);
+            }
+
             if ($lockedHead instanceof FeeHead) {
                 $oldValues = [
                     'name' => $lockedHead->name,

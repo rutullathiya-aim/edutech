@@ -7,6 +7,7 @@ use App\Actions\Students\Import\StudentImportColumns;
 use App\Models\AcademicYear;
 use App\Models\FeeInstallment;
 use App\Models\User;
+use App\Support\Money;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -62,19 +63,20 @@ class SaveFeeInstallment
             ],
             [
                 'name' => ['required', 'string', 'max:60'],
-                'due_date' => ['required', 'date'],
+                'due_date' => ['required', 'date_format:Y-m-d'],
                 'grace_days' => ['integer', 'min:0', 'max:365'],
-                'late_fee_paise' => ['integer', 'min:0'],
+                'late_fee_paise' => ['integer', 'min:0', 'max:'.Money::MAX_LINE_PAISE],
                 'sort_order' => ['integer', 'min:1', 'max:65535'],
             ],
             [
                 'name.required' => __('Please enter an instalment name.'),
                 'name.max' => __('Instalment name may not exceed 60 characters.'),
                 'due_date.required' => __('Please enter a due date.'),
-                'due_date.date' => __('Please enter a valid due date.'),
+                'due_date.date_format' => __('Please enter a valid due date in YYYY-MM-DD format.'),
                 'grace_days.min' => __('Grace days cannot be negative.'),
                 'grace_days.max' => __('Grace days may not exceed 365.'),
                 'late_fee_paise.min' => __('Late fee cannot be negative.'),
+                'late_fee_paise.max' => __('Late fee cannot exceed :max.', ['max' => Money::format(Money::MAX_LINE_PAISE)]),
                 'sort_order.min' => __('Sort order must be at least 1.'),
             ],
         )->validate();
@@ -85,7 +87,14 @@ class SaveFeeInstallment
             ]);
         }
 
-        $parsedDueDate = CarbonImmutable::parse($rawDate)->startOfDay();
+        $parsedDueDate = CarbonImmutable::createFromFormat('!Y-m-d', $rawDate);
+
+        if (! $parsedDueDate instanceof CarbonImmutable) {
+            throw ValidationException::withMessages([
+                'due_date' => __('Please enter a valid due date in YYYY-MM-DD format.'),
+            ]);
+        }
+
         $dueDateStr = $parsedDueDate->toDateString();
 
         return DB::transaction(function () use (
@@ -127,6 +136,25 @@ class SaveFeeInstallment
                 throw ValidationException::withMessages([
                     'academic_year_id' => __('Cannot modify instalments in a closed academic year.'),
                 ]);
+            }
+
+            if ($lockedInstallment instanceof FeeInstallment) {
+                $dueDateChanged = $lockedInstallment->due_date->toDateString() !== $dueDateStr;
+                $sortOrderChanged = $lockedInstallment->sort_order !== $sortOrder;
+
+                if (($dueDateChanged || $sortOrderChanged) && $lockedInstallment->feeCharges()->exists()) {
+                    $freezeErrors = [];
+
+                    if ($dueDateChanged) {
+                        $freezeErrors['due_date'] = __('Due date cannot be changed once fee charges exist for this instalment.');
+                    }
+
+                    if ($sortOrderChanged) {
+                        $freezeErrors['sort_order'] = __('Sort order cannot be changed once fee charges exist for this instalment.');
+                    }
+
+                    throw ValidationException::withMessages($freezeErrors);
+                }
             }
 
             if (

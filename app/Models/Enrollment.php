@@ -153,6 +153,36 @@ class Enrollment extends Model
     }
 
     /**
+     * Get all concessions assigned to this enrollment.
+     *
+     * @return HasMany<EnrollmentConcession, $this>
+     */
+    public function concessions(): HasMany
+    {
+        return $this->hasMany(EnrollmentConcession::class);
+    }
+
+    /**
+     * Get all optional fee heads assigned to this enrollment.
+     *
+     * @return HasMany<EnrollmentOptionalHead, $this>
+     */
+    public function optionalHeads(): HasMany
+    {
+        return $this->hasMany(EnrollmentOptionalHead::class);
+    }
+
+    /**
+     * Get all fee charges generated or added for this enrollment.
+     *
+     * @return HasMany<FeeCharge, $this>
+     */
+    public function feeCharges(): HasMany
+    {
+        return $this->hasMany(FeeCharge::class);
+    }
+
+    /**
      * Determine whether this enrollment is active.
      */
     public function isActive(): bool

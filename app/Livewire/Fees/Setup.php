@@ -4,12 +4,18 @@ namespace App\Livewire\Fees;
 
 use App\Actions\Fees\DeleteFeeHead;
 use App\Actions\Fees\DeleteFeeInstallment;
+use App\Actions\Fees\GenerateFeeCharges;
+use App\Actions\Fees\SaveConcessionType;
 use App\Actions\Fees\SaveFeeHead;
 use App\Actions\Fees\SaveFeeInstallment;
 use App\Actions\Fees\SaveFeeStructure;
+use App\Actions\Fees\SetConcessionTypeActive;
 use App\Actions\Fees\SetFeeHeadActive;
+use App\Enums\ConcessionKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Models\AcademicYear;
+use App\Models\ConcessionType;
+use App\Models\FeeCharge;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
 use App\Models\FeeStructureLine;
@@ -32,6 +38,7 @@ use Livewire\Component;
  * @property-read Collection<int, AcademicYear> $academicYears
  * @property-read Collection<int, Grade> $activeGrades
  * @property-read Collection<int, FeeHead> $feeHeads
+ * @property-read Collection<int, ConcessionType> $concessionTypes
  * @property-read Collection<int, FeeInstallment> $installments
  * @property-read Collection<int, FeeStructureLine> $structureLines
  * @property-read Collection<int, FeeHead> $gridHeads
@@ -85,6 +92,40 @@ class Setup extends Component
 
     public int|string $installmentSortOrder = 1;
 
+    #[Locked]
+    public ?string $editingConcessionId = null;
+
+    public bool $showConcessionModal = false;
+
+    public string $concessionName = '';
+
+    public string $concessionKind = ConcessionKind::Percent->value;
+
+    public string $concessionValueInput = '';
+
+    /**
+     * Fee head ULIDs covered by the concession form.
+     *
+     * @var list<string>
+     */
+    public array $concessionFeeHeadIds = [];
+
+    public bool $concessionIsActive = true;
+
+    public bool $showGenerateModal = false;
+
+    public string $generateScope = 'all';
+
+    public int $previewChargesCount = 0;
+
+    public int $previewStudentsCount = 0;
+
+    public int $previewGrossPaise = 0;
+
+    public int $previewConcessionPaise = 0;
+
+    public int $previewNetPaise = 0;
+
     /**
      * Authorize Fee setup access and initialize default year, grade, and structure grid inputs.
      */
@@ -102,11 +143,13 @@ class Setup extends Component
     }
 
     /**
-     * Switch cleanly between Fee structure, Fee heads, and Instalments tabs.
+     * Switch cleanly between Fee structure, Fee heads, Instalments, and Concessions tabs.
      */
     public function setTab(string $tab): void
     {
-        $this->activeTab = in_array($tab, ['structure', 'heads', 'installments'], true) ? $tab : 'structure';
+        $this->activeTab = in_array($tab, ['structure', 'heads', 'installments', 'concessions'], true)
+            ? $tab
+            : 'structure';
         $this->resetValidation();
     }
 
@@ -198,8 +241,21 @@ class Setup extends Component
     public function feeHeads(): Collection
     {
         return FeeHead::query()
-            ->withCount('structureLines')
+            ->withCount(['structureLines', 'feeCharges', 'optionalAssignments'])
             ->ordered()
+            ->get();
+    }
+
+    /**
+     * Load all concession types configured for the school.
+     *
+     * @return Collection<int, ConcessionType>
+     */
+    #[Computed]
+    public function concessionTypes(): Collection
+    {
+        return ConcessionType::query()
+            ->orderBy('name')
             ->get();
     }
 
@@ -219,7 +275,7 @@ class Setup extends Component
 
         return FeeInstallment::query()
             ->where('academic_year_id', $year->id)
-            ->withCount('structureLines')
+            ->withCount(['structureLines', 'feeCharges'])
             ->ordered()
             ->get();
     }
@@ -694,6 +750,297 @@ class Setup extends Component
         $this->loadGridInputs();
 
         Flux::toast(variant: 'success', text: __('Instalment deleted.'));
+    }
+
+    /**
+     * Determine whether the instalment currently open in the edit modal already has fee charges.
+     */
+    public function isEditingInstallmentScheduleLocked(): bool
+    {
+        if ($this->editingInstallmentId === null) {
+            return false;
+        }
+
+        $installment = $this->installments->firstWhere('id', $this->editingInstallmentId);
+
+        return $installment instanceof FeeInstallment && (($installment->fee_charges_count ?? 0) > 0);
+    }
+
+    /**
+     * Open the modal to create a new concession rule.
+     */
+    public function openCreateConcessionModal(): void
+    {
+        $this->authorize('create', ConcessionType::class);
+
+        $this->resetValidation();
+        $this->editingConcessionId = null;
+        $this->concessionName = '';
+        $this->concessionKind = ConcessionKind::Percent->value;
+        $this->concessionValueInput = '';
+        $this->concessionFeeHeadIds = [];
+        $this->concessionIsActive = true;
+        $this->showConcessionModal = true;
+    }
+
+    /**
+     * Open the modal to edit an existing concession rule.
+     */
+    public function openEditConcessionModal(string $concessionTypeId): void
+    {
+        $concession = ConcessionType::query()->findOrFail($concessionTypeId);
+        $this->authorize('update', $concession);
+
+        $this->resetValidation();
+        $this->editingConcessionId = $concession->id;
+        $this->concessionName = $concession->name;
+        $this->concessionKind = $concession->kind->value;
+        $this->concessionValueInput = $concession->kind === ConcessionKind::Percent
+            ? $this->formatBasisPoints($concession->value)
+            : Money::toRupeeInput($concession->value);
+        $this->concessionFeeHeadIds = $concession->fee_head_ids;
+        $this->concessionIsActive = $concession->is_active;
+        $this->showConcessionModal = true;
+    }
+
+    /**
+     * Persist a new or edited concession type from modal inputs.
+     */
+    public function saveConcessionType(SaveConcessionType $saveConcessionType): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $existing = $this->editingConcessionId !== null
+            ? ConcessionType::query()->findOrFail($this->editingConcessionId)
+            : null;
+
+        $this->authorize($existing instanceof ConcessionType ? 'update' : 'create', $existing ?? ConcessionType::class);
+
+        $kind = ConcessionKind::tryFrom($this->concessionKind) ?? ConcessionKind::Percent;
+        $rawValue = trim($this->concessionValueInput);
+
+        if ($kind === ConcessionKind::Percent) {
+            try {
+                $value = $this->parseBasisPointsInput($rawValue);
+            } catch (InvalidArgumentException) {
+                throw ValidationException::withMessages([
+                    'concessionValueInput' => __('Enter a percentage between 0.01 and 100 (up to 2 decimal places).'),
+                ]);
+            }
+        } else {
+            try {
+                $value = Money::toPaise($rawValue);
+            } catch (InvalidArgumentException) {
+                throw ValidationException::withMessages([
+                    'concessionValueInput' => __('Enter a valid rupee amount (e.g. 500 or 500.50).'),
+                ]);
+            }
+        }
+
+        try {
+            $saveConcessionType->handle(
+                actor: $actor,
+                name: $this->concessionName,
+                kind: $kind,
+                value: $value,
+                feeHeadIds: array_map('strval', $this->concessionFeeHeadIds),
+                isActive: $this->concessionIsActive,
+                existing: $existing,
+            );
+        } catch (ValidationException $exception) {
+            $mapped = [];
+
+            foreach ($exception->errors() as $key => $messages) {
+                $targetKey = match ($key) {
+                    'name' => 'concessionName',
+                    'kind' => 'concessionKind',
+                    'value' => 'concessionValueInput',
+                    'fee_head_ids' => 'concessionFeeHeadIds',
+                    default => $key,
+                };
+                $mapped[$targetKey] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $this->showConcessionModal = false;
+        $this->editingConcessionId = null;
+        unset($this->concessionTypes);
+
+        Flux::toast(
+            variant: 'success',
+            text: $existing instanceof ConcessionType ? __('Concession updated.') : __('Concession created.'),
+        );
+    }
+
+    /**
+     * Toggle a concession type between active and inactive states.
+     */
+    public function toggleConcessionActive(string $concessionTypeId, SetConcessionTypeActive $setConcessionTypeActive): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $concession = ConcessionType::query()->findOrFail($concessionTypeId);
+        $this->authorize('update', $concession);
+
+        $updated = $setConcessionTypeActive->handle($actor, $concession, ! $concession->is_active);
+        unset($this->concessionTypes);
+
+        Flux::toast(
+            variant: 'success',
+            text: $updated->is_active ? __('Concession activated.') : __('Concession deactivated.'),
+        );
+    }
+
+    /**
+     * Format basis points (100 = 1%) cleanly as an integer or minimal decimal string.
+     */
+    public function formatBasisPoints(int $basisPoints): string
+    {
+        $whole = intdiv($basisPoints, 100);
+        $remainder = $basisPoints % 100;
+
+        if ($remainder === 0) {
+            return (string) $whole;
+        }
+
+        $fraction = rtrim(sprintf('%02d', $remainder), '0');
+
+        return "{$whole}.{$fraction}";
+    }
+
+    /**
+     * Preview pending charges for the selected academic year and open confirmation modal.
+     */
+    public function openGenerateModal(GenerateFeeCharges $generateFeeCharges): void
+    {
+        $this->authorize('create', FeeCharge::class);
+
+        $year = $this->selectedAcademicYear();
+
+        if (! $year instanceof AcademicYear) {
+            Flux::toast(variant: 'danger', text: __('Select an academic year first.'));
+
+            return;
+        }
+
+        $this->resetValidation();
+        $this->generateScope = 'all';
+        $this->refreshGeneratePreview($generateFeeCharges);
+        $this->showGenerateModal = true;
+    }
+
+    /**
+     * Recompute the generation preview when toggling between all grades and the selected grade.
+     */
+    public function updatedGenerateScope(GenerateFeeCharges $generateFeeCharges): void
+    {
+        if (! in_array($this->generateScope, ['all', 'grade'], true)) {
+            $this->generateScope = 'all';
+        }
+
+        if ($this->showGenerateModal) {
+            $this->refreshGeneratePreview($generateFeeCharges);
+        }
+    }
+
+    /**
+     * Execute idempotent charge generation for the selected year and scope after user confirmation.
+     */
+    public function confirmGenerateCharges(GenerateFeeCharges $generateFeeCharges): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('create', FeeCharge::class);
+
+        $year = $this->selectedAcademicYear();
+
+        if (! $year instanceof AcademicYear) {
+            Flux::toast(variant: 'danger', text: __('Select an academic year first.'));
+
+            return;
+        }
+
+        $grade = $this->generateScope === 'grade' ? $this->selectedGrade() : null;
+        $result = $generateFeeCharges->handle($actor, $year, $grade);
+
+        $this->showGenerateModal = false;
+        unset($this->installments, $this->feeHeads);
+
+        if ($result->chargesCreated === 0) {
+            Flux::toast(text: __('No new charges to generate — all eligible charges already exist.'));
+
+            return;
+        }
+
+        Flux::toast(
+            variant: 'success',
+            text: __('Generated :count charges (:net) for :students students.', [
+                'count' => $result->chargesCreated,
+                'net' => Money::format($result->netAmountPaise),
+                'students' => $result->studentsAffected,
+            ]),
+        );
+    }
+
+    /**
+     * Compute live preview totals from GenerateFeeCharges without writing rows.
+     */
+    private function refreshGeneratePreview(GenerateFeeCharges $generateFeeCharges): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $year = $this->selectedAcademicYear();
+
+        if (! $year instanceof AcademicYear) {
+            return;
+        }
+
+        $grade = $this->generateScope === 'grade' ? $this->selectedGrade() : null;
+        $result = $generateFeeCharges->preview($actor, $year, $grade);
+
+        $this->previewChargesCount = $result->chargesCreated;
+        $this->previewStudentsCount = $result->studentsAffected;
+        $this->previewGrossPaise = $result->grossAmountPaise;
+        $this->previewConcessionPaise = $result->concessionAmountPaise;
+        $this->previewNetPaise = $result->netAmountPaise;
+    }
+
+    /**
+     * Parse a percentage string ("10" or "12.5") into integer basis points without floating-point math.
+     */
+    private function parseBasisPointsInput(string $raw): int
+    {
+        $normalized = trim(str_replace('%', '', $raw));
+
+        if ($normalized === '' || preg_match('/^\d+(?:\.\d{1,2})?$/', $normalized) !== 1) {
+            throw new InvalidArgumentException('Percentage must have at most 2 decimal places.');
+        }
+
+        [$whole, $fraction] = array_pad(explode('.', $normalized, 2), 2, '');
+
+        if (strlen($whole) > 6) {
+            throw new InvalidArgumentException('Percentage value is too large.');
+        }
+
+        return ((int) $whole * 100) + (int) str_pad($fraction, 2, '0');
     }
 
     /**

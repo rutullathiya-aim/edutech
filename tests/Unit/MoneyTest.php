@@ -26,6 +26,8 @@ test('Money::toPaise rejects 3 decimals, negative numbers, letters, and spreadsh
     'formula equals' => ['=1+1'],
     'empty string' => ['   '],
     'bad comma' => ['1,,000'],
+    'mixed indian international grouping' => ['123,45,678'],
+    'bad trailing two-digit group' => ['12,34,56'],
 ]);
 
 test('Money::format uses Indian digit grouping', function () {

@@ -124,4 +124,14 @@ class FeeInstallment extends Model
     {
         return $this->hasMany(FeeStructureLine::class);
     }
+
+    /**
+     * Get fee charges generated for this billing instalment.
+     *
+     * @return HasMany<FeeCharge, $this>
+     */
+    public function feeCharges(): HasMany
+    {
+        return $this->hasMany(FeeCharge::class);
+    }
 }

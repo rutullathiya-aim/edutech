@@ -42,6 +42,12 @@ class DeleteFeeHead
                 ]);
             }
 
+            if ($lockedHead->feeCharges()->exists() || $lockedHead->optionalAssignments()->exists()) {
+                throw ValidationException::withMessages([
+                    'fee_head' => __('This fee head is already assigned to students or charges. Deactivate it instead.'),
+                ]);
+            }
+
             $snapshot = [
                 'fee_head_id' => $lockedHead->id,
                 'name' => $lockedHead->name,

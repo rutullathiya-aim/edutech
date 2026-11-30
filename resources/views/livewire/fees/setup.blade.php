@@ -31,6 +31,14 @@
             >
                 {{ __('Instalments') }}
             </flux:button>
+
+            <flux:button
+                :variant="$activeTab === 'concessions' ? 'primary' : 'outline'"
+                wire:click="setTab('concessions')"
+                data-test="tab-concessions"
+            >
+                {{ __('Concessions') }}
+            </flux:button>
         </div>
     </div>
 
@@ -86,14 +94,27 @@
                         </div>
                     </div>
 
-                    @if ($this->selectedGrade() !== null && $this->installments->isNotEmpty() && $this->gridHeads->isNotEmpty())
-                        <div class="text-right">
-                            <flux:text class="text-xs uppercase tracking-wide text-zinc-500">{{ __('Annual total') }}</flux:text>
-                            <div class="text-xl font-semibold text-zinc-900 dark:text-white" data-test="structure-grand-total">
-                                {{ \App\Support\Money::format($this->gridTotals['grand_total_paise']) }}
+                    <div class="flex flex-wrap items-center gap-4">
+                        @if ($this->selectedGrade() !== null && $this->installments->isNotEmpty() && $this->gridHeads->isNotEmpty())
+                            <div class="text-right">
+                                <flux:text class="text-xs uppercase tracking-wide text-zinc-500">{{ __('Annual total') }}</flux:text>
+                                <div class="text-xl font-semibold text-zinc-900 dark:text-white" data-test="structure-grand-total">
+                                    {{ \App\Support\Money::format($this->gridTotals['grand_total_paise']) }}
+                                </div>
                             </div>
-                        </div>
-                    @endif
+                        @endif
+
+                        @if ($this->selectedAcademicYear() !== null && ! $this->isSelectedYearClosed())
+                            <flux:button
+                                variant="outline"
+                                icon="bolt"
+                                wire:click="openGenerateModal"
+                                data-test="open-generate-charges-button"
+                            >
+                                {{ __('Generate charges') }}
+                            </flux:button>
+                        @endif
+                    </div>
                 </div>
 
                 @if ($this->isSelectedYearClosed())
@@ -307,7 +328,7 @@
                                             {{ $head->is_active ? __('Deactivate') : __('Activate') }}
                                         </flux:button>
 
-                                        @if (($head->structure_lines_count ?? 0) === 0)
+                                        @if ((($head->structure_lines_count ?? 0) + ($head->fee_charges_count ?? 0) + ($head->optional_assignments_count ?? 0)) === 0)
                                             <flux:button
                                                 size="sm"
                                                 variant="ghost"
@@ -326,7 +347,7 @@
                 </flux:table>
             @endif
         </flux:card>
-    @else
+    @elseif ($activeTab === 'installments')
         <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             @if ($this->academicYears->isNotEmpty())
                 <div class="min-w-48">
@@ -420,7 +441,7 @@
                                                 {{ __('Edit') }}
                                             </flux:button>
 
-                                            @if (($installment->structure_lines_count ?? 0) === 0)
+                                            @if ((($installment->structure_lines_count ?? 0) + ($installment->fee_charges_count ?? 0)) === 0)
                                                 <flux:button
                                                     size="sm"
                                                     variant="ghost"
@@ -434,6 +455,96 @@
                                         </div>
                                     </flux:table.cell>
                                 @endif
+                            </flux:table.row>
+                        @endforeach
+                    </flux:table.rows>
+                </flux:table>
+            @endif
+        </flux:card>
+    @else
+        @php
+            $headNamesById = $this->feeHeads->pluck('name', 'id');
+        @endphp
+
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <flux:text class="text-sm text-zinc-600 dark:text-zinc-400">
+                {{ __('Configure reusable percentage or fixed concessions applicable per student and fee head.') }}
+            </flux:text>
+
+            <flux:button
+                variant="primary"
+                icon="plus"
+                wire:click="openCreateConcessionModal"
+                data-test="add-concession-button"
+            >
+                {{ __('Add concession') }}
+            </flux:button>
+        </div>
+
+        <flux:card class="p-6">
+            @if ($this->concessionTypes->isEmpty())
+                <div class="py-10 text-center">
+                    <flux:heading>{{ __('No concession rules defined yet') }}</flux:heading>
+                    <flux:text class="mt-1">
+                        {{ __('Add concessions such as RTE Exemption (100%) or Sibling Discount (10%).') }}
+                    </flux:text>
+                </div>
+            @else
+                <flux:table>
+                    <flux:table.columns>
+                        <flux:table.column>{{ __('Concession') }}</flux:table.column>
+                        <flux:table.column>{{ __('Type') }}</flux:table.column>
+                        <flux:table.column>{{ __('Value') }}</flux:table.column>
+                        <flux:table.column>{{ __('Covered fee heads') }}</flux:table.column>
+                        <flux:table.column>{{ __('Status') }}</flux:table.column>
+                        <flux:table.column align="end">{{ __('Actions') }}</flux:table.column>
+                    </flux:table.columns>
+
+                    <flux:table.rows>
+                        @foreach ($this->concessionTypes as $concession)
+                            <flux:table.row :key="'conc-'.$concession->id" data-test="concession-row-{{ $concession->id }}">
+                                <flux:table.cell variant="strong">{{ $concession->name }}</flux:table.cell>
+                                <flux:table.cell>{{ $concession->kind->label() }}</flux:table.cell>
+                                <flux:table.cell>
+                                    {{ $concession->kind === \App\Enums\ConcessionKind::Percent ? $this->formatBasisPoints($concession->value).'%' : \App\Support\Money::format($concession->value) }}
+                                </flux:table.cell>
+                                <flux:table.cell>
+                                    <div class="flex flex-wrap gap-1">
+                                        @foreach ($concession->fee_head_ids as $headId)
+                                            <flux:badge size="sm" color="zinc">
+                                                {{ $headNamesById->get($headId, __('Unknown')) }}
+                                            </flux:badge>
+                                        @endforeach
+                                    </div>
+                                </flux:table.cell>
+                                <flux:table.cell>
+                                    @if ($concession->is_active)
+                                        <flux:badge color="green" size="sm">{{ __('Active') }}</flux:badge>
+                                    @else
+                                        <flux:badge color="zinc" size="sm">{{ __('Inactive') }}</flux:badge>
+                                    @endif
+                                </flux:table.cell>
+                                <flux:table.cell align="end">
+                                    <div class="flex items-center justify-end gap-2">
+                                        <flux:button
+                                            size="sm"
+                                            variant="ghost"
+                                            wire:click="openEditConcessionModal('{{ $concession->id }}')"
+                                            data-test="edit-concession-{{ $concession->id }}"
+                                        >
+                                            {{ __('Edit') }}
+                                        </flux:button>
+
+                                        <flux:button
+                                            size="sm"
+                                            variant="outline"
+                                            wire:click="toggleConcessionActive('{{ $concession->id }}')"
+                                            data-test="toggle-concession-{{ $concession->id }}"
+                                        >
+                                            {{ $concession->is_active ? __('Deactivate') : __('Activate') }}
+                                        </flux:button>
+                                    </div>
+                                </flux:table.cell>
                             </flux:table.row>
                         @endforeach
                     </flux:table.rows>
@@ -498,6 +609,10 @@
     </flux:modal>
 
     <flux:modal wire:model.self="showInstallmentModal" class="max-w-lg">
+        @php
+            $installmentScheduleLocked = $this->isEditingInstallmentScheduleLocked();
+        @endphp
+
         <form wire:submit="saveInstallment" class="space-y-5">
             <div>
                 <flux:heading size="lg">
@@ -505,6 +620,16 @@
                 </flux:heading>
                 <flux:subheading>{{ __('Instalment due dates must increase strictly in sort order inside the academic year.') }}</flux:subheading>
             </div>
+
+            @if ($installmentScheduleLocked)
+                <flux:callout
+                    variant="warning"
+                    icon="lock-closed"
+                    :heading="__('Schedule locked')"
+                    :text="__('Due date and sort order cannot be edited after student fee charges have been generated.')"
+                    data-test="installment-schedule-locked-notice"
+                />
+            @endif
 
             <div class="grid gap-4 sm:grid-cols-2">
                 <flux:field class="sm:col-span-2">
@@ -515,13 +640,13 @@
 
                 <flux:field>
                     <flux:label>{{ __('Due date') }}</flux:label>
-                    <flux:input type="date" wire:model="installmentDueDate" data-test="installment-due-date-input" />
+                    <flux:input type="date" wire:model="installmentDueDate" :disabled="$installmentScheduleLocked" data-test="installment-due-date-input" />
                     <flux:error name="installmentDueDate" />
                 </flux:field>
 
                 <flux:field>
                     <flux:label>{{ __('Sort order') }}</flux:label>
-                    <flux:input type="number" min="1" max="65535" wire:model="installmentSortOrder" data-test="installment-sort-input" />
+                    <flux:input type="number" min="1" max="65535" wire:model="installmentSortOrder" :disabled="$installmentScheduleLocked" data-test="installment-sort-input" />
                     <flux:error name="installmentSortOrder" />
                 </flux:field>
 
@@ -547,5 +672,139 @@
                 </flux:button>
             </div>
         </form>
+    </flux:modal>
+
+    <flux:modal wire:model.self="showConcessionModal" class="max-w-lg">
+        <form wire:submit="saveConcessionType" class="space-y-5">
+            <div>
+                <flux:heading size="lg">
+                    {{ $editingConcessionId !== null ? __('Edit concession') : __('Add concession') }}
+                </flux:heading>
+                <flux:subheading>{{ __('Define percentage discounts or fixed per-instalment waivers for specific fee heads.') }}</flux:subheading>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+                <flux:field class="sm:col-span-2">
+                    <flux:label>{{ __('Name') }}</flux:label>
+                    <flux:input type="text" wire:model="concessionName" maxlength="60" :placeholder="__('RTE Exemption')" data-test="concession-name-input" />
+                    <flux:error name="concessionName" />
+                </flux:field>
+
+                <flux:field>
+                    <flux:label>{{ __('Discount type') }}</flux:label>
+                    <flux:select wire:model.live="concessionKind" data-test="concession-kind-select">
+                        @foreach (\App\Enums\ConcessionKind::cases() as $option)
+                            <flux:select.option :value="$option->value">{{ $option->label() }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:error name="concessionKind" />
+                </flux:field>
+
+                <flux:field>
+                    <flux:label>
+                        {{ $concessionKind === \App\Enums\ConcessionKind::Percent->value ? __('Percentage (%)') : __('Amount per instalment (₹)') }}
+                    </flux:label>
+                    <flux:input
+                        type="text"
+                        inputmode="decimal"
+                        wire:model="concessionValueInput"
+                        :placeholder="$concessionKind === \App\Enums\ConcessionKind::Percent->value ? '10' : '1500'"
+                        data-test="concession-value-input"
+                    />
+                    <flux:error name="concessionValueInput" />
+                </flux:field>
+
+                <flux:field class="sm:col-span-2">
+                    <flux:label>{{ __('Applies to fee heads') }}</flux:label>
+                    <div class="mt-1 grid gap-2 sm:grid-cols-2">
+                        @foreach ($this->feeHeads as $headOption)
+                            <flux:checkbox
+                                wire:model="concessionFeeHeadIds"
+                                :value="$headOption->id"
+                                :label="$headOption->name.' ('.$headOption->code.')'"
+                                :data-test="'concession-head-checkbox-'.$headOption->id"
+                            />
+                        @endforeach
+                    </div>
+                    <flux:error name="concessionFeeHeadIds" />
+                </flux:field>
+
+                <div class="sm:col-span-2">
+                    <flux:checkbox wire:model="concessionIsActive" :label="__('Active')" data-test="concession-active-checkbox" />
+                </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-2">
+                <flux:button type="button" variant="ghost" wire:click="$set('showConcessionModal', false)">
+                    {{ __('Cancel') }}
+                </flux:button>
+                <flux:button type="submit" variant="primary" data-test="save-concession-button">
+                    {{ __('Save concession') }}
+                </flux:button>
+            </div>
+        </form>
+    </flux:modal>
+
+    <flux:modal wire:model.self="showGenerateModal" class="max-w-lg">
+        <div class="space-y-5">
+            <div>
+                <flux:heading size="lg">{{ __('Generate student fee charges') }}</flux:heading>
+                <flux:subheading>
+                    {{ __('Academic year: :year. Existing student charges will not be duplicated or overwritten.', ['year' => $this->selectedAcademicYear()?->name ?? '—']) }}
+                </flux:subheading>
+            </div>
+
+            <flux:field>
+                <flux:label>{{ __('Scope') }}</flux:label>
+                <flux:select wire:model.live="generateScope" data-test="generate-scope-select">
+                    <flux:select.option value="all">{{ __('All grades in this academic year') }}</flux:select.option>
+                    @if ($this->selectedGrade() !== null)
+                        <flux:select.option value="grade">{{ __('Only :grade', ['grade' => $this->selectedGrade()->name]) }}</flux:select.option>
+                    @endif
+                </flux:select>
+            </flux:field>
+
+            <div class="rounded-lg border border-zinc-200 p-4 dark:border-zinc-700" data-test="generate-preview-summary">
+                @if ($previewChargesCount === 0)
+                    <flux:text>
+                        {{ __('No missing charges found for this selection.') }}
+                    </flux:text>
+                @else
+                    <dl class="grid grid-cols-2 gap-2 text-sm">
+                        <dt class="text-zinc-500">{{ __('New charges') }}</dt>
+                        <dd class="text-right font-semibold" data-test="preview-charges-count">{{ $previewChargesCount }}</dd>
+
+                        <dt class="text-zinc-500">{{ __('Students affected') }}</dt>
+                        <dd class="text-right font-semibold" data-test="preview-students-count">{{ $previewStudentsCount }}</dd>
+
+                        <dt class="text-zinc-500">{{ __('Gross amount') }}</dt>
+                        <dd class="text-right">{{ \App\Support\Money::format($previewGrossPaise) }}</dd>
+
+                        <dt class="text-zinc-500">{{ __('Concessions') }}</dt>
+                        <dd class="text-right">{{ \App\Support\Money::format($previewConcessionPaise) }}</dd>
+
+                        <dt class="border-t border-zinc-200 pt-2 font-semibold dark:border-zinc-700">{{ __('Net receivable') }}</dt>
+                        <dd class="border-t border-zinc-200 pt-2 text-right font-semibold text-zinc-900 dark:border-zinc-700 dark:text-white" data-test="preview-net-total">
+                            {{ \App\Support\Money::format($previewNetPaise) }}
+                        </dd>
+                    </dl>
+                @endif
+            </div>
+
+            <div class="flex justify-end gap-2 pt-2">
+                <flux:button type="button" variant="ghost" wire:click="$set('showGenerateModal', false)">
+                    {{ __('Cancel') }}
+                </flux:button>
+                <flux:button
+                    type="button"
+                    variant="primary"
+                    wire:click="confirmGenerateCharges"
+                    :disabled="$previewChargesCount === 0"
+                    data-test="confirm-generate-charges-button"
+                >
+                    {{ __('Generate charges') }}
+                </flux:button>
+            </div>
+        </div>
     </flux:modal>
 </div>

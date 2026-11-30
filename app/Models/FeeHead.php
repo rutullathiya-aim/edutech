@@ -101,4 +101,24 @@ class FeeHead extends Model
     {
         return $this->hasMany(FeeStructureLine::class);
     }
+
+    /**
+     * Get generated or manual charges linked to this fee head.
+     *
+     * @return HasMany<FeeCharge, $this>
+     */
+    public function feeCharges(): HasMany
+    {
+        return $this->hasMany(FeeCharge::class);
+    }
+
+    /**
+     * Get student optional head assignments linked to this fee head.
+     *
+     * @return HasMany<EnrollmentOptionalHead, $this>
+     */
+    public function optionalAssignments(): HasMany
+    {
+        return $this->hasMany(EnrollmentOptionalHead::class);
+    }
 }

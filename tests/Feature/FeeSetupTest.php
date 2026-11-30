@@ -6,18 +6,23 @@ use App\Actions\Fees\SaveFeeHead;
 use App\Actions\Fees\SaveFeeInstallment;
 use App\Actions\Fees\SaveFeeStructure;
 use App\Actions\Fees\SetFeeHeadActive;
+use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Livewire\Fees\Setup as FeesSetup;
 use App\Models\AcademicYear;
 use App\Models\Activity;
+use App\Models\Enrollment;
+use App\Models\FeeCharge;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
 use App\Models\FeeStructureLine;
 use App\Models\Grade;
 use App\Models\Membership;
 use App\Models\School;
+use App\Models\Section;
+use App\Models\Student;
 use App\Models\User;
 use App\Support\Money;
 use App\Tenant\CurrentSchool;
@@ -340,8 +345,147 @@ test('SaveFeeStructure replaces grade grid atomically, omits zero-paise rows, re
 });
 
 test('SaveFeeStructure is refused when paid charges exist and warns when unpaid structure charges exist', function () {
-    // Verified once Step 2 adds fee_charges table and GenerateFeeCharges.
-})->skip('Requires fee_charges table from Step 2.');
+    $school = School::factory()->active()->create();
+    $admin = createFeeSetupMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $grade = Grade::factory()->for($school)->create(['name' => 'Class 1', 'sort_order' => 1]);
+    $section = Section::factory()->for($school)->for($grade)->for($year)->create(['name' => 'A']);
+    $student = Student::factory()->for($school)->create();
+    $enrollment = Enrollment::factory()->for($school)->for($student)->for($section)->for($year)->create([
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    $tuition = FeeHead::factory()->for($school)->create(['name' => 'Tuition', 'code' => 'TUI']);
+    $q1 = FeeInstallment::factory()->for($school)->for($year)->create([
+        'name' => 'Q1',
+        'due_date' => '2026-04-10',
+        'sort_order' => 1,
+    ]);
+
+    $saveStructure = app(SaveFeeStructure::class);
+    $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_000_000],
+    ]);
+
+    $charge = FeeCharge::factory()->for($school)->create([
+        'academic_year_id' => $year->id,
+        'enrollment_id' => $enrollment->id,
+        'fee_head_id' => $tuition->id,
+        'fee_installment_id' => $q1->id,
+        'kind' => FeeChargeKind::Structure,
+        'amount_paise' => 1_000_000,
+        'paid_paise' => 0,
+        'due_date' => '2026-04-10',
+        'created_by' => $admin->id,
+    ]);
+
+    // Unpaid charges exist: saving succeeds and returns hasUnpaidStructureCharges = true while snapshot stays intact.
+    $unpaidResult = $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_200_000],
+    ]);
+
+    expect($unpaidResult->hasUnpaidStructureCharges)->toBeTrue()
+        ->and($unpaidResult->newTotalPaise)->toBe(1_200_000)
+        ->and($charge->fresh()->amount_paise)->toBe(1_000_000);
+
+    // Once any structure charge for (year, grade) has paid_paise > 0, structure edits are refused.
+    $charge->update(['paid_paise' => 500_000]);
+
+    expect(fn () => $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_500_000],
+    ]))->toThrow(ValidationException::class);
+
+    // Paid charges on a DIFFERENT grade do not block saving another grade's structure.
+    $otherGrade = Grade::factory()->for($school)->create(['name' => 'Class 2', 'sort_order' => 2]);
+    $otherResult = $saveStructure->handle($admin, $year, $otherGrade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_100_000],
+    ]);
+    expect($otherResult->hasUnpaidStructureCharges)->toBeFalse();
+});
+
+test('Step 1 validations enforce unique head codes, strict instalment date format, amount caps, and freeze schedule once charges exist', function () {
+    $school = School::factory()->active()->create();
+    $otherSchool = School::factory()->active()->create();
+    $admin = createFeeSetupMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $saveHead = app(SaveFeeHead::class);
+    $tuition = $saveHead->handle($admin, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1);
+
+    // Same school rejects duplicate code (even differently cased); different school allows same code.
+    expect(fn () => $saveHead->handle($admin, 'Tuition II', 'tui', FeeHeadAppliesTo::All, false, 2))
+        ->toThrow(ValidationException::class);
+
+    $otherAdmin = createFeeSetupMember($otherSchool, SchoolRole::Admin);
+    CurrentSchool::set($otherSchool);
+    setPermissionsTeamId($otherSchool->id);
+    expect($saveHead->handle($otherAdmin, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1)->code)->toBe('TUI');
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $saveInstallment = app(SaveFeeInstallment::class);
+
+    // Strict Y-m-d rejects natural language / loose dates and over-ceiling late fee.
+    expect(fn () => $saveInstallment->handle($admin, $year, 'Q1', 'next monday', 5, 100, 1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveInstallment->handle($admin, $year, 'Q1', '1 April 2026', 5, 100, 1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-10', 5, Money::MAX_LINE_PAISE + 1, 1))
+        ->toThrow(ValidationException::class);
+
+    $q1 = $saveInstallment->handle($admin, $year, 'Q1', '2026-04-10', 5, 100_00, 1);
+    $grade = Grade::factory()->for($school)->create(['name' => 'Class 1', 'sort_order' => 1]);
+    $section = Section::factory()->for($school)->for($grade)->for($year)->create(['name' => 'A']);
+    $student = Student::factory()->for($school)->create();
+    $enrollment = Enrollment::factory()->for($school)->for($student)->for($section)->for($year)->create();
+
+    // Over-ceiling single structure amount is refused.
+    expect(fn () => app(SaveFeeStructure::class)->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => Money::MAX_LINE_PAISE + 1],
+    ]))->toThrow(ValidationException::class);
+
+    // Once charges point at Q1 / TUI, due_date & sort_order are frozen and deletion is refused, while name/grace/late fee stay editable.
+    FeeCharge::factory()->for($school)->create([
+        'academic_year_id' => $year->id,
+        'enrollment_id' => $enrollment->id,
+        'fee_head_id' => $tuition->id,
+        'fee_installment_id' => $q1->id,
+        'kind' => FeeChargeKind::Structure,
+        'amount_paise' => 100_000,
+        'due_date' => '2026-04-10',
+        'created_by' => $admin->id,
+    ]);
+
+    expect(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-12', 5, 100_00, 1, $q1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-10', 5, 100_00, 2, $q1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => app(DeleteFeeInstallment::class)->handle($admin, $q1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => app(DeleteFeeHead::class)->handle($admin, $tuition))
+        ->toThrow(ValidationException::class);
+
+    $updatedQ1 = $saveInstallment->handle($admin, $year, 'Quarter 1', '2026-04-10', 10, 250_00, 1, $q1);
+    expect($updatedQ1->name)->toBe('Quarter 1')
+        ->and($updatedQ1->grace_days)->toBe(10)
+        ->and($updatedQ1->late_fee_paise)->toBe(250_00);
+});
 
 test('Fees\Setup enforces permissions across Owner, Admin, Accountant, Teacher, and disabled memberships', function () {
     $school = School::factory()->active()->create();
