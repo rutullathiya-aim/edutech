@@ -18,7 +18,7 @@ return new class extends Migration
             $table->ulid('section_id');
             $table->date('date');
             $table->ulid('taken_by');
-            $table->timestamp('taken_at');
+            $table->timestamp('taken_at')->useCurrent();
             $table->ulid('updated_by');
             $table->unsignedSmallInteger('present_count')->default(0);
             $table->unsignedSmallInteger('absent_count')->default(0);
@@ -30,6 +30,7 @@ return new class extends Migration
 
             $table->unique(['school_id', 'section_id', 'date'], 'att_sessions_school_section_date_unique');
             $table->unique(['school_id', 'id'], 'att_sessions_school_id_unique');
+            $table->unique(['school_id', 'id', 'date'], 'att_sessions_school_id_date_unique');
             $table->index(['school_id', 'date'], 'att_sessions_school_date_index');
 
             $table->foreign('school_id', 'att_sessions_school_fk')

@@ -272,6 +272,15 @@ test('attendance schema enforces unique section/date sessions, unique enrollment
         'status' => AttendanceStatus::Present,
     ]))->toThrow(QueryException::class);
 
+    // Composite FK (school_id, attendance_session_id, date) rejects a record whose date differs from its session's date.
+    expect(fn () => AttendanceRecord::factory()->create([
+        'school_id' => $schoolA->id,
+        'attendance_session_id' => $sessionA1->id,
+        'enrollment_id' => $enrollmentA->id,
+        'date' => '2026-11-25',
+        'status' => AttendanceStatus::Present,
+    ]))->toThrow(QueryException::class);
+
     // Deleting session cascades to its attendance_records.
     expect(AttendanceRecord::query()->where('attendance_session_id', $sessionA1->id)->count())->toBe(1);
     $sessionA1->delete();
@@ -444,14 +453,13 @@ test('changing Saturday to weekly off lets Admin edit an existing Saturday sessi
     ], 0))->toThrow(AuthorizationException::class);
 });
 
-test('TakeAttendance saves records, calculates counts, validates completeness/membership/remarks, enforces optimistic locks, fires AttendanceTaken once after commit, avoids PII in logs, and uses constant query budget', function () {
+test('TakeAttendance validates register completeness, section and school membership, enum values, and remark rules', function () {
     CarbonImmutable::setTestNow('2026-11-26 09:15:00 Asia/Kolkata');
 
     $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
     $otherSchool = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
 
     $teacher = createAttendanceMember($school, SchoolRole::Teacher, true, 'Priya Teacher');
-    $admin = createAttendanceMember($school, SchoolRole::Admin, true, 'Ramesh Admin');
     $otherOwner = createAttendanceMember($otherSchool, SchoolRole::Owner);
 
     $structure = createAttendanceStructure($school, $teacher);
@@ -466,66 +474,85 @@ test('TakeAttendance saves records, calculates counts, validates completeness/me
     $ePresent = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Aarav Sharma', 1);
     $eAbsent = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Diya Patel', 2);
     $eLate = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Kabir Verma', 3);
-    $eHalf = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Meera Nair', 4);
-    $eLeave = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Rohan Joshi', 5);
     $sectionBEnrollment = enrollAttendanceStudent($school, $structure['year'], $structure['sectionB'], 'Sana Khan', 1);
 
     $today = CarbonImmutable::parse('2026-11-26');
     $takeAttendance = app(TakeAttendance::class);
 
-    // 1. Validation failures before saving: incomplete register, other-section ID, other-school ID, bad status, bad remarks.
+    // Incomplete register rejected.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
     ], 0))->toThrow(ValidationException::class);
 
+    // Extra enrollment from another section rejected.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
         $eLate->id => 'late',
-        $eHalf->id => 'half_day',
-        $eLeave->id => 'leave',
         $sectionBEnrollment->id => 'present',
     ], 0))->toThrow(ValidationException::class);
 
+    // Extra enrollment from another school rejected.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
         $eLate->id => 'late',
-        $eHalf->id => 'half_day',
-        $eLeave->id => 'leave',
         $otherSchoolEnrollment->id => 'present',
     ], 0))->toThrow(ValidationException::class);
 
+    // Unknown remark enrollment key rejected.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
         $eLate->id => 'late',
-        $eHalf->id => 'half_day',
-        $eLeave->id => 'invalid_status',
+    ], 0, [$sectionBEnrollment->id => 'Wrong section']))->toThrow(ValidationException::class);
+
+    // Invalid attendance status value rejected.
+    expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
+        $ePresent->id => 'present',
+        $eAbsent->id => 'absent',
+        $eLate->id => 'invalid_status',
     ], 0))->toThrow(ValidationException::class);
 
+    // Formula-prefixed and overlong remarks rejected.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
         $eLate->id => 'late',
-        $eHalf->id => 'half_day',
-        $eLeave->id => 'leave',
     ], 0, [$eLate->id => '=HYPERLINK("https://evil.test")']))->toThrow(ValidationException::class);
 
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
         $eLate->id => 'late',
-        $eHalf->id => 'half_day',
-        $eLeave->id => 'leave',
     ], 0, [$eLate->id => str_repeat('a', 101)]))->toThrow(ValidationException::class);
 
     expect(AttendanceSession::query()->count())->toBe(0);
+});
 
-    // 2. Rolled-back transaction must NOT fire AttendanceTaken after commit.
+test('TakeAttendance stores first session, computes counts, dispatches AttendanceTaken only after commit on first save, and omits student names from logs', function () {
+    CarbonImmutable::setTestNow('2026-11-26 09:15:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $teacher = createAttendanceMember($school, SchoolRole::Teacher, true, 'Priya Teacher');
+    $structure = createAttendanceStructure($school, $teacher);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $ePresent = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Aarav Sharma', 1);
+    $eAbsent = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Diya Patel', 2);
+    $eLate = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Kabir Verma', 3);
+    $eHalf = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Meera Nair', 4);
+    $eLeave = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Rohan Joshi', 5);
+
+    $today = CarbonImmutable::parse('2026-11-26');
+    $takeAttendance = app(TakeAttendance::class);
+
     Event::fake([AttendanceTaken::class]);
 
+    // Rolled-back transaction must NOT dispatch AttendanceTaken after commit.
     try {
         DB::transaction(function () use ($takeAttendance, $teacher, $structure, $today, $ePresent, $eAbsent, $eLate, $eHalf, $eLeave): void {
             $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
@@ -544,7 +571,6 @@ test('TakeAttendance saves records, calculates counts, validates completeness/me
     Event::assertNotDispatched(AttendanceTaken::class);
     expect(AttendanceSession::query()->count())->toBe(0);
 
-    // 3. Successful first save creates 1 session + 5 records, exact counts, version 1, fires AttendanceTaken once, and writes 1 clean audit log.
     $activityBefore = Activity::query()->count();
 
     $session = $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
@@ -581,53 +607,134 @@ test('TakeAttendance saves records, calculates counts, validates completeness/me
     $serializedFirstLog = json_encode($firstLog->toArray()) ?: '';
     expect($serializedFirstLog)
         ->not->toContain('Aarav Sharma', 'Diya Patel', 'Kabir Verma', 'Meera Nair', 'Rohan Joshi', 'Arrived at 9:20');
+});
 
-    // 4. Edit updates session (Admin at 10:00), logs exact changed records, writes no student names, and never re-fires AttendanceTaken.
+test('TakeAttendance preserves omitted remarks, clears explicit empty remarks, skips no-op edits, and logs changed statuses and remarks', function () {
+    CarbonImmutable::setTestNow('2026-11-26 09:15:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $teacher = createAttendanceMember($school, SchoolRole::Teacher, true, 'Priya Teacher');
+    $admin = createAttendanceMember($school, SchoolRole::Admin, true, 'Ramesh Admin');
+    $structure = createAttendanceStructure($school, $teacher);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $ePresent = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Aarav Sharma', 1);
+    $eAbsent = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Diya Patel', 2);
+    $eLate = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Kabir Verma', 3);
+
+    $today = CarbonImmutable::parse('2026-11-26');
+    $takeAttendance = app(TakeAttendance::class);
+
+    Event::fake([AttendanceTaken::class]);
+
+    $session = $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
+        $ePresent->id => AttendanceStatus::Present->value,
+        $eAbsent->id => AttendanceStatus::Absent->value,
+        $eLate->id => AttendanceStatus::Late->value,
+    ], 0, [
+        $eLate->id => 'Bus delayed',
+    ]);
+
+    $activityCountAfterTake = Activity::query()->count();
+
+    // 1. No-op re-save with omitted remarks preserves 'Bus delayed', keeps version = 1, and writes no audit entry.
+    CarbonImmutable::setTestNow('2026-11-26 09:30:00 Asia/Kolkata');
+
+    $noOp = $takeAttendance->handle($admin, $structure['sectionA'], $today, [
+        $ePresent->id => AttendanceStatus::Present->value,
+        $eAbsent->id => AttendanceStatus::Absent->value,
+        $eLate->id => AttendanceStatus::Late->value,
+    ], 1);
+
+    expect($noOp->version)->toBe(1)
+        ->and($noOp->updated_by)->toBe($teacher->id)
+        ->and(Activity::query()->count())->toBe($activityCountAfterTake)
+        ->and(AttendanceRecord::query()->where('enrollment_id', $eLate->id)->firstOrFail()->remark)->toBe('Bus delayed');
+
+    // 2. Edit changing status, adding remark on $ePresent, clearing remark on $eLate, and preserving omitted remarks.
     CarbonImmutable::setTestNow('2026-11-26 10:05:00 Asia/Kolkata');
 
     $updatedSession = $takeAttendance->handle($admin, $structure['sectionA'], $today, [
         $ePresent->id => AttendanceStatus::Present->value,
-        $eAbsent->id => AttendanceStatus::Late->value, // Changed: absent -> late
+        $eAbsent->id => AttendanceStatus::Late->value, // Changed status
         $eLate->id => AttendanceStatus::Late->value,
-        $eHalf->id => AttendanceStatus::Present->value, // Changed: half_day -> present
-        $eLeave->id => AttendanceStatus::Leave->value,
-    ], 1);
+    ], 1, [
+        $ePresent->id => 'Left early at noon',
+        $eLate->id => '', // Explicit clear
+    ]);
 
     expect($updatedSession->version)->toBe(2)
         ->and($updatedSession->taken_by)->toBe($teacher->id)
+        ->and($updatedSession->taken_at->timezone('Asia/Kolkata')->format('H:i'))->toBe('09:15')
         ->and($updatedSession->updated_by)->toBe($admin->id)
-        ->and($updatedSession->present_count)->toBe(2)
+        ->and($updatedSession->present_count)->toBe(1)
         ->and($updatedSession->absent_count)->toBe(0)
         ->and($updatedSession->late_count)->toBe(2)
-        ->and($updatedSession->half_day_count)->toBe(0)
-        ->and($updatedSession->leave_count)->toBe(1);
+        ->and(AttendanceRecord::query()->where('enrollment_id', $ePresent->id)->firstOrFail()->remark)->toBe('Left early at noon')
+        ->and(AttendanceRecord::query()->where('enrollment_id', $eLate->id)->firstOrFail()->remark)->toBeNull();
 
     Event::assertDispatchedTimes(AttendanceTaken::class, 1);
 
     $editLog = Activity::query()->latest('id')->firstOrFail();
-    expect(Activity::query()->count())->toBe($activityBefore + 2)
+    expect(Activity::query()->count())->toBe($activityCountAfterTake + 1)
         ->and($editLog->event)->toBe('attendance_updated')
         ->and($editLog->properties->get('changes'))->toBe([
-            $eAbsent->id => ['absent', 'late'],
-            $eHalf->id => ['half_day', 'present'],
+            $ePresent->id => ['remark' => [null, 'Left early at noon']],
+            $eAbsent->id => ['status' => ['absent', 'late']],
+            $eLate->id => ['remark' => ['Bus delayed', null]],
         ]);
 
     $serializedEditLog = json_encode($editLog->toArray()) ?: '';
-    expect($serializedEditLog)
-        ->not->toContain('Aarav Sharma', 'Diya Patel', 'Kabir Verma', 'Meera Nair', 'Rohan Joshi');
+    expect($serializedEditLog)->not->toContain('Aarav Sharma', 'Diya Patel', 'Kabir Verma');
+});
 
-    // 5. Stale version (version 1 after version moved to 2) fails cleanly with updater name/time and changes nothing.
+test('TakeAttendance rejects stale expectedVersion with updater name and time without changing database', function () {
+    CarbonImmutable::setTestNow('2026-11-26 09:15:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $teacher = createAttendanceMember($school, SchoolRole::Teacher, true, 'Priya Teacher');
+    $admin = createAttendanceMember($school, SchoolRole::Admin, true, 'Ramesh Admin');
+    $structure = createAttendanceStructure($school, $teacher);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $e1 = enrollAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Aarav Sharma', 1);
+    $today = CarbonImmutable::parse('2026-11-26');
+    $takeAttendance = app(TakeAttendance::class);
+
+    // Cannot pass version > 0 before any session exists.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
-        $ePresent->id => AttendanceStatus::Absent->value,
-        $eAbsent->id => AttendanceStatus::Absent->value,
-        $eLate->id => AttendanceStatus::Absent->value,
-        $eHalf->id => AttendanceStatus::Absent->value,
-        $eLeave->id => AttendanceStatus::Absent->value,
-    ], 1))->toThrow(ValidationException::class, 'Attendance for this class was updated by Ramesh Admin');
+        $e1->id => AttendanceStatus::Present->value,
+    ], 1))->toThrow(ValidationException::class);
 
-    expect($updatedSession->fresh()->version)->toBe(2)
-        ->and($updatedSession->fresh()->present_count)->toBe(2)
-        ->and(Activity::query()->count())->toBe($activityBefore + 2);
+    $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
+        $e1->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // Concurrent teacher still on version 0 is rejected.
+    expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
+        $e1->id => AttendanceStatus::Absent->value,
+    ], 0))->toThrow(ValidationException::class, 'Attendance for this class was updated by Priya Teacher');
+
+    CarbonImmutable::setTestNow('2026-11-26 10:05:00 Asia/Kolkata');
+    $takeAttendance->handle($admin, $structure['sectionA'], $today, [
+        $e1->id => AttendanceStatus::Late->value,
+    ], 1);
+
+    $activityCountBefore = Activity::query()->count();
+
+    // Stale version 1 after Admin bumped to version 2 fails with Ramesh Admin's name and leaves v2 intact.
+    expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
+        $e1->id => AttendanceStatus::Absent->value,
+    ], 1))->toThrow(ValidationException::class, 'Attendance for this class was updated by Ramesh Admin at 10:05 AM');
+
+    $session = AttendanceSession::query()->firstOrFail();
+    expect($session->version)->toBe(2)
+        ->and($session->late_count)->toBe(1)
+        ->and(Activity::query()->count())->toBe($activityCountBefore);
 });
 
 test('TakeAttendance and ResolveRegister use constant query budgets for 10 vs 60 students', function () {
@@ -707,6 +814,9 @@ test('ResolveRegister handles roll-number nulls-last ordering, admission/exit da
     $rollTwo = enrollAttendanceStudent($school, $year, $sectionA, 'Aarav Roll Two', 2, '2026-04-01');
     $rollNullA = enrollAttendanceStudent($school, $year, $sectionA, 'Ananya Unrolled', null, '2026-04-01');
 
+    // Promoted/Detained enrollments remain eligible on dates within the year as long as left_on is null or after date.
+    $promoted = enrollAttendanceStudent($school, $year, $sectionA, 'Gauri Promoted Later', 18, '2026-04-01', EnrollmentStatus::Promoted, null);
+
     // Boundary dates relative to 2026-11-24:
     // Enrolled after 2026-11-24 -> excluded on 24th, included on 25th+.
     $futureJoiner = enrollAttendanceStudent($school, $year, $sectionA, 'Dev Later Joiner', 15, '2026-11-25');
@@ -727,6 +837,7 @@ test('ResolveRegister handles roll-number nulls-last ordering, admission/exit da
         'Aarav Roll Two',
         'Kabir Roll Ten',
         'Farhan Left Next Day',
+        'Gauri Promoted Later',
         'Ananya Unrolled',
         'Zara Unrolled',
     ]);
@@ -749,12 +860,12 @@ test('ResolveRegister handles roll-number nulls-last ordering, admission/exit da
     $sectionBNov24 = $resolveRegister->handle($sectionB, $nov24);
     expect($sectionBNov24->rows->pluck('enrollmentId')->all())->not->toContain($rollTwo->id);
 
-    // On Nov 25, Aarav belongs to 5-B (not 5-A), Dev Later Joiner appears in 5-A, and Farhan (left_on = Nov 25) is excluded.
+    // On Nov 25, Aarav belongs to 5-B (not 5-A), Dev Later Joiner and Promoted Gauri appear in 5-A, and Farhan (left_on = Nov 25) is excluded.
     $sectionANov25 = $resolveRegister->handle($sectionA, $nov25);
     $sectionBNov25 = $resolveRegister->handle($sectionB, $nov25);
 
     expect($sectionANov25->rows->pluck('enrollmentId')->all())
-        ->toContain($futureJoiner->id)
+        ->toContain($futureJoiner->id, $promoted->id)
         ->not->toContain($rollTwo->id, $leftOnDay->id, $leftNextDay->id);
 
     expect($sectionBNov25->rows->pluck('enrollmentId')->all())->toBe([$rollTwo->id]);

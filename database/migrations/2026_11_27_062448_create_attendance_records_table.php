@@ -29,8 +29,8 @@ return new class extends Migration
                 ->on('schools')
                 ->restrictOnDelete();
 
-            $table->foreign(['school_id', 'attendance_session_id'], 'att_records_session_fk')
-                ->references(['school_id', 'id'])
+            $table->foreign(['school_id', 'attendance_session_id', 'date'], 'att_records_session_fk')
+                ->references(['school_id', 'id', 'date'])
                 ->on('attendance_sessions')
                 ->cascadeOnDelete();
 

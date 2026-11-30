@@ -2,7 +2,6 @@
 
 namespace App\Events;
 
-use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Foundation\Events\Dispatchable;
 
 /**
@@ -10,7 +9,7 @@ use Illuminate\Foundation\Events\Dispatchable;
  */
 class AttendanceTaken
 {
-    use Dispatchable, InteractsWithSockets;
+    use Dispatchable;
 
     /**
      * Create a new event instance carrying only unexcused Absent enrollment IDs for downstream notifications.

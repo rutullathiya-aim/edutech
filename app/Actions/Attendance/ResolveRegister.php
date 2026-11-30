@@ -5,7 +5,6 @@ namespace App\Actions\Attendance;
 use App\Actions\Attendance\Data\ResolvedRegister;
 use App\Actions\Attendance\Data\ResolvedRegisterRow;
 use App\Enums\AttendanceStatus;
-use App\Enums\EnrollmentStatus;
 use App\Models\AttendanceSession;
 use App\Models\Section;
 use App\Tenant\CurrentSchool;
@@ -17,6 +16,12 @@ use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Facades\DB;
 use stdClass;
 
+/**
+ * Resolve who belongs on the daily register for a section and date in exactly two queries.
+ *
+ * Known pilot limitation: enrollments update section_id in place without history, so backfilling a date
+ * prior to a section transfer places the student on their current section's unmarked register.
+ */
 class ResolveRegister
 {
     /**
@@ -42,12 +47,9 @@ class ResolveRegister
             $query->whereNull('ar.id')
                 ->where('enrollments.section_id', '=', $section->id)
                 ->whereDate('enrollments.enrolled_on', '<=', $dateStr)
-                ->where(static function (Builder $statusQuery) use ($dateStr): void {
-                    $statusQuery->where('enrollments.status', '=', EnrollmentStatus::Active->value)
-                        ->orWhere(static function (Builder $leftQuery) use ($dateStr): void {
-                            $leftQuery->where('enrollments.status', '=', EnrollmentStatus::Left->value)
-                                ->whereDate('enrollments.left_on', '>', $dateStr);
-                        });
+                ->where(static function (Builder $exitQuery) use ($dateStr): void {
+                    $exitQuery->whereNull('enrollments.left_on')
+                        ->orWhereDate('enrollments.left_on', '>', $dateStr);
                 });
         };
 

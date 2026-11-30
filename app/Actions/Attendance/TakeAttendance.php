@@ -3,6 +3,7 @@
 namespace App\Actions\Attendance;
 
 use App\Actions\Attendance\Data\ResolvedRegister;
+use App\Actions\Attendance\Data\ResolvedRegisterRow;
 use App\Actions\Students\Import\StudentImportColumns;
 use App\Enums\AttendanceStatus;
 use App\Events\AttendanceTaken;
@@ -116,7 +117,75 @@ class TakeAttendance
                 $now = CarbonImmutable::now();
                 $nowStr = $now->format('Y-m-d H:i:s');
 
-                if ($isFirstSave) {
+                $counts = [
+                    AttendanceStatus::Present->value => 0,
+                    AttendanceStatus::Absent->value => 0,
+                    AttendanceStatus::Late->value => 0,
+                    AttendanceStatus::HalfDay->value => 0,
+                    AttendanceStatus::Leave->value => 0,
+                ];
+
+                /** @var list<string> $absentEnrollmentIds */
+                $absentEnrollmentIds = [];
+
+                /** @var array<string, array{status?: array{0: string|null, 1: string}, remark?: array{0: string|null, 1: string|null}}> $changes */
+                $changes = [];
+
+                /** @var list<array<string, string|null>> $insertRows */
+                $insertRows = [];
+
+                /** @var list<array<string, string|null>> $upsertRows */
+                $upsertRows = [];
+
+                foreach ($register->rows as $row) {
+                    $newStatus = $validatedStatuses[$row->enrollmentId];
+                    $newRemark = $validatedRemarks[$row->enrollmentId];
+                    $counts[$newStatus->value]++;
+
+                    if ($newStatus === AttendanceStatus::Absent) {
+                        $absentEnrollmentIds[] = $row->enrollmentId;
+                    }
+
+                    if (! $isFirstSave) {
+                        $rowChanges = [];
+
+                        if ($row->status !== $newStatus) {
+                            $rowChanges['status'] = [$row->status?->value, $newStatus->value];
+                        }
+
+                        if ($row->remark !== $newRemark) {
+                            $rowChanges['remark'] = [$row->remark, $newRemark];
+                        }
+
+                        if ($rowChanges !== []) {
+                            $changes[$row->enrollmentId] = $rowChanges;
+                        }
+                    }
+
+                    $recordPayload = [
+                        'id' => (string) Str::ulid(),
+                        'school_id' => $school->id,
+                        'attendance_session_id' => $lockedSession instanceof AttendanceSession ? $lockedSession->id : '',
+                        'enrollment_id' => $row->enrollmentId,
+                        'date' => $dateStr,
+                        'status' => $newStatus->value,
+                        'remark' => $newRemark,
+                        'created_at' => $nowStr,
+                        'updated_at' => $nowStr,
+                    ];
+
+                    if ($row->status === null) {
+                        $insertRows[] = $recordPayload;
+                    } else {
+                        $upsertRows[] = $recordPayload;
+                    }
+                }
+
+                if ($lockedSession instanceof AttendanceSession && $changes === [] && $insertRows === []) {
+                    return $lockedSession;
+                }
+
+                if (! $lockedSession instanceof AttendanceSession) {
                     $lockedSession = new AttendanceSession([
                         'academic_year_id' => $lockedSection->academic_year_id,
                         'section_id' => $lockedSection->id,
@@ -132,48 +201,6 @@ class TakeAttendance
                     $lockedSession->version = $lockedSession->version + 1;
                 }
 
-                $counts = [
-                    AttendanceStatus::Present->value => 0,
-                    AttendanceStatus::Absent->value => 0,
-                    AttendanceStatus::Late->value => 0,
-                    AttendanceStatus::HalfDay->value => 0,
-                    AttendanceStatus::Leave->value => 0,
-                ];
-
-                /** @var list<string> $absentEnrollmentIds */
-                $absentEnrollmentIds = [];
-
-                /** @var array<string, array{0: string|null, 1: string}> $changes */
-                $changes = [];
-
-                /** @var list<array<string, string|null>> $upsertRows */
-                $upsertRows = [];
-
-                foreach ($register->rows as $row) {
-                    $newStatus = $validatedStatuses[$row->enrollmentId];
-                    $counts[$newStatus->value]++;
-
-                    if ($newStatus === AttendanceStatus::Absent) {
-                        $absentEnrollmentIds[] = $row->enrollmentId;
-                    }
-
-                    if (! $isFirstSave && $row->status !== $newStatus) {
-                        $changes[$row->enrollmentId] = [$row->status?->value, $newStatus->value];
-                    }
-
-                    $upsertRows[] = [
-                        'id' => (string) Str::ulid(),
-                        'school_id' => $school->id,
-                        'attendance_session_id' => $lockedSession->id ?? '',
-                        'enrollment_id' => $row->enrollmentId,
-                        'date' => $dateStr,
-                        'status' => $newStatus->value,
-                        'remark' => $validatedRemarks[$row->enrollmentId],
-                        'created_at' => $nowStr,
-                        'updated_at' => $nowStr,
-                    ];
-                }
-
                 $lockedSession->present_count = $counts[AttendanceStatus::Present->value];
                 $lockedSession->absent_count = $counts[AttendanceStatus::Absent->value];
                 $lockedSession->late_count = $counts[AttendanceStatus::Late->value];
@@ -183,8 +210,16 @@ class TakeAttendance
 
                 $sessionId = $lockedSession->id;
 
+                foreach ($insertRows as $index => $insertRow) {
+                    $insertRows[$index]['attendance_session_id'] = $sessionId;
+                }
+
                 foreach ($upsertRows as $index => $upsertRow) {
                     $upsertRows[$index]['attendance_session_id'] = $sessionId;
+                }
+
+                foreach (array_chunk($insertRows, self::UPSERT_CHUNK_SIZE) as $chunk) {
+                    DB::table('attendance_records')->insert($chunk);
                 }
 
                 foreach (array_chunk($upsertRows, self::UPSERT_CHUNK_SIZE) as $chunk) {
@@ -226,13 +261,19 @@ class TakeAttendance
         } catch (QueryException $exception) {
             $message = strtolower($exception->getMessage());
 
-            if (str_contains($message, 'att_sessions_school_section_date_unique')) {
+            if (
+                str_contains($message, 'att_sessions_school_section_date_unique')
+                || str_contains($message, 'attendance_sessions.school_id, attendance_sessions.section_id, attendance_sessions.date')
+            ) {
                 throw ValidationException::withMessages([
                     'version' => __('Attendance for this class was saved concurrently. Reload to see the latest.'),
                 ]);
             }
 
-            if (str_contains($message, 'att_records_school_enrollment_date_unique')) {
+            if (
+                str_contains($message, 'att_records_school_enrollment_date_unique')
+                || str_contains($message, 'attendance_records.school_id, attendance_records.enrollment_id, attendance_records.date')
+            ) {
                 throw ValidationException::withMessages([
                     'statuses' => __('One or more students already have attendance recorded in another section for this date.'),
                 ]);
@@ -251,11 +292,11 @@ class TakeAttendance
      */
     private function validateEntries(ResolvedRegister $register, array $statuses, array $remarks): array
     {
-        /** @var array<string, true> $registerIds */
-        $registerIds = [];
+        /** @var array<string, ResolvedRegisterRow> $registerRowsById */
+        $registerRowsById = [];
 
         foreach ($register->rows as $row) {
-            $registerIds[$row->enrollmentId] = true;
+            $registerRowsById[$row->enrollmentId] = $row;
         }
 
         /** @var array<string, mixed> $normalizedStatusInputs */
@@ -264,7 +305,7 @@ class TakeAttendance
         foreach ($statuses as $enrollmentId => $statusValue) {
             $idKey = (string) $enrollmentId;
 
-            if (! isset($registerIds[$idKey])) {
+            if (! isset($registerRowsById[$idKey])) {
                 throw ValidationException::withMessages([
                     'statuses' => __('One or more submitted students do not belong to this section register.'),
                 ]);
@@ -279,7 +320,7 @@ class TakeAttendance
         foreach ($remarks as $enrollmentId => $remarkValue) {
             $idKey = (string) $enrollmentId;
 
-            if (! isset($registerIds[$idKey])) {
+            if (! isset($registerRowsById[$idKey])) {
                 throw ValidationException::withMessages([
                     'remarks' => __('One or more submitted remarks do not belong to this section register.'),
                 ]);
@@ -326,7 +367,7 @@ class TakeAttendance
         /** @var array<string, string|null> $validatedRemarks */
         $validatedRemarks = [];
 
-        foreach (array_keys($registerIds) as $idKey) {
+        foreach ($registerRowsById as $idKey => $existingRow) {
             if (! array_key_exists($idKey, $normalizedStatusInputs)) {
                 throw ValidationException::withMessages([
                     'statuses' => __('Mark attendance for every student on the register before saving.'),
@@ -347,7 +388,9 @@ class TakeAttendance
             }
 
             $validatedStatuses[$idKey] = $enumStatus;
-            $validatedRemarks[$idKey] = $normalizedRemarks[$idKey] ?? null;
+            $validatedRemarks[$idKey] = array_key_exists($idKey, $normalizedRemarks)
+                ? $normalizedRemarks[$idKey]
+                : $existingRow->remark;
         }
 
         return [$validatedStatuses, $validatedRemarks];
