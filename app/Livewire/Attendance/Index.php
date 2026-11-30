@@ -26,6 +26,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  *
  * @property-read School $school
  * @property-read string $todayStr
+ * @property-read string $currentMonthStr
  * @property-read string $timezone
  * @property-read bool $canManage
  * @property-read array{academic_year: AcademicYear|null, holiday_name: string|null, non_working_label: string|null} $dayContext
@@ -68,7 +69,7 @@ class Index extends Component
         $this->viewMode = in_array($this->viewMode, ['daily', 'range'], true) ? $this->viewMode : 'daily';
         $this->date = $this->normalizeDate($this->date);
         $this->normalizeRangeDates();
-        $this->exportMonth = substr($this->viewMode === 'range' ? $this->rangeEnd : $this->date, 0, 7);
+        $this->exportMonth = $this->defaultExportMonth();
     }
 
     /**
@@ -185,6 +186,15 @@ class Index extends Component
     }
 
     /**
+     * Get the current calendar month (Y-m) in the school's timezone.
+     */
+    #[Computed]
+    public function currentMonthStr(): string
+    {
+        return $this->school->today()->format('Y-m');
+    }
+
+    /**
      * Determine whether the current user has full attendance management privileges.
      */
     #[Computed]
@@ -209,7 +219,7 @@ class Index extends Component
             ->first();
 
         $rawHoliday = Holiday::query()
-            ->whereDate('date', $this->date)
+            ->where('date', $this->date)
             ->value('name');
 
         $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;
@@ -632,14 +642,34 @@ class Index extends Component
     }
 
     /**
-     * Normalize a YYYY-MM month selection, falling back to the selected date's month.
+     * Normalize a YYYY-MM month selection, clamping future months and falling back to defaultExportMonth.
      */
     private function normalizeExportMonth(string $candidate): string
     {
         $trimmed = trim($candidate);
 
-        if (preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $trimmed) === 1) {
-            return $trimmed;
+        if (preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $trimmed) !== 1) {
+            return $this->defaultExportMonth();
+        }
+
+        $maxMonth = $this->currentMonthStr;
+
+        return $trimmed > $maxMonth ? $maxMonth : $trimmed;
+    }
+
+    /**
+     * Default to the previous month during days 1-5 of a new month in daily view so teachers can finish prior-month registers easily.
+     */
+    private function defaultExportMonth(): string
+    {
+        if ($this->viewMode === 'range') {
+            return substr($this->rangeEnd, 0, 7);
+        }
+
+        $today = $this->school->today();
+
+        if ($today->day <= 5 && $this->date === $today->toDateString()) {
+            return $today->subMonth()->format('Y-m');
         }
 
         return substr($this->date !== '' ? $this->date : $this->todayStr, 0, 7);

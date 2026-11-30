@@ -59,6 +59,16 @@
                         data-test="only-unmarked-filter"
                     />
                 </div>
+            @elseif ($this->viewMode === 'daily')
+                <div>
+                    <flux:input
+                        type="month"
+                        wire:model="exportMonth"
+                        :max="$this->currentMonthStr"
+                        :label="__('Export month')"
+                        data-test="export-month-input"
+                    />
+                </div>
             @elseif ($this->viewMode === 'range')
                 <div class="flex flex-wrap items-end gap-2">
                     <flux:input
@@ -79,6 +89,7 @@
                     <flux:input
                         type="month"
                         wire:model="exportMonth"
+                        :max="$this->currentMonthStr"
                         :label="__('Export month')"
                         data-test="export-month-input"
                     />

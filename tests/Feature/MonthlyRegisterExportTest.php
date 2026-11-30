@@ -169,6 +169,17 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
         'enrolled_on' => '2026-04-01',
     ]);
 
+    // Late joiner with 0 marked days in November -> Attendance % cell stays empty ''.
+    $unmarkedStudent = Student::factory()->for($school)->create(['name' => 'Rohan LateJoiner']);
+    Enrollment::factory()->create([
+        'school_id' => $school->id,
+        'student_id' => $unmarkedStudent->id,
+        'academic_year_id' => $year->id,
+        'section_id' => $section->id,
+        'roll_number' => null,
+        'enrolled_on' => '2026-11-20',
+    ]);
+
     setPermissionsTeamId($school->id);
     $takeAttendance = app(TakeAttendance::class);
 
@@ -220,8 +231,8 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
 
         $rows = readExportedXlsxRows($tempPath);
 
-        // Row 0: title banner (escaped), Row 1: column headers, Rows 2-4: 3 students, Row 5: Daily present count footer
-        expect($rows)->toHaveCount(6)
+        // Row 0: title banner, Row 1: column headers, Row 2: weekday initials, Rows 3-6: 4 students, Row 7: Daily present count footer
+        expect($rows)->toHaveCount(8)
             ->and($rows[0][0])->toBe("'=Demo Academy — Class 6 - A — November 2026");
 
         // Verify header columns: Roll No, Student Name, 1..30, P, A, L, H, LV, Days Marked, Attendance %
@@ -235,10 +246,20 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
             ->and($headers[37])->toBe('Days Marked')
             ->and($headers[38])->toBe('Attendance %');
 
+        // Weekday initial row directly under day numbers (Nov 1 = Sunday 'S', Nov 2 = 'M', Nov 3 = 'T', Nov 4 = 'W', ...)
+        $weekdayRow = $rows[2];
+        expect($weekdayRow[1])->toBe('Day')
+            ->and($weekdayRow[2])->toBe('S')
+            ->and($weekdayRow[3])->toBe('M')
+            ->and($weekdayRow[4])->toBe('T')
+            ->and($weekdayRow[5])->toBe('W')
+            ->and($weekdayRow[6])->toBe('T')
+            ->and($weekdayRow[7])->toBe('F')
+            ->and($weekdayRow[8])->toBe('S');
+
         // Student Row 1 (Roll 1, '=SUM(A1:A5)' -> "'=SUM(A1:A5)"):
-        // Days: Nov 1 (Sun '-', col 2), Nov 2 P (3), Nov 3 L (4), Nov 4 H (5), Nov 5 A (6), Nov 6 LV (7), Nov 7 '' (8), Nov 8 Sun '-' (9), Nov 11 Holiday '-' (12)
-        // Weighted % = (1 + 1 + 0.5 + 0 + 0) / 5 = 50.0%
-        $formulaRow = $rows[2];
+        // Weighted % = 50 (numeric, not string '50.0%')
+        $formulaRow = $rows[3];
         expect($formulaRow[0])->toBe(1)
             ->and($formulaRow[1])->toBe("'=SUM(A1:A5)")
             ->and($formulaRow[2])->toBe('-') // Nov 1 Sunday
@@ -255,11 +276,12 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
             ->and($formulaRow[35])->toBe(1) // H
             ->and($formulaRow[36])->toBe(1) // LV
             ->and($formulaRow[37])->toBe(5) // Days Marked
-            ->and($formulaRow[38])->toBe('50.0%');
+            ->and(is_int($formulaRow[38]) || is_float($formulaRow[38]))->toBeTrue()
+            ->and((float) $formulaRow[38])->toBe(50.0);
 
         // Student Row 2 (Roll 2, Kiran Leaver, left_on = 2026-11-05):
-        // Nov 2 P, Nov 3 P, Nov 4 H => (1 + 1 + 0.5) / 3 = 83.3%; every day on & after Nov 5 (cols 6..31) is blank!
-        $leaverRow = $rows[3];
+        // Nov 2 P, Nov 3 P, Nov 4 H => 83.3 (numeric); every day on & after Nov 5 (cols 6..31) is blank!
+        $leaverRow = $rows[4];
         expect($leaverRow[0])->toBe(2)
             ->and($leaverRow[1])->toBe('Kiran Leaver')
             ->and($leaverRow[2])->toBe('-') // Nov 1 Sunday (still active)
@@ -270,20 +292,29 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
             ->and($leaverRow[12])->toBe('') // Nov 11 holiday after leaving -> blank
             ->and($leaverRow[31])->toBe('') // Nov 30 -> blank
             ->and($leaverRow[37])->toBe(3)
-            ->and($leaverRow[38])->toBe('83.3%');
+            ->and(is_int($leaverRow[38]) || is_float($leaverRow[38]))->toBeTrue()
+            ->and((float) $leaverRow[38])->toBe(83.3);
 
-        // Student Row 3 (Roll null -> '—', Meera Active): 4 P, 1 A => 80.0%
-        $activeRow = $rows[4];
+        // Student Row 3 (Roll null -> '—', Meera Active): 4 P, 1 A => 80 (numeric)
+        $activeRow = $rows[5];
         expect($activeRow[0])->toBe('—')
             ->and($activeRow[1])->toBe('Meera Active')
             ->and($activeRow[32])->toBe(4)
             ->and($activeRow[33])->toBe(1)
             ->and($activeRow[37])->toBe(5)
-            ->and($activeRow[38])->toBe('80.0%');
+            ->and(is_int($activeRow[38]) || is_float($activeRow[38]))->toBeTrue()
+            ->and((float) $activeRow[38])->toBe(80.0);
+
+        // Student Row 4 (Rohan LateJoiner, 0 marked days): blanks before enrolled_on (Nov 20), empty '' for Attendance %
+        $unmarkedRow = $rows[6];
+        expect($unmarkedRow[1])->toBe('Rohan LateJoiner')
+            ->and($unmarkedRow[3])->toBe('') // Nov 2 before enrolled_on
+            ->and($unmarkedRow[23])->toBe('-') // Nov 22 Sunday while enrolled
+            ->and($unmarkedRow[37])->toBe(0)
+            ->and($unmarkedRow[38])->toBe('');
 
         // Footer row (Daily present count using AttendanceStatus::countsAsPresent()):
-        // Nov 1 Sun '-', Nov 2 => 3, Nov 3 => 2 (L + P), Nov 4 => 3 (H + H + P), Nov 5 => 1, Nov 6 => 1, Nov 7 unmarked '', Nov 11 holiday '-'
-        $footerRow = $rows[5];
+        $footerRow = $rows[7];
         expect($footerRow[1])->toBe('Daily present count')
             ->and($footerRow[2])->toBe('-')
             ->and($footerRow[3])->toBe(3)
@@ -295,7 +326,8 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
             ->and($footerRow[12])->toBe('-')
             ->and($footerRow[32])->toBe(7) // Total P across 13 marked student-days
             ->and($footerRow[37])->toBe(13)
-            ->and($footerRow[38])->toBe('69.2%'); // (7 P + 1 L + 2*0.5 H) / 13 = 9.0 / 13 = 69.2%
+            ->and(is_int($footerRow[38]) || is_float($footerRow[38]))->toBeTrue()
+            ->and((float) $footerRow[38])->toBe(69.2); // (7 P + 1 L + 2*0.5 H) / 13 = 9.0 / 13 = 69.2
     } finally {
         @unlink($tempPath);
     }
@@ -474,4 +506,46 @@ test('Monthly register export enforces attendance.view, teacher section scoping,
     } finally {
         RateLimiter::clear($rateKey);
     }
+
+    // Future month export is rejected cleanly by action validation without burning rate limit.
+    try {
+        $exporter->buildTempFile($teacherA, $sectionA1, '2026-12');
+        test()->fail('Expected ValidationException for future month export.');
+    } catch (ValidationException $exception) {
+        expect($exception->errors())->toHaveKey('month');
+    }
+});
+
+test('Teacher daily view shows month picker limited to current month and defaults to previous month during days 1 to 5', function () {
+    CarbonImmutable::setTestNow('2026-12-03 10:00:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create([
+        'name' => 'Test School',
+        'timezone' => 'Asia/Kolkata',
+    ]);
+    $teacher = createExportMember($school, SchoolRole::Teacher);
+
+    CurrentSchool::set($school);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $grade = Grade::factory()->for($school)->create(['name' => 'Class 2', 'sort_order' => 2]);
+    $section = Section::factory()->for($school)->for($year)->for($grade)->create([
+        'name' => 'A',
+        'class_teacher_user_id' => $teacher->id,
+    ]);
+
+    setPermissionsTeamId($school->id);
+
+    Livewire::actingAs($teacher)->test(AttendanceIndex::class)
+        ->assertOk()
+        ->assertSee('data-test="export-month-input"', false)
+        ->assertSee('max="2026-12"', false)
+        ->assertSet('exportMonth', '2026-11')
+        ->set('exportMonth', '2027-01')
+        ->assertSet('exportMonth', '2026-12')
+        ->call('exportMonthlyRegister', $section->id)
+        ->assertFileDownloaded('test-school-attendance-class-2-a-2026-12.xlsx');
 });

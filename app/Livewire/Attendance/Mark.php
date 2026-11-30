@@ -204,7 +204,7 @@ class Mark extends Component
         }
 
         $name = Holiday::query()
-            ->whereDate('date', $this->date)
+            ->where('date', $this->date)
             ->value('name');
 
         $holidayName = is_string($name) && $name !== '' ? $name : null;

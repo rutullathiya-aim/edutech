@@ -427,7 +427,7 @@ class Dashboard extends Component
         }
 
         $rawHoliday = Holiday::query()
-            ->whereDate('date', $todayStr)
+            ->where('date', $todayStr)
             ->value('name');
 
         $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;

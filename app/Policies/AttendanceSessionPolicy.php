@@ -117,7 +117,7 @@ class AttendanceSessionPolicy
 
             $isHoliday = Holiday::query()
                 ->where('school_id', $section->school_id)
-                ->whereDate('date', $targetDateStr)
+                ->where('date', $targetDateStr)
                 ->exists();
 
             if ($isHoliday) {

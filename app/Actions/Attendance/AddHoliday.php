@@ -80,7 +80,7 @@ class AddHoliday
             }
 
             $duplicateExists = Holiday::query()
-                ->whereDate('date', $holidayDate->toDateString())
+                ->where('date', $holidayDate->toDateString())
                 ->lockForUpdate()
                 ->exists();
 

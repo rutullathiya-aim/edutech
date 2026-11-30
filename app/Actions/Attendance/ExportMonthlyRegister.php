@@ -60,6 +60,14 @@ class ExportMonthlyRegister
             ]);
         }
 
+        $currentMonthStr = $school->today()->format('Y-m');
+
+        if ($normalizedMonth > $currentMonthStr) {
+            throw ValidationException::withMessages([
+                'month' => __('Attendance registers cannot be exported for future months.'),
+            ]);
+        }
+
         $rateLimitKey = self::rateLimitKey($school->id, $actor->id);
 
         if (RateLimiter::tooManyAttempts($rateLimitKey, self::HOURLY_LIMIT)) {
@@ -158,15 +166,15 @@ class ExportMonthlyRegister
         // Query 3: Declared holidays in this school overlapping the month.
         $holidayDates = Holiday::query()
             ->where('school_id', $school->id)
-            ->whereDate('date', '>=', $monthStartStr)
-            ->whereDate('date', '<=', $monthEndStr)
+            ->where('date', '>=', $monthStartStr)
+            ->where('date', '<=', $monthEndStr)
             ->pluck('date')
             ->map(static fn (mixed $date): string => CarbonImmutable::parse($date)->toDateString())
             ->all();
 
         $holidayLookup = array_flip($holidayDates);
 
-        /** @var list<array{day: int, date_str: string, is_non_working: bool}> $calendarDays */
+        /** @var list<array{day: int, date_str: string, weekday_initial: string, is_non_working: bool}> $calendarDays */
         $calendarDays = [];
 
         for ($day = 1; $day <= $daysInMonth; $day++) {
@@ -175,6 +183,7 @@ class ExportMonthlyRegister
             $calendarDays[] = [
                 'day' => $day,
                 'date_str' => $dateStr,
+                'weekday_initial' => substr($dayDate->format('D'), 0, 1),
                 'is_non_working' => $school->isWeeklyOff($dayDate) || isset($holidayLookup[$dateStr]),
             ];
         }
@@ -208,6 +217,21 @@ class ExportMonthlyRegister
             }
 
             $writer->addRow(Row::fromValues($headers));
+
+            $weekdayRow = [
+                '',
+                SpreadsheetCell::escapeFormula('Day'),
+            ];
+
+            foreach ($calendarDays as $calendarDay) {
+                $weekdayRow[] = $calendarDay['weekday_initial'];
+            }
+
+            foreach (['P', 'A', 'L', 'H', 'LV', 'Days Marked', 'Attendance %'] as $unusedHeader) {
+                $weekdayRow[] = '';
+            }
+
+            $writer->addRow(Row::fromValues($weekdayRow));
 
             /** @var array<int, int> $dayPresentCounts */
             $dayPresentCounts = array_fill(1, $daysInMonth, 0);
@@ -296,7 +320,7 @@ class ExportMonthlyRegister
                 $rowCells[] = $studentCounts[AttendanceStatus::HalfDay->value];
                 $rowCells[] = $studentCounts[AttendanceStatus::Leave->value];
                 $rowCells[] = $daysMarked;
-                $rowCells[] = $percentage !== null ? number_format($percentage, 1).'%' : '—';
+                $rowCells[] = $percentage ?? '';
 
                 $writer->addRow(Row::fromValues($rowCells));
             }
@@ -333,7 +357,7 @@ class ExportMonthlyRegister
             $footerCells[] = $schoolTotals[AttendanceStatus::HalfDay->value];
             $footerCells[] = $schoolTotals[AttendanceStatus::Leave->value];
             $footerCells[] = $totalDaysMarked;
-            $footerCells[] = $sectionPercentage !== null ? number_format($sectionPercentage, 1).'%' : '—';
+            $footerCells[] = $sectionPercentage ?? '';
 
             $writer->addRow(Row::fromValues($footerCells));
 
