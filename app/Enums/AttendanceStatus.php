@@ -4,6 +4,11 @@ namespace App\Enums;
 
 enum AttendanceStatus: string
 {
+    /**
+     * Minimum CBSE attendance percentage threshold before low-attendance warnings appear.
+     */
+    public const float MINIMUM_PERCENTAGE = 75.0;
+
     case Present = 'present';
     case Absent = 'absent';
     case Late = 'late';

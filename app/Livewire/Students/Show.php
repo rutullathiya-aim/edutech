@@ -204,7 +204,7 @@ class Show extends Component
                 'days_marked' => $daysMarked,
             ],
             'percentage' => $yearPercentage,
-            'below_threshold' => $yearPercentage !== null && $yearPercentage < 75.0,
+            'below_threshold' => $yearPercentage !== null && $yearPercentage < AttendanceStatus::MINIMUM_PERCENTAGE,
             'months' => $months,
         ];
     }

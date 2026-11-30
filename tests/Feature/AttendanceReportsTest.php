@@ -9,6 +9,7 @@ use App\Livewire\Students\Show as StudentShow;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\Grade;
+use App\Models\Holiday;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\Section;
@@ -345,6 +346,7 @@ test('Student profile displays weighted year/monthly percentages, below-75 badge
         ->assertSee('data-test="student-attendance-section"', false)
         ->assertSee('37.5%')
         ->assertSee('data-test="below-75-attendance-badge"', false)
+        ->assertSee('Leave (including medical leave) count against total attendance days.')
         ->assertSee('October 2026')
         ->assertSee('75.0%')
         ->assertSee('12/10/2026 · H (Doctor visit)')
@@ -377,4 +379,112 @@ test('Student profile displays weighted year/monthly percentages, below-75 badge
     Livewire::actingAs($accountant)->test(StudentShow::class, ['student' => $lowStudent])
         ->assertOk()
         ->assertDontSee('data-test="student-attendance-section"', false);
+});
+
+test('Dashboard shows No attendance today instead of pending count on Sundays and school holidays when unmarked', function () {
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $owner = createReportMember($school, SchoolRole::Owner, 'School Owner');
+    $structure = createReportStructure($school);
+
+    // Declared weekday holiday (Thursday 2026-11-26: Diwali) with nothing marked.
+    CarbonImmutable::setTestNow('2026-11-26 10:00:00 Asia/Kolkata');
+    CurrentSchool::set($school);
+    Holiday::factory()->create([
+        'school_id' => $school->id,
+        'academic_year_id' => $structure['year']->id,
+        'date' => '2026-11-26',
+        'name' => 'Diwali',
+    ]);
+    CurrentSchool::forget();
+
+    $this->actingAs($owner)->get(route('dashboard', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('data-test="tile-no-attendance-today"', false)
+        ->assertSee('No attendance today · Diwali')
+        ->assertSee('School holiday')
+        ->assertDontSee('not marked');
+
+    // Weekly off day (Sunday 2026-11-29) with nothing marked.
+    CarbonImmutable::setTestNow('2026-11-29 10:00:00 Asia/Kolkata');
+
+    $this->actingAs($owner)->get(route('dashboard', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('data-test="tile-no-attendance-today"', false)
+        ->assertSee('No attendance today · Sunday')
+        ->assertSee('Weekly off day')
+        ->assertDontSee('not marked');
+});
+
+test('Section range overview clamps boundary-crossing dates to the selected academic year, displays used range, and validates viewMode', function () {
+    CarbonImmutable::setTestNow('2026-04-30 10:00:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $admin = createReportMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+
+    $pastYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+        'is_current' => false,
+    ]);
+
+    $currentYear = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    $grade = Grade::factory()->for($school)->create([
+        'name' => 'Class 6',
+        'short_name' => '6',
+        'sort_order' => 6,
+    ]);
+
+    $pastSection = Section::factory()->for($school)->for($pastYear)->for($grade)->create(['name' => 'PastOnly']);
+    $currentSection = Section::factory()->for($school)->for($currentYear)->for($grade)->create(['name' => 'A']);
+
+    $pastEnrollment = Enrollment::factory()->create([
+        'school_id' => $school->id,
+        'student_id' => Student::factory()->for($school)->create(['name' => 'Past Student'])->id,
+        'academic_year_id' => $pastYear->id,
+        'section_id' => $pastSection->id,
+        'roll_number' => 1,
+        'enrolled_on' => '2025-04-01',
+    ]);
+    $currentEnrollment = enrollReportStudent($school, $currentYear, $currentSection, 'Current Student', 1);
+
+    setPermissionsTeamId($school->id);
+    $takeAttendance = app(TakeAttendance::class);
+
+    $takeAttendance->handle($admin, $pastSection, '2026-03-10', [
+        $pastEnrollment->id => AttendanceStatus::Absent->value,
+    ], 0);
+    $takeAttendance->handle($admin, $currentSection, '2026-04-10', [
+        $currentEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // Selecting 01/03/2026..30/04/2026 spans two academic years -> clamps cleanly to 01/04/2026 – 30/04/2026 (2026-27) with explicit notice.
+    $component = Livewire::actingAs($admin)->test(AttendanceIndex::class, [
+        'viewMode' => 'range',
+        'rangeStart' => '2026-03-01',
+        'rangeEnd' => '2026-04-30',
+    ])
+        ->assertOk()
+        ->assertSee('Showing 01/04/2026 – 30/04/2026 (2026-27)')
+        ->assertSee('data-test="range-year-clamped-notice"', false)
+        ->assertSee('data-test="range-row-'.$currentSection->id.'"', false)
+        ->assertDontSee('data-test="range-row-'.$pastSection->id.'"', false)
+        ->assertSee('100.0%')
+        ->assertSee('Absent and Leave (including medical leave) against total marked days.');
+
+    $report = $component->get('rangeReport');
+    expect($report['effective_start'])->toBe('2026-04-01')
+        ->and($report['effective_end'])->toBe('2026-04-30')
+        ->and($report['was_clamped'])->toBeTrue();
+
+    // Tampered viewMode falls back safely to 'daily' via updatedViewMode hook.
+    $component->set('viewMode', 'invalid-mode')
+        ->assertSet('viewMode', 'daily');
 });

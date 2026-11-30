@@ -7,9 +7,16 @@
                     {{ \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $this->date, $this->timezone)?->format('d/m/Y · l') ?? $this->date }}
                     ({{ $this->timezone }})
                 @else
-                    {{ \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $this->rangeStart, $this->timezone)?->format('d/m/Y') ?? $this->rangeStart }}
-                    –
-                    {{ \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $this->rangeEnd, $this->timezone)?->format('d/m/Y') ?? $this->rangeEnd }}
+                    @php
+                        $rangeSummary = $this->rangeReport;
+                        $usedStartFmt = \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $rangeSummary['effective_start'], $this->timezone)?->format('d/m/Y') ?? $rangeSummary['effective_start'];
+                        $usedEndFmt = \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $rangeSummary['effective_end'], $this->timezone)?->format('d/m/Y') ?? $rangeSummary['effective_end'];
+                    @endphp
+                    @if ($rangeSummary['academic_year'] instanceof \App\Models\AcademicYear)
+                        {{ __('Showing :start – :end (:year)', ['start' => $usedStartFmt, 'end' => $usedEndFmt, 'year' => $rangeSummary['academic_year']->name]) }}
+                    @else
+                        {{ $usedStartFmt.' – '.$usedEndFmt }}
+                    @endif
                 @endif
             </flux:subheading>
         </div>
@@ -75,7 +82,23 @@
     </div>
 
     @if ($this->viewMode === 'range')
-        <flux:card class="p-6" data-test="section-range-overview">
+        @php
+            $rangeSummary = $this->rangeReport;
+            $clampedStartFmt = \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $rangeSummary['effective_start'], $this->timezone)?->format('d/m/Y') ?? $rangeSummary['effective_start'];
+            $clampedEndFmt = \Carbon\CarbonImmutable::createFromFormat('!Y-m-d', $rangeSummary['effective_end'], $this->timezone)?->format('d/m/Y') ?? $rangeSummary['effective_end'];
+        @endphp
+
+        @if ($rangeSummary['was_clamped'] && $rangeSummary['academic_year'] instanceof \App\Models\AcademicYear)
+            <flux:callout
+                variant="warning"
+                icon="information-circle"
+                :heading="__('Range adjusted to one academic year')"
+                :text="__('Selected dates cross an academic year boundary. Showing :start – :end (:year).', ['start' => $clampedStartFmt, 'end' => $clampedEndFmt, 'year' => $rangeSummary['academic_year']->name])"
+                data-test="range-year-clamped-notice"
+            />
+        @endif
+
+        <flux:card class="space-y-4 p-6" data-test="section-range-overview">
             @if ($this->rangeSectionRows->isEmpty())
                 <div class="py-10 text-center">
                     <flux:heading>{{ __('No sections found for this date range') }}</flux:heading>
@@ -120,6 +143,10 @@
                         @endforeach
                     </flux:table.rows>
                 </flux:table>
+
+                <flux:text class="text-xs text-zinc-500" data-test="range-percentage-note">
+                    {{ __('Attendance % counts Present and Late as full days, Half day as 0.5, and both Absent and Leave (including medical leave) against total marked days.') }}
+                </flux:text>
             @endif
         </flux:card>
     @else

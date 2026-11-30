@@ -92,24 +92,28 @@
     @endif
 
     @if ($this->canViewAttendanceTiles && $this->currentAcademicYear !== null)
+    @php
+        $attendanceOverview = $this->attendanceOverview;
+        $isNonWorkingUnmarked = $attendanceOverview['non_working_label'] !== null && $attendanceOverview['marked_sections'] === 0;
+    @endphp
     <div class="grid gap-4 sm:grid-cols-2" data-test="dashboard-attendance-tiles">
-        <a href="{{ $this->attendanceOverview['all_url'] }}" wire:navigate class="block" data-test="tile-today-attendance">
+        <a href="{{ $attendanceOverview['all_url'] }}" wire:navigate class="block" data-test="tile-today-attendance">
             <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
                 <div>
                     <flux:text class="text-sm">{{ __("Today's attendance") }}</flux:text>
                     <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-                        {{ $this->attendanceOverview['percentage'] !== null ? number_format($this->attendanceOverview['percentage'], 1).'%' : '—' }}
+                        {{ $attendanceOverview['percentage'] !== null ? number_format($attendanceOverview['percentage'], 1).'%' : '—' }}
                     </div>
-                    @if ($this->attendanceOverview['marked_sections'] > 0)
+                    @if ($attendanceOverview['marked_sections'] > 0)
                         <flux:text class="mt-0.5 text-xs text-zinc-500">
                             {{ __(':marked of :total sections marked', [
-                                'marked' => $this->attendanceOverview['marked_sections'],
-                                'total' => $this->attendanceOverview['total_sections'],
+                                'marked' => $attendanceOverview['marked_sections'],
+                                'total' => $attendanceOverview['total_sections'],
                             ]) }}
                         </flux:text>
-                    @elseif ($this->attendanceOverview['is_weekly_off'])
+                    @elseif ($attendanceOverview['non_working_label'] !== null)
                         <flux:text class="mt-0.5 text-xs text-zinc-500">
-                            {{ __('Weekly off day') }}
+                            {{ $attendanceOverview['holiday_name'] !== null ? __('School holiday') : __('Weekly off day') }}
                         </flux:text>
                     @endif
                 </div>
@@ -118,19 +122,28 @@
             </flux:card>
         </a>
 
-        <a href="{{ $this->attendanceOverview['unmarked_url'] }}" wire:navigate class="block" data-test="tile-unmarked-sections">
+        <a href="{{ $isNonWorkingUnmarked ? $attendanceOverview['all_url'] : $attendanceOverview['unmarked_url'] }}" wire:navigate class="block" data-test="tile-unmarked-sections">
             <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
                 <div>
                     <flux:text class="text-sm">{{ __('Pending registers today') }}</flux:text>
-                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-                        {{ trans_choice('{0} All sections marked|{1} 1 section not marked|[2,*] :count sections not marked', $this->attendanceOverview['unmarked_sections'], ['count' => $this->attendanceOverview['unmarked_sections']]) }}
-                    </div>
-                    <flux:text class="mt-0.5 text-xs text-zinc-500">
-                        {{ __('Open filtered overview →') }}
-                    </flux:text>
+                    @if ($isNonWorkingUnmarked)
+                        <div class="mt-1 text-xl font-semibold text-zinc-900 dark:text-zinc-100" data-test="tile-no-attendance-today">
+                            {{ __('No attendance today · :reason', ['reason' => $attendanceOverview['non_working_label']]) }}
+                        </div>
+                        <flux:text class="mt-0.5 text-xs text-zinc-500">
+                            {{ __("View today's overview →") }}
+                        </flux:text>
+                    @else
+                        <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                            {{ trans_choice('{0} All sections marked|{1} 1 section not marked|[2,*] :count sections not marked', $attendanceOverview['unmarked_sections'], ['count' => $attendanceOverview['unmarked_sections']]) }}
+                        </div>
+                        <flux:text class="mt-0.5 text-xs text-zinc-500">
+                            {{ __('Open filtered overview →') }}
+                        </flux:text>
+                    @endif
                 </div>
 
-                <flux:icon name="exclamation-circle" class="size-6 text-zinc-400" />
+                <flux:icon :name="$isNonWorkingUnmarked ? 'calendar' : 'exclamation-circle'" class="size-6 text-zinc-400" />
             </flux:card>
         </a>
     </div>

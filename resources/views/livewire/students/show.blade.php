@@ -199,7 +199,7 @@
 
                             @if ($attendance['below_threshold'])
                                 <flux:badge color="amber" size="sm" data-test="below-75-attendance-badge">
-                                    {{ __('Below 75%') }}
+                                    {{ __('Below :threshold%', ['threshold' => (int) \App\Enums\AttendanceStatus::MINIMUM_PERCENTAGE]) }}
                                 </flux:badge>
                             @endif
                         </div>
@@ -264,6 +264,10 @@
                             @endforeach
                         </div>
                     @endif
+
+                    <flux:text class="text-xs text-zinc-500" data-test="attendance-calculation-note">
+                        {{ __('Present and Late count in full, Half day counts as half, and both Absent and Leave (including medical leave) count against total attendance days.') }}
+                    </flux:text>
                 </flux:card>
             @endif
         </div>

@@ -9,6 +9,7 @@ use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Enrollment;
 use App\Models\Grade;
+use App\Models\Holiday;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\Section;
@@ -40,7 +41,7 @@ use Livewire\Component;
  * @property-read bool $showChecklist
  * @property-read bool $canViewAttendanceTiles
  * @property-read bool $canViewTeacherMarkToday
- * @property-read array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, all_url: string, unmarked_url: string} $attendanceOverview
+ * @property-read array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string} $attendanceOverview
  * @property-read Collection<int, array{section: Section, label: string, session: AttendanceSession|null, percentage: float|null, mark_url: string}> $teacherTodaySections
  */
 #[Title('Dashboard')]
@@ -393,9 +394,9 @@ class Dashboard extends Component
     }
 
     /**
-     * Load school-wide attendance summary for today in a single aggregate query.
+     * Load school-wide attendance summary and holiday/weekly-off status for today.
      *
-     * @return array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, all_url: string, unmarked_url: string}
+     * @return array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string}
      */
     #[Computed]
     public function attendanceOverview(): array
@@ -403,6 +404,7 @@ class Dashboard extends Component
         $school = $this->school;
         $today = $school->today();
         $todayStr = $today->toDateString();
+        $isWeeklyOff = $school->isWeeklyOff($today);
         $totalSections = $this->setupStats['current_year_sections'];
         $currentAcademicYear = $this->currentAcademicYear;
 
@@ -416,11 +418,20 @@ class Dashboard extends Component
                 'marked_sections' => 0,
                 'unmarked_sections' => $totalSections,
                 'percentage' => null,
-                'is_weekly_off' => $school->isWeeklyOff($today),
+                'is_weekly_off' => $isWeeklyOff,
+                'holiday_name' => null,
+                'non_working_label' => $isWeeklyOff ? $today->format('l') : null,
                 'all_url' => $allUrl,
                 'unmarked_url' => $unmarkedUrl,
             ];
         }
+
+        $rawHoliday = Holiday::query()
+            ->whereDate('date', $todayStr)
+            ->value('name');
+
+        $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;
+        $nonWorkingLabel = $holidayName ?? ($isWeeklyOff ? $today->format('l') : null);
 
         $aggregate = DB::table('attendance_sessions')
             ->where('school_id', $school->id)
@@ -442,7 +453,9 @@ class Dashboard extends Component
             'marked_sections' => $markedSections,
             'unmarked_sections' => max(0, $totalSections - $markedSections),
             'percentage' => AttendanceStatus::weightedPercentage($present, $absent, $late, $halfDay, $leave),
-            'is_weekly_off' => $school->isWeeklyOff($today),
+            'is_weekly_off' => $isWeeklyOff,
+            'holiday_name' => $holidayName,
+            'non_working_label' => $nonWorkingLabel,
             'all_url' => $allUrl,
             'unmarked_url' => $unmarkedUrl,
         ];

@@ -32,6 +32,7 @@ use Livewire\Component;
  * @property-read Collection<int, array{section: Section, session: AttendanceSession|null, student_count: int, marked_count: int, present_like_count: int, percentage: float|null}> $allSectionRows
  * @property-read Collection<int, array{section: Section, session: AttendanceSession|null, student_count: int, marked_count: int, present_like_count: int, percentage: float|null}> $sectionRows
  * @property-read array{total_sections: int, marked_sections: int, unmarked_sections: int, present: int, absent: int, late: int, half_day: int, leave: int, marked_students: int, percentage: float|null} $schoolSummary
+ * @property-read array{academic_year: AcademicYear|null, effective_start: string, effective_end: string, was_clamped: bool, rows: Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}>} $rangeReport
  * @property-read Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}> $rangeSectionRows
  */
 #[Title('Attendance')]
@@ -70,6 +71,16 @@ class Index extends Component
     public function setViewMode(string $mode): void
     {
         $this->viewMode = in_array($mode, ['daily', 'range'], true) ? $mode : 'daily';
+        unset($this->rangeReport, $this->rangeSectionRows);
+    }
+
+    /**
+     * Validate viewMode updates from Livewire bindings and reset cached range data.
+     */
+    public function updatedViewMode(string $value): void
+    {
+        $this->viewMode = in_array($value, ['daily', 'range'], true) ? $value : 'daily';
+        unset($this->rangeReport, $this->rangeSectionRows);
     }
 
     /**
@@ -87,7 +98,7 @@ class Index extends Component
     public function updatedRangeStart(): void
     {
         $this->normalizeRangeDates();
-        unset($this->rangeSectionRows);
+        unset($this->rangeReport, $this->rangeSectionRows);
     }
 
     /**
@@ -96,7 +107,7 @@ class Index extends Component
     public function updatedRangeEnd(): void
     {
         $this->normalizeRangeDates();
-        unset($this->rangeSectionRows);
+        unset($this->rangeReport, $this->rangeSectionRows);
     }
 
     /**
@@ -396,15 +407,21 @@ class Index extends Component
     }
 
     /**
-     * Aggregate section-level attendance percentages over [rangeStart, rangeEnd] in constant queries.
+     * Resolve the overlapping academic year, clamp the range to its boundaries, and aggregate section attendance.
      *
-     * @return Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}>
+     * @return array{academic_year: AcademicYear|null, effective_start: string, effective_end: string, was_clamped: bool, rows: Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}>}
      */
     #[Computed]
-    public function rangeSectionRows(): Collection
+    public function rangeReport(): array
     {
         if ($this->viewMode !== 'range') {
-            return collect();
+            return [
+                'academic_year' => null,
+                'effective_start' => $this->rangeStart,
+                'effective_end' => $this->rangeEnd,
+                'was_clamped' => false,
+                'rows' => collect(),
+            ];
         }
 
         $academicYear = AcademicYear::query()
@@ -415,7 +432,29 @@ class Index extends Component
             ->first();
 
         if (! $academicYear instanceof AcademicYear) {
-            return collect();
+            return [
+                'academic_year' => null,
+                'effective_start' => $this->rangeStart,
+                'effective_end' => $this->rangeEnd,
+                'was_clamped' => false,
+                'rows' => collect(),
+            ];
+        }
+
+        $yearStart = $academicYear->starts_on->toDateString();
+        $yearEnd = $academicYear->ends_on->toDateString();
+        $effectiveStart = max($this->rangeStart, $yearStart);
+        $effectiveEnd = min($this->rangeEnd, $yearEnd);
+        $wasClamped = $effectiveStart !== $this->rangeStart || $effectiveEnd !== $this->rangeEnd;
+
+        if ($effectiveStart > $effectiveEnd) {
+            return [
+                'academic_year' => $academicYear,
+                'effective_start' => $effectiveStart,
+                'effective_end' => $effectiveEnd,
+                'was_clamped' => $wasClamped,
+                'rows' => collect(),
+            ];
         }
 
         $sectionsQuery = Section::query()
@@ -437,14 +476,20 @@ class Index extends Component
         $sections = $sectionsQuery->get();
 
         if ($sections->isEmpty()) {
-            return collect();
+            return [
+                'academic_year' => $academicYear,
+                'effective_start' => $effectiveStart,
+                'effective_end' => $effectiveEnd,
+                'was_clamped' => $wasClamped,
+                'rows' => collect(),
+            ];
         }
 
         $aggregates = DB::table('attendance_sessions')
             ->where('school_id', $this->school->id)
             ->where('academic_year_id', $academicYear->id)
-            ->whereDate('date', '>=', $this->rangeStart)
-            ->whereDate('date', '<=', $this->rangeEnd)
+            ->where('date', '>=', $effectiveStart)
+            ->where('date', '<=', $effectiveEnd)
             ->selectRaw('section_id, COUNT(*) as session_count, COALESCE(SUM(present_count), 0) as present_sum, COALESCE(SUM(absent_count), 0) as absent_sum, COALESCE(SUM(late_count), 0) as late_sum, COALESCE(SUM(half_day_count), 0) as half_day_sum, COALESCE(SUM(leave_count), 0) as leave_sum')
             ->groupBy('section_id')
             ->get()
@@ -475,7 +520,24 @@ class Index extends Component
             ];
         }
 
-        return collect($rows);
+        return [
+            'academic_year' => $academicYear,
+            'effective_start' => $effectiveStart,
+            'effective_end' => $effectiveEnd,
+            'was_clamped' => $wasClamped,
+            'rows' => collect($rows),
+        ];
+    }
+
+    /**
+     * Aggregate section-level attendance percentages over [rangeStart, rangeEnd] in constant queries.
+     *
+     * @return Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}>
+     */
+    #[Computed]
+    public function rangeSectionRows(): Collection
+    {
+        return $this->rangeReport['rows'];
     }
 
     /**
