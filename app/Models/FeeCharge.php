@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
  * Individual student fee obligation snapshotted from the structure, late fee, or manual charge entry.
@@ -193,5 +194,15 @@ class FeeCharge extends Model
     public function cancelledBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'cancelled_by');
+    }
+
+    /**
+     * Get all fee receipt allocation lines applied against this charge.
+     *
+     * @return HasMany<FeeReceiptAllocation, $this>
+     */
+    public function receiptAllocations(): HasMany
+    {
+        return $this->hasMany(FeeReceiptAllocation::class);
     }
 }

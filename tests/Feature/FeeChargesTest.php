@@ -565,7 +565,7 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
         ->assertSee('data-test="tab-fees"', false)
         ->call('setTab', 'fees')
         ->assertSee('data-test="fee-ledger-groups"', false)
-        ->assertSee('data-test="student-receipts-placeholder"', false)
+        ->assertSee('data-test="student-receipts-section"', false)
         ->assertSee('₹40,000.00')
         ->assertDontSee('data-test="assign-concession-button"', false)
         ->assertDontSee('data-test="sync-student-charges-button"', false)
@@ -640,4 +640,34 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
 
     expect(fn () => app(GenerateFeeCharges::class)->handle($admin, $otherYear))
         ->toThrow(ModelNotFoundException::class);
+});
+
+test('Deactivated concession types continue applying to students who already have them assigned', function () {
+    $fx = createFeeBillingFixture();
+    ['school' => $school, 'admin' => $admin, 'year' => $year, 'section' => $section, 'tuition' => $tuition] = $fx;
+
+    $earlyBird = app(SaveConcessionType::class)->handle($admin, 'Early Bird 15%', ConcessionKind::Percent, 1_500, [$tuition->id]);
+
+    $existingRecipient = Student::factory()->for($school)->create(['admission_date' => '2025-04-01']);
+    $existingEnrollment = Enrollment::factory()->for($school)->for($existingRecipient)->for($section)->for($year)->create([
+        'enrolled_on' => '2026-04-01',
+    ]);
+    app(AssignEnrollmentConcession::class)->handle($admin, $existingEnrollment, $earlyBird, 'Approved before cutoff');
+
+    // Deactivating the concession stops new student assignments without stripping existing recipients.
+    app(SetConcessionTypeActive::class)->handle($admin, $earlyBird, false);
+
+    $result = app(GenerateFeeCharges::class)->handle($admin, $year, enrollment: $existingEnrollment);
+
+    expect($result->chargesCreated)->toBe(4)
+        ->and($result->concessionAmountPaise)->toBe(600_000)
+        ->and((int) FeeCharge::query()->where('enrollment_id', $existingEnrollment->id)->sum('concession_paise'))->toBe(600_000);
+
+    $otherStudent = Student::factory()->for($school)->create(['admission_date' => '2025-04-01']);
+    $otherEnrollment = Enrollment::factory()->for($school)->for($otherStudent)->for($section)->for($year)->create([
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    expect(fn () => app(AssignEnrollmentConcession::class)->handle($admin, $otherEnrollment, $earlyBird, 'After cutoff'))
+        ->toThrow(ValidationException::class);
 });

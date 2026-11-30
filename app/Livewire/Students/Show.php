@@ -19,6 +19,7 @@ use App\Models\EnrollmentOptionalHead;
 use App\Models\FeeCharge;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
+use App\Models\FeeReceipt;
 use App\Models\FeeStructureLine;
 use App\Models\School;
 use App\Models\Student;
@@ -43,6 +44,7 @@ use Livewire\Component;
  * @property-read bool $canViewAttendance
  * @property-read bool $canViewFees
  * @property-read bool $canManageFees
+ * @property-read bool $canCollectFees
  * @property-read Collection<int, ConcessionType> $activeConcessionTypes
  * @property-read Collection<int, FeeHead> $activeOptionalFeeHeads
  * @property-read array{academic_year_name: string|null, totals: array{present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int}, percentage: float|null, below_threshold: bool, months: list<array{month_key: string, month_label: string, present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int, percentage: float|null, missed_dates: list<array{date: string, status_label: string, short_label: string, status_value: string, remark: string|null}>}>} $attendanceSummary
@@ -59,6 +61,7 @@ use Livewire\Component;
  *     totals: array{amount_paise: int, concession_paise: int, paid_paise: int, owed_paise: int},
  *     concessions: Collection<int, EnrollmentConcession>,
  *     optional_heads: Collection<int, EnrollmentOptionalHead>,
+ *     receipts: Collection<int, FeeReceipt>,
  * } $feeLedger
  */
 #[Title('Student profile')]
@@ -187,6 +190,15 @@ class Show extends Component
     }
 
     /**
+     * Determine whether the signed-in user can collect fee payments and issue receipts.
+     */
+    #[Computed]
+    public function canCollectFees(): bool
+    {
+        return auth()->user()?->can('create', FeeReceipt::class) ?? false;
+    }
+
+    /**
      * Load active school concession types for assignment forms.
      *
      * @return Collection<int, ConcessionType>
@@ -239,6 +251,7 @@ class Show extends Component
      *     totals: array{amount_paise: int, concession_paise: int, paid_paise: int, owed_paise: int},
      *     concessions: Collection<int, EnrollmentConcession>,
      *     optional_heads: Collection<int, EnrollmentOptionalHead>,
+     *     receipts: Collection<int, FeeReceipt>,
      * }
      */
     #[Computed]
@@ -256,6 +269,7 @@ class Show extends Component
             ],
             'concessions' => new Collection,
             'optional_heads' => new Collection,
+            'receipts' => new Collection,
         ];
 
         if (! $this->canViewFees) {
@@ -351,6 +365,13 @@ class Show extends Component
             ->orderBy('created_at')
             ->get();
 
+        $receipts = FeeReceipt::query()
+            ->where('enrollment_id', $enrollment->id)
+            ->with(['collectedBy:id,name', 'academicYear:id,name'])
+            ->orderByDesc('paid_on')
+            ->orderByDesc('receipt_number')
+            ->get();
+
         return [
             'enrollment' => $enrollment,
             'is_year_closed' => $enrollment->academicYear->isClosed(),
@@ -358,6 +379,7 @@ class Show extends Component
             'totals' => $totals,
             'concessions' => $concessions,
             'optional_heads' => $optionalHeads,
+            'receipts' => $receipts,
         ];
     }
 

@@ -656,9 +656,67 @@
                     </flux:card>
                 </div>
 
-                <flux:card class="space-y-2 p-6" data-test="student-receipts-placeholder">
-                    <flux:heading size="lg">{{ __('Receipts') }}</flux:heading>
-                    <flux:text>{{ __('No fee receipts recorded yet.') }}</flux:text>
+                <flux:card class="space-y-4 p-6" data-test="student-receipts-section">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <flux:heading size="lg">{{ __('Receipts') }}</flux:heading>
+
+                        @if ($this->canCollectFees && $ledger['totals']['owed_paise'] > 0)
+                            <flux:button
+                                size="sm"
+                                variant="primary"
+                                icon="currency-rupee"
+                                :href="route('fees.collect', ['school' => $this->school->id, 'enrollment' => $feeEnrollment->id])"
+                                wire:navigate
+                                data-test="ledger-collect-fee-button"
+                            >
+                                {{ __('Collect fee') }}
+                            </flux:button>
+                        @endif
+                    </div>
+
+                    @if ($ledger['receipts']->isEmpty())
+                        <flux:text>{{ __('No fee receipts recorded yet.') }}</flux:text>
+                    @else
+                        <flux:table>
+                            <flux:table.columns>
+                                <flux:table.column>{{ __('Receipt No') }}</flux:table.column>
+                                <flux:table.column>{{ __('Date') }}</flux:table.column>
+                                <flux:table.column>{{ __('Mode') }}</flux:table.column>
+                                <flux:table.column align="end">{{ __('Amount') }}</flux:table.column>
+                                <flux:table.column>{{ __('Collected by') }}</flux:table.column>
+                                <flux:table.column align="end">{{ __('Print') }}</flux:table.column>
+                            </flux:table.columns>
+
+                            <flux:table.rows>
+                                @foreach ($ledger['receipts'] as $receipt)
+                                    <flux:table.row :key="'ledger-rec-'.$receipt->id" data-test="ledger-receipt-row-{{ $receipt->id }}">
+                                        <flux:table.cell variant="strong">
+                                            {{ $receipt->receipt_number_formatted }}
+                                            @if ($receipt->isCancelled())
+                                                <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                            @endif
+                                        </flux:table.cell>
+                                        <flux:table.cell>{{ \App\Support\IndianDate::format($receipt->paid_on) }}</flux:table.cell>
+                                        <flux:table.cell>{{ $receipt->payment_mode->label() }}</flux:table.cell>
+                                        <flux:table.cell align="end" class="font-semibold">{{ \App\Support\Money::format($receipt->amount_paise) }}</flux:table.cell>
+                                        <flux:table.cell>{{ $receipt->collectedBy->name }}</flux:table.cell>
+                                        <flux:table.cell align="end">
+                                            <flux:button
+                                                size="sm"
+                                                variant="ghost"
+                                                icon="printer"
+                                                :href="route('fees.receipts.print', ['school' => $this->school->id, 'receipt' => $receipt->id])"
+                                                target="_blank"
+                                                data-test="ledger-print-receipt-{{ $receipt->id }}"
+                                            >
+                                                {{ __('Print A5') }}
+                                            </flux:button>
+                                        </flux:table.cell>
+                                    </flux:table.row>
+                                @endforeach
+                            </flux:table.rows>
+                        </flux:table>
+                    @endif
                 </flux:card>
             @endif
         </div>

@@ -183,6 +183,16 @@ class Enrollment extends Model
     }
 
     /**
+     * Get all fee receipts collected for this enrollment.
+     *
+     * @return HasMany<FeeReceipt, $this>
+     */
+    public function feeReceipts(): HasMany
+    {
+        return $this->hasMany(FeeReceipt::class);
+    }
+
+    /**
      * Determine whether this enrollment is active.
      */
     public function isActive(): bool

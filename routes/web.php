@@ -1,10 +1,12 @@
 <?php
 
+use App\Http\Controllers\PrintFeeReceiptController;
 use App\Http\Controllers\ShowInvitationController;
 use App\Http\Middleware\SetCurrentSchool;
 use App\Livewire\Attendance\Index as AttendanceIndex;
 use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Livewire\Dashboard;
+use App\Livewire\Fees\Collect as FeesCollect;
 use App\Livewire\Fees\Setup as FeesSetup;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Schools\Index as SchoolsIndex;
@@ -24,6 +26,7 @@ use App\Livewire\Students\Show as StudentsShow;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\FeeHead;
+use App\Models\FeeReceipt;
 use App\Models\Grade;
 use App\Models\Holiday;
 use App\Models\Membership;
@@ -67,6 +70,15 @@ Route::prefix('{school}')
             ->where('date', '\d{4}-\d{2}-\d{2}')
             ->can('viewAny', AttendanceSession::class)
             ->name('attendance.mark');
+
+        Route::livewire('fees/collect', FeesCollect::class)
+            ->can('create', FeeReceipt::class)
+            ->name('fees.collect');
+
+        Route::get('fees/receipts/{receipt}/print', PrintFeeReceiptController::class)
+            ->whereUlid('receipt')
+            ->can('view', 'receipt')
+            ->name('fees.receipts.print');
 
         Route::livewire('fees/setup', FeesSetup::class)
             ->can('create', FeeHead::class)

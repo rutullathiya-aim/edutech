@@ -53,3 +53,9 @@ This document details mandatory production security and operational requirements
 - [ ] **Queue Worker Process**: Run persistent queue workers (e.g. via Supervisor) in production (`php artisan queue:work`). Without a running worker, queued security and verification notifications (verification link, password reset, email changed) will never send while the UI silently reports success.
 - [ ] **Prune Failed Jobs**: Schedule `php artisan queue:prune-failed --hours=48` to prevent failed jobs from persisting indefinitely in `failed_jobs`.
 - [ ] **Encrypted Token Payloads**: Every queued job or notification that carries a sensitive token or signed link (email verification links, password reset links, invitation links, OTPs) must implement `Illuminate\Contracts\Queue\ShouldBeEncrypted` so that payloads are encrypted with `APP_KEY` in the database.
+
+---
+
+## 5. Fee Ledger & Receipt Integrity (MariaDB / MySQL)
+- [ ] **Verify Database `CHECK` Constraints on Production DB**: Automated tests run on SQLite, which skips the MySQL/MariaDB-only `CHECK` constraints created at migration time. On the production MariaDB/MySQL server (and staging after `migrate`), run `SHOW CREATE TABLE fee_charges`, `SHOW CREATE TABLE fee_receipts`, and `SHOW CREATE TABLE fee_receipt_allocations`, and confirm that `fc_amounts_check` (`amount_paise > 0 AND concession_paise <= amount_paise AND (concession_paise + paid_paise) <= amount_paise`), `fr_amounts_check`, and `fra_amount_check` are enforced and reject an attempted overpayment `UPDATE fee_charges SET paid_paise = amount_paise + 1` at the DB level.
+- [ ] **Verify `explicit_defaults_for_timestamp = 1` / Clean Timestamp Columns**: Confirm `SHOW CREATE TABLE attendance_sessions`, `fee_charges`, and `fee_receipts` contain no unwanted implicit `ON UPDATE current_timestamp()` on historical timestamps (`taken_at`, `first_printed_at`, `cancelled_at`).
