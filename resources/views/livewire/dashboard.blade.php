@@ -91,6 +91,94 @@
     </flux:card>
     @endif
 
+    @if ($this->canViewAttendanceTiles && $this->currentAcademicYear !== null)
+    <div class="grid gap-4 sm:grid-cols-2" data-test="dashboard-attendance-tiles">
+        <a href="{{ $this->attendanceOverview['all_url'] }}" wire:navigate class="block" data-test="tile-today-attendance">
+            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
+                <div>
+                    <flux:text class="text-sm">{{ __("Today's attendance") }}</flux:text>
+                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                        {{ $this->attendanceOverview['percentage'] !== null ? number_format($this->attendanceOverview['percentage'], 1).'%' : '—' }}
+                    </div>
+                    @if ($this->attendanceOverview['marked_sections'] > 0)
+                        <flux:text class="mt-0.5 text-xs text-zinc-500">
+                            {{ __(':marked of :total sections marked', [
+                                'marked' => $this->attendanceOverview['marked_sections'],
+                                'total' => $this->attendanceOverview['total_sections'],
+                            ]) }}
+                        </flux:text>
+                    @elseif ($this->attendanceOverview['is_weekly_off'])
+                        <flux:text class="mt-0.5 text-xs text-zinc-500">
+                            {{ __('Weekly off day') }}
+                        </flux:text>
+                    @endif
+                </div>
+
+                <flux:icon name="clipboard-document-check" class="size-6 text-zinc-400" />
+            </flux:card>
+        </a>
+
+        <a href="{{ $this->attendanceOverview['unmarked_url'] }}" wire:navigate class="block" data-test="tile-unmarked-sections">
+            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
+                <div>
+                    <flux:text class="text-sm">{{ __('Pending registers today') }}</flux:text>
+                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                        {{ trans_choice('{0} All sections marked|{1} 1 section not marked|[2,*] :count sections not marked', $this->attendanceOverview['unmarked_sections'], ['count' => $this->attendanceOverview['unmarked_sections']]) }}
+                    </div>
+                    <flux:text class="mt-0.5 text-xs text-zinc-500">
+                        {{ __('Open filtered overview →') }}
+                    </flux:text>
+                </div>
+
+                <flux:icon name="exclamation-circle" class="size-6 text-zinc-400" />
+            </flux:card>
+        </a>
+    </div>
+    @elseif ($this->canViewTeacherMarkToday && $this->teacherTodaySections->isNotEmpty())
+    <flux:card class="space-y-4 p-6" data-test="teacher-mark-today-card">
+        <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+                <flux:heading size="lg">{{ __('Mark today') }}</flux:heading>
+                <flux:subheading>{{ __('Daily attendance for your assigned class teacher section(s).') }}</flux:subheading>
+            </div>
+        </div>
+
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            @foreach ($this->teacherTodaySections as $teacherSection)
+                <div
+                    class="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700"
+                    wire:key="dashboard-teacher-sec-{{ $teacherSection['section']->id }}"
+                >
+                    <div>
+                        <div class="font-medium text-zinc-900 dark:text-white">
+                            {{ $teacherSection['label'] }}
+                        </div>
+                        <div class="text-xs text-zinc-500 dark:text-zinc-400">
+                            @if ($teacherSection['session'] instanceof \App\Models\AttendanceSession)
+                                {{ __('Marked · :pct%', [
+                                    'pct' => $teacherSection['percentage'] !== null ? number_format($teacherSection['percentage'], 1) : '—',
+                                ]) }}
+                            @else
+                                {{ __('Not marked yet') }}
+                            @endif
+                        </div>
+                    </div>
+
+                    <flux:button
+                        size="sm"
+                        :variant="$teacherSection['session'] instanceof \App\Models\AttendanceSession ? 'outline' : 'primary'"
+                        :href="$teacherSection['mark_url']"
+                        wire:navigate
+                        data-test="dashboard-mark-today-{{ $teacherSection['section']->id }}"
+                    >
+                        {{ $teacherSection['session'] instanceof \App\Models\AttendanceSession ? __('Update') : __('Mark today') }}
+                    </flux:button>
+                </div>
+            @endforeach
+        </div>
+    </flux:card>
+    @endif
+
     @if ($this->canViewSetupCounts)
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-test="setup-stats">
         @can('viewAny', \App\Models\Grade::class)

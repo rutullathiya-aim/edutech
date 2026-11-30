@@ -176,6 +176,96 @@
                     </dl>
                 </flux:card>
             @endif
+
+            @if ($this->canViewAttendance)
+                @php
+                    $attendance = $this->attendanceSummary;
+                @endphp
+                <flux:card class="space-y-4 p-6 md:col-span-2" data-test="student-attendance-section">
+                    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div>
+                            <flux:heading size="lg">
+                                {{ __('Attendance') }}@if ($attendance['academic_year_name'] !== null) · {{ $attendance['academic_year_name'] }}@endif
+                            </flux:heading>
+                            <flux:text class="mt-0.5 text-sm text-zinc-500">
+                                {{ trans_choice('{0} No attendance recorded yet|{1} 1 day marked|[2,*] :count days marked', $attendance['totals']['days_marked'], ['count' => $attendance['totals']['days_marked']]) }}
+                            </flux:text>
+                        </div>
+
+                        <div class="flex flex-col items-start gap-1 sm:items-end">
+                            <div class="text-2xl font-semibold text-zinc-900 dark:text-white" data-test="student-attendance-percentage">
+                                {{ $attendance['percentage'] !== null ? number_format($attendance['percentage'], 1).'%' : '—' }}
+                            </div>
+
+                            @if ($attendance['below_threshold'])
+                                <flux:badge color="amber" size="sm" data-test="below-75-attendance-badge">
+                                    {{ __('Below 75%') }}
+                                </flux:badge>
+                            @endif
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-5 gap-2 text-center" data-test="student-attendance-totals">
+                        <div class="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                            <div class="text-xs text-zinc-500">{{ __('P') }}</div>
+                            <div class="text-base font-semibold">{{ $attendance['totals']['present'] }}</div>
+                        </div>
+                        <div class="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                            <div class="text-xs text-zinc-500">{{ __('A') }}</div>
+                            <div class="text-base font-semibold">{{ $attendance['totals']['absent'] }}</div>
+                        </div>
+                        <div class="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                            <div class="text-xs text-zinc-500">{{ __('L') }}</div>
+                            <div class="text-base font-semibold">{{ $attendance['totals']['late'] }}</div>
+                        </div>
+                        <div class="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                            <div class="text-xs text-zinc-500">{{ __('H') }}</div>
+                            <div class="text-base font-semibold">{{ $attendance['totals']['half_day'] }}</div>
+                        </div>
+                        <div class="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                            <div class="text-xs text-zinc-500">{{ __('LV') }}</div>
+                            <div class="text-base font-semibold">{{ $attendance['totals']['leave'] }}</div>
+                        </div>
+                    </div>
+
+                    @if ($attendance['months'] !== [])
+                        <div class="space-y-3 border-t border-zinc-200 pt-4 dark:border-zinc-700">
+                            @foreach ($attendance['months'] as $month)
+                                <div class="rounded-lg border border-zinc-200 p-3 dark:border-zinc-700" wire:key="att-month-{{ $month['month_key'] }}" data-test="attendance-month-{{ $month['month_key'] }}">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <span class="font-medium text-zinc-900 dark:text-white">{{ $month['month_label'] }}</span>
+                                        <div class="flex flex-wrap items-center gap-3 text-sm">
+                                            <span class="text-zinc-500">
+                                                {{ $month['present'] }} P · {{ $month['absent'] }} A · {{ $month['late'] }} L · {{ $month['half_day'] }} H · {{ $month['leave'] }} LV
+                                            </span>
+                                            <span class="font-semibold text-zinc-900 dark:text-white">
+                                                {{ $month['percentage'] !== null ? number_format($month['percentage'], 1).'%' : '—' }}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    @if ($month['missed_dates'] !== [])
+                                        <div class="mt-2 flex flex-wrap gap-2">
+                                            @foreach ($month['missed_dates'] as $missed)
+                                                <flux:badge
+                                                    :color="$missed['status_value'] === 'absent' ? 'rose' : ($missed['status_value'] === 'half_day' ? 'sky' : 'violet')"
+                                                    size="sm"
+                                                >
+                                                    {{ $missed['date'].' · '.$missed['short_label'].($missed['remark'] !== null ? ' ('.$missed['remark'].')' : '') }}
+                                                </flux:badge>
+                                            @endforeach
+                                        </div>
+                                    @else
+                                        <div class="mt-1 text-xs text-zinc-500">
+                                            {{ __('No absences, half days, or leaves recorded.') }}
+                                        </div>
+                                    @endif
+                                </div>
+                            @endforeach
+                        </div>
+                    @endif
+                </flux:card>
+            @endif
         </div>
     @elseif ($activeTab === 'guardians')
         <div class="space-y-4" data-test="guardians-tab-content">

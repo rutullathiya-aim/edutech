@@ -329,7 +329,7 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
     $school->refresh();
     CurrentSchool::set($school);
 
-    // 1. Existing Saturday session: NO "no attendance" banner for Admin OR Teacher; Admin can edit, Teacher gets read-only.
+    // 1. Existing Saturday session: NO "no attendance" banner for Admin OR Teacher; Admin can edit, Teacher gets read-only saved view.
     Livewire::actingAs($admin)->test(AttendanceMark::class, [
         'section' => $structure['sectionA'],
         'date' => $saturdayExisting,
@@ -341,18 +341,46 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
         ->assertHasNoErrors()
         ->assertSet('version', 2);
 
-    // 2. Teacher on a past working date (Friday 2026-11-27) sees read-only view and cannot save.
+    // A student added after the session was already saved appears defaulted to Present with a "New" badge.
+    $lateJoiner = enrollScreenAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Bhavna Late Joiner', 2);
+
+    Livewire::actingAs($admin)->test(AttendanceMark::class, [
+        'section' => $structure['sectionA'],
+        'date' => $saturdayExisting,
+    ])
+        ->assertSet("statuses.{$e1->id}", AttendanceStatus::Late->value)
+        ->assertSet("statuses.{$lateJoiner->id}", AttendanceStatus::Present->value)
+        ->assertDontSee('data-test="new-student-badge-'.$e1->id.'"', false)
+        ->assertSee('data-test="new-student-badge-'.$lateJoiner->id.'"', false)
+        ->assertSee('New');
+
+    // Teacher opening that saved Saturday session sees the read-only saved status & counts footer (no Save button).
+    Livewire::actingAs($teacher)->test(AttendanceMark::class, [
+        'section' => $structure['sectionA'],
+        'date' => $saturdayExisting,
+    ])
+        ->assertSet("statuses.{$e1->id}", AttendanceStatus::Late->value)
+        ->assertSee('data-test="attendance-sticky-footer"', false)
+        ->assertDontSee('data-test="save-attendance-button"', false)
+        ->call('save')
+        ->assertForbidden();
+
+    // 2. Teacher on an unmarked past working date (Friday 2026-11-27) sees blank status, "Not taken", no counts footer, and cannot save.
     Livewire::actingAs($teacher)->test(AttendanceMark::class, [
         'section' => $structure['sectionA'],
         'date' => '2026-11-27',
     ])
+        ->assertSet("statuses.{$e1->id}", '')
+        ->assertSee('Not taken')
+        ->assertSee('data-test="not-taken-badge-'.$e1->id.'"', false)
         ->assertSee('data-test="mark-readonly-notice"', false)
+        ->assertDontSee('data-test="attendance-sticky-footer"', false)
         ->assertDontSee('data-test="save-attendance-button"', false)
         ->assertDontSee('data-test="mark-all-present"', false)
         ->call('save')
         ->assertForbidden();
 
-    // 3. Unmarked Sunday (2026-11-22) or Holiday shows "no attendance" banner both on Marking and Today screens.
+    // 3. Unmarked Sunday (2026-11-22) or Holiday shows "no attendance" banner, "Not taken" rows without fake Present counts on Mark screen, and Today banner.
     Holiday::factory()->for($school)->for($structure['year'])->create([
         'date' => '2026-11-25',
         'name' => 'Annual Day',
@@ -362,8 +390,11 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
         'section' => $structure['sectionA'],
         'date' => '2026-11-22',
     ])
+        ->assertSet("statuses.{$e1->id}", '')
+        ->assertSee('Not taken')
         ->assertSee('data-test="mark-non-working-banner"', false)
         ->assertSee('Sunday: no attendance')
+        ->assertDontSee('data-test="attendance-sticky-footer"', false)
         ->assertDontSee('data-test="save-attendance-button"', false);
 
     Livewire::actingAs($admin)->test(AttendanceIndex::class, ['date' => '2026-11-22'])

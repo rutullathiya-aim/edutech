@@ -32,6 +32,7 @@ use Livewire\Component;
  * @property-read ResolvedRegister $register
  * @property-read AttendanceSession|null $existingSession
  * @property-read bool $canMark
+ * @property-read array{holiday_name: string|null, non_working_reason: string|null} $dayBannerContext
  * @property-read string|null $nonWorkingReason
  * @property-read string|null $readOnlyNotice
  * @property-read string|null $savedBySummary
@@ -50,7 +51,7 @@ class Mark extends Component
     public int $version = 0;
 
     /**
-     * Map of enrollment ULID => AttendanceStatus backing value.
+     * Map of enrollment ULID => AttendanceStatus backing value (or empty string on unmarked read-only screens).
      *
      * @var array<string, string>
      */
@@ -62,10 +63,6 @@ class Mark extends Component
      * @var array<string, string>
      */
     public array $remarks = [];
-
-    private bool $holidayLoaded = false;
-
-    private ?string $resolvedHolidayName = null;
 
     /**
      * Validate route parameters, enforce register viewing access, and hydrate initial form state.
@@ -100,8 +97,7 @@ class Mark extends Component
         $this->sectionId = $section->id;
         $this->date = $date;
 
-        $register = $resolveRegister->handle($section, $parsedDate);
-        $this->hydrateFromRegister($register);
+        $this->hydrateFromRegister($resolveRegister->handle($section, $parsedDate));
     }
 
     /**
@@ -182,47 +178,51 @@ class Mark extends Component
     }
 
     /**
-     * Show the "no attendance" non-working day banner only when no session exists for that date.
+     * Resolve non-working day metadata once per request (non-null array so #[Computed] caches natively).
+     *
+     * @return array{holiday_name: string|null, non_working_reason: string|null}
      */
     #[Computed]
-    public function nonWorkingReason(): ?string
+    public function dayBannerContext(): array
     {
         if ($this->existingSession instanceof AttendanceSession) {
-            return null;
+            return [
+                'holiday_name' => null,
+                'non_working_reason' => null,
+            ];
         }
 
         if ($this->school->isWeeklyOff($this->targetDate)) {
             $reason = __(':day: no attendance', ['day' => $this->targetDate->format('l')]);
 
-            return is_string($reason) ? $reason : null;
+            return [
+                'holiday_name' => null,
+                'non_working_reason' => is_string($reason) ? $reason : null,
+            ];
         }
 
-        $holidayName = $this->holidayName();
+        $name = Holiday::query()
+            ->whereDate('date', $this->date)
+            ->value('name');
 
-        if ($holidayName !== null) {
-            $reason = __(':holiday: no attendance', ['holiday' => $holidayName]);
+        $holidayName = is_string($name) && $name !== '' ? $name : null;
+        $holidayReason = $holidayName !== null
+            ? __(':holiday: no attendance', ['holiday' => $holidayName])
+            : null;
 
-            return is_string($reason) ? $reason : null;
-        }
-
-        return null;
+        return [
+            'holiday_name' => $holidayName,
+            'non_working_reason' => is_string($holidayReason) ? $holidayReason : null,
+        ];
     }
 
     /**
-     * Look up and memoize any holiday name on the locked calendar date.
+     * Show the "no attendance" non-working day banner only when no session exists for that date.
      */
-    private function holidayName(): ?string
+    #[Computed]
+    public function nonWorkingReason(): ?string
     {
-        if (! $this->holidayLoaded) {
-            $name = Holiday::query()
-                ->whereDate('date', $this->date)
-                ->value('name');
-
-            $this->resolvedHolidayName = is_string($name) && $name !== '' ? $name : null;
-            $this->holidayLoaded = true;
-        }
-
-        return $this->resolvedHolidayName;
+        return $this->dayBannerContext['non_working_reason'];
     }
 
     /**
@@ -290,7 +290,7 @@ class Mark extends Component
     /**
      * Save or update the section's attendance register using TakeAttendance.
      */
-    public function save(TakeAttendance $takeAttendance, ResolveRegister $resolveRegister): void
+    public function save(TakeAttendance $takeAttendance): void
     {
         $actor = auth()->user();
 
@@ -301,7 +301,8 @@ class Mark extends Component
         $section = $this->section;
         $targetDate = $this->targetDate;
 
-        $this->authorize('mark', [AttendanceSession::class, $section, $targetDate, $this->existingSession]);
+        // Pass null session so Gate evaluates existence directly; TakeAttendance re-authorizes against the locked row.
+        $this->authorize('mark', [AttendanceSession::class, $section, $targetDate]);
 
         $takeAttendance->handle(
             actor: $actor,
@@ -315,8 +316,8 @@ class Mark extends Component
         $this->resetValidation();
         $this->clearCachedRegisterState();
 
-        $freshRegister = $resolveRegister->handle($section, $targetDate);
-        $this->hydrateFromRegister($freshRegister);
+        // Hydrate via computed $this->register so the re-render reuses the exact same result without extra queries.
+        $this->hydrateFromRegister($this->register);
 
         Flux::toast(
             variant: 'success',
@@ -327,7 +328,7 @@ class Mark extends Component
     /**
      * Reload the latest server register state (used after optimistic-lock version conflicts).
      */
-    public function reloadRegister(ResolveRegister $resolveRegister): void
+    public function reloadRegister(): void
     {
         $actor = auth()->user();
 
@@ -342,8 +343,7 @@ class Mark extends Component
         $this->resetValidation();
         $this->clearCachedRegisterState();
 
-        $freshRegister = $resolveRegister->handle($this->section, $this->targetDate);
-        $this->hydrateFromRegister($freshRegister);
+        $this->hydrateFromRegister($this->register);
     }
 
     /**
@@ -352,12 +352,20 @@ class Mark extends Component
     private function hydrateFromRegister(ResolvedRegister $register): void
     {
         $this->version = $register->version;
+        $canMark = $this->canMark;
 
         $statuses = [];
         $remarks = [];
 
         foreach ($register->rows as $row) {
-            $statuses[$row->enrollmentId] = ($row->status ?? AttendanceStatus::Present)->value;
+            if ($row->status !== null) {
+                $statuses[$row->enrollmentId] = $row->status->value;
+            } elseif ($canMark) {
+                $statuses[$row->enrollmentId] = AttendanceStatus::Present->value;
+            } else {
+                $statuses[$row->enrollmentId] = '';
+            }
+
             $remarks[$row->enrollmentId] = $row->remark ?? '';
         }
 
@@ -370,13 +378,11 @@ class Mark extends Component
      */
     private function clearCachedRegisterState(): void
     {
-        $this->holidayLoaded = false;
-        $this->resolvedHolidayName = null;
-
         unset(
             $this->register,
             $this->existingSession,
             $this->canMark,
+            $this->dayBannerContext,
             $this->nonWorkingReason,
             $this->readOnlyNotice,
             $this->savedBySummary,

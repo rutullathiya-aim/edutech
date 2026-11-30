@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Attendance;
 
+use App\Enums\AttendanceStatus;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Holiday;
@@ -18,41 +19,57 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 
 /**
+ * Daily attendance overview and date-range section summary report.
+ *
  * @property-read School $school
  * @property-read string $todayStr
  * @property-read string $timezone
  * @property-read bool $canManage
+ * @property-read array{academic_year: AcademicYear|null, holiday_name: string|null, non_working_label: string|null} $dayContext
  * @property-read AcademicYear|null $academicYear
  * @property-read string|null $holidayName
  * @property-read string|null $nonWorkingLabel
  * @property-read Collection<int, array{section: Section, session: AttendanceSession|null, student_count: int, marked_count: int, present_like_count: int, percentage: float|null}> $allSectionRows
  * @property-read Collection<int, array{section: Section, session: AttendanceSession|null, student_count: int, marked_count: int, present_like_count: int, percentage: float|null}> $sectionRows
  * @property-read array{total_sections: int, marked_sections: int, unmarked_sections: int, present: int, absent: int, late: int, half_day: int, leave: int, marked_students: int, percentage: float|null} $schoolSummary
+ * @property-read Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}> $rangeSectionRows
  */
 #[Title('Attendance')]
 class Index extends Component
 {
+    #[Url(except: 'daily')]
+    public string $viewMode = 'daily';
+
     #[Url(except: '')]
     public string $date = '';
 
+    #[Url(except: false)]
     public bool $onlyUnmarked = false;
 
-    private bool $academicYearLoaded = false;
+    #[Url(except: '')]
+    public string $rangeStart = '';
 
-    private ?AcademicYear $resolvedAcademicYear = null;
-
-    private bool $holidayLoaded = false;
-
-    private ?string $resolvedHolidayName = null;
+    #[Url(except: '')]
+    public string $rangeEnd = '';
 
     /**
-     * Authorize viewing daily attendance and normalize the active date in the school timezone.
+     * Authorize viewing daily attendance and normalize the active date and reporting range.
      */
     public function mount(): void
     {
         $this->authorize('viewAny', AttendanceSession::class);
 
+        $this->viewMode = in_array($this->viewMode, ['daily', 'range'], true) ? $this->viewMode : 'daily';
         $this->date = $this->normalizeDate($this->date);
+        $this->normalizeRangeDates();
+    }
+
+    /**
+     * Switch between daily register and date-range overview modes cleanly.
+     */
+    public function setViewMode(string $mode): void
+    {
+        $this->viewMode = in_array($mode, ['daily', 'range'], true) ? $mode : 'daily';
     }
 
     /**
@@ -61,11 +78,25 @@ class Index extends Component
     public function updatedDate(): void
     {
         $this->date = $this->normalizeDate($this->date);
-        $this->academicYearLoaded = false;
-        $this->resolvedAcademicYear = null;
-        $this->holidayLoaded = false;
-        $this->resolvedHolidayName = null;
-        unset($this->academicYear, $this->holidayName, $this->nonWorkingLabel, $this->allSectionRows, $this->sectionRows, $this->schoolSummary);
+        unset($this->dayContext, $this->academicYear, $this->holidayName, $this->nonWorkingLabel, $this->allSectionRows, $this->sectionRows, $this->schoolSummary);
+    }
+
+    /**
+     * Normalize range start edits and keep rangeStart <= rangeEnd.
+     */
+    public function updatedRangeStart(): void
+    {
+        $this->normalizeRangeDates();
+        unset($this->rangeSectionRows);
+    }
+
+    /**
+     * Normalize range end edits and keep rangeStart <= rangeEnd.
+     */
+    public function updatedRangeEnd(): void
+    {
+        $this->normalizeRangeDates();
+        unset($this->rangeSectionRows);
     }
 
     /**
@@ -113,55 +144,63 @@ class Index extends Component
     }
 
     /**
-     * Find the academic year covering the selected date.
+     * Resolve covering academic year, holiday, and weekly-off status in a non-null array so #[Computed] caches natively.
+     *
+     * @return array{academic_year: AcademicYear|null, holiday_name: string|null, non_working_label: string|null}
+     */
+    #[Computed]
+    public function dayContext(): array
+    {
+        $academicYear = AcademicYear::query()
+            ->whereDate('starts_on', '<=', $this->date)
+            ->whereDate('ends_on', '>=', $this->date)
+            ->orderByDesc('is_current')
+            ->orderByDesc('starts_on')
+            ->first();
+
+        $rawHoliday = Holiday::query()
+            ->whereDate('date', $this->date)
+            ->value('name');
+
+        $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;
+
+        $parsedDate = CarbonImmutable::createFromFormat('!Y-m-d', $this->date, $this->timezone);
+        $nonWorkingLabel = $parsedDate instanceof CarbonImmutable && $this->school->isWeeklyOff($parsedDate)
+            ? $parsedDate->format('l')
+            : $holidayName;
+
+        return [
+            'academic_year' => $academicYear,
+            'holiday_name' => $holidayName,
+            'non_working_label' => $nonWorkingLabel,
+        ];
+    }
+
+    /**
+     * Get the academic year covering the selected date.
      */
     #[Computed]
     public function academicYear(): ?AcademicYear
     {
-        if (! $this->academicYearLoaded) {
-            $this->resolvedAcademicYear = AcademicYear::query()
-                ->whereDate('starts_on', '<=', $this->date)
-                ->whereDate('ends_on', '>=', $this->date)
-                ->orderByDesc('is_current')
-                ->orderByDesc('starts_on')
-                ->first();
-            $this->academicYearLoaded = true;
-        }
-
-        return $this->resolvedAcademicYear;
+        return $this->dayContext['academic_year'];
     }
 
     /**
-     * Look up any planned school holiday on the selected date.
+     * Get any planned school holiday on the selected date.
      */
     #[Computed]
     public function holidayName(): ?string
     {
-        if (! $this->holidayLoaded) {
-            $name = Holiday::query()
-                ->whereDate('date', $this->date)
-                ->value('name');
-
-            $this->resolvedHolidayName = is_string($name) && $name !== '' ? $name : null;
-            $this->holidayLoaded = true;
-        }
-
-        return $this->resolvedHolidayName;
+        return $this->dayContext['holiday_name'];
     }
 
     /**
-     * Return the weekday/holiday label if the selected date is normally a non-working day.
+     * Get the weekday or holiday label if the selected date is a non-working day.
      */
     #[Computed]
     public function nonWorkingLabel(): ?string
     {
-        $parsedDate = CarbonImmutable::createFromFormat('!Y-m-d', $this->date, $this->timezone);
-
-        if ($parsedDate instanceof CarbonImmutable && $this->school->isWeeklyOff($parsedDate)) {
-            return $parsedDate->format('l');
-        }
-
-        return $this->holidayName;
+        return $this->dayContext['non_working_label'];
     }
 
     /**
@@ -249,21 +288,19 @@ class Index extends Component
                 + $session->half_day_count
                 + $session->leave_count;
 
-            $weightedPresent = $session->present_count
-                + $session->late_count
-                + (0.5 * $session->half_day_count);
-
-            $percentage = $markedCount > 0
-                ? round(($weightedPresent / $markedCount) * 100, 1)
-                : null;
-
             $rows[] = [
                 'section' => $section,
                 'session' => $session,
                 'student_count' => $studentCount,
                 'marked_count' => $markedCount,
                 'present_like_count' => $session->present_count + $session->late_count,
-                'percentage' => $percentage,
+                'percentage' => AttendanceStatus::weightedPercentage(
+                    $session->present_count,
+                    $session->absent_count,
+                    $session->late_count,
+                    $session->half_day_count,
+                    $session->leave_count,
+                ),
             ];
         }
 
@@ -342,7 +379,6 @@ class Index extends Component
         }
 
         $markedStudents = $present + $absent + $late + $halfDay + $leave;
-        $weightedPresent = $present + $late + (0.5 * $halfDay);
         $totalSections = $allRows->count();
 
         return [
@@ -355,8 +391,91 @@ class Index extends Component
             'half_day' => $halfDay,
             'leave' => $leave,
             'marked_students' => $markedStudents,
-            'percentage' => $markedStudents > 0 ? round(($weightedPresent / $markedStudents) * 100, 1) : null,
+            'percentage' => AttendanceStatus::weightedPercentage($present, $absent, $late, $halfDay, $leave),
         ];
+    }
+
+    /**
+     * Aggregate section-level attendance percentages over [rangeStart, rangeEnd] in constant queries.
+     *
+     * @return Collection<int, array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}>
+     */
+    #[Computed]
+    public function rangeSectionRows(): Collection
+    {
+        if ($this->viewMode !== 'range') {
+            return collect();
+        }
+
+        $academicYear = AcademicYear::query()
+            ->whereDate('starts_on', '<=', $this->rangeEnd)
+            ->whereDate('ends_on', '>=', $this->rangeStart)
+            ->orderByDesc('is_current')
+            ->orderByDesc('starts_on')
+            ->first();
+
+        if (! $academicYear instanceof AcademicYear) {
+            return collect();
+        }
+
+        $sectionsQuery = Section::query()
+            ->join('grades', 'grades.id', '=', 'sections.grade_id')
+            ->where('sections.academic_year_id', $academicYear->id)
+            ->select('sections.*')
+            ->with([
+                'grade:id,name,sort_order',
+                'classTeacher:id,name',
+            ])
+            ->orderBy('grades.sort_order')
+            ->orderBy('grades.name')
+            ->orderBy('sections.name');
+
+        if (! $this->canManage) {
+            $sectionsQuery->where('sections.class_teacher_user_id', auth()->id());
+        }
+
+        $sections = $sectionsQuery->get();
+
+        if ($sections->isEmpty()) {
+            return collect();
+        }
+
+        $aggregates = DB::table('attendance_sessions')
+            ->where('school_id', $this->school->id)
+            ->where('academic_year_id', $academicYear->id)
+            ->whereDate('date', '>=', $this->rangeStart)
+            ->whereDate('date', '<=', $this->rangeEnd)
+            ->selectRaw('section_id, COUNT(*) as session_count, COALESCE(SUM(present_count), 0) as present_sum, COALESCE(SUM(absent_count), 0) as absent_sum, COALESCE(SUM(late_count), 0) as late_sum, COALESCE(SUM(half_day_count), 0) as half_day_sum, COALESCE(SUM(leave_count), 0) as leave_sum')
+            ->groupBy('section_id')
+            ->get()
+            ->keyBy('section_id');
+
+        /** @var list<array{section: Section, session_count: int, present: int, absent: int, late: int, half_day: int, leave: int, percentage: float|null}> $rows */
+        $rows = [];
+
+        foreach ($sections as $section) {
+            $stats = $aggregates->get($section->id);
+
+            $sessionCount = $stats !== null && is_numeric($stats->session_count) ? (int) $stats->session_count : 0;
+            $present = $stats !== null && is_numeric($stats->present_sum) ? (int) $stats->present_sum : 0;
+            $absent = $stats !== null && is_numeric($stats->absent_sum) ? (int) $stats->absent_sum : 0;
+            $late = $stats !== null && is_numeric($stats->late_sum) ? (int) $stats->late_sum : 0;
+            $halfDay = $stats !== null && is_numeric($stats->half_day_sum) ? (int) $stats->half_day_sum : 0;
+            $leave = $stats !== null && is_numeric($stats->leave_sum) ? (int) $stats->leave_sum : 0;
+
+            $rows[] = [
+                'section' => $section,
+                'session_count' => $sessionCount,
+                'present' => $present,
+                'absent' => $absent,
+                'late' => $late,
+                'half_day' => $halfDay,
+                'leave' => $leave,
+                'percentage' => AttendanceStatus::weightedPercentage($present, $absent, $late, $halfDay, $leave),
+            ];
+        }
+
+        return collect($rows);
     }
 
     /**
@@ -370,17 +489,45 @@ class Index extends Component
             return $todayStr;
         }
 
+        return $this->parseValidNonFutureDate($candidate, $todayStr) ?? $todayStr;
+    }
+
+    /**
+     * Normalize date-range overview bounds (defaulting to current calendar month through today).
+     */
+    private function normalizeRangeDates(): void
+    {
+        $today = $this->school->today();
+        $todayStr = $today->toDateString();
+        $defaultStart = $today->startOfMonth()->toDateString();
+
+        $parsedEnd = $this->parseValidNonFutureDate($this->rangeEnd, $todayStr) ?? $todayStr;
+        $parsedStart = $this->parseValidNonFutureDate($this->rangeStart, $todayStr) ?? $defaultStart;
+
+        if ($parsedStart > $parsedEnd) {
+            $parsedStart = $parsedEnd;
+        }
+
+        $this->rangeStart = $parsedStart;
+        $this->rangeEnd = $parsedEnd;
+    }
+
+    /**
+     * Validate a Y-m-d date string and clamp future dates to today.
+     */
+    private function parseValidNonFutureDate(string $candidate, string $maxDate): ?string
+    {
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $candidate) !== 1) {
-            return $todayStr;
+            return null;
         }
 
         $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $candidate, $this->timezone);
 
         if (! $parsed instanceof CarbonImmutable || $parsed->format('Y-m-d') !== $candidate) {
-            return $todayStr;
+            return null;
         }
 
-        return $candidate > $todayStr ? $todayStr : $candidate;
+        return $candidate > $maxDate ? $maxDate : $candidate;
     }
 
     public function render(): View

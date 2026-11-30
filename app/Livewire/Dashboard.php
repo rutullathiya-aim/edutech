@@ -2,9 +2,11 @@
 
 namespace App\Livewire;
 
+use App\Enums\AttendanceStatus;
 use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Models\AcademicYear;
+use App\Models\AttendanceSession;
 use App\Models\Enrollment;
 use App\Models\Grade;
 use App\Models\Membership;
@@ -16,6 +18,8 @@ use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -34,6 +38,10 @@ use Livewire\Component;
  * @property-read list<array{key: string, label: string, description: string, completed: bool, route: string, ability_model: class-string}> $checklistSteps
  * @property-read int $completedChecklistCount
  * @property-read bool $showChecklist
+ * @property-read bool $canViewAttendanceTiles
+ * @property-read bool $canViewTeacherMarkToday
+ * @property-read array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, all_url: string, unmarked_url: string} $attendanceOverview
+ * @property-read Collection<int, array{section: Section, label: string, session: AttendanceSession|null, percentage: float|null, mark_url: string}> $teacherTodaySections
  */
 #[Title('Dashboard')]
 class Dashboard extends Component
@@ -363,6 +371,146 @@ class Dashboard extends Component
     {
         return $this->canManageAnySetup
             && $this->completedChecklistCount < count($this->checklistSteps);
+    }
+
+    /**
+     * Determine whether the signed-in user should see school-wide daily attendance tiles (Owner/Admin).
+     */
+    #[Computed]
+    public function canViewAttendanceTiles(): bool
+    {
+        return auth()->user()?->can('manage', AttendanceSession::class) ?? false;
+    }
+
+    /**
+     * Determine whether the signed-in user should see the Teacher "Mark today" card.
+     */
+    #[Computed]
+    public function canViewTeacherMarkToday(): bool
+    {
+        return ! $this->canViewAttendanceTiles
+            && (auth()->user()?->can('viewAny', AttendanceSession::class) ?? false);
+    }
+
+    /**
+     * Load school-wide attendance summary for today in a single aggregate query.
+     *
+     * @return array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, all_url: string, unmarked_url: string}
+     */
+    #[Computed]
+    public function attendanceOverview(): array
+    {
+        $school = $this->school;
+        $today = $school->today();
+        $todayStr = $today->toDateString();
+        $totalSections = $this->setupStats['current_year_sections'];
+        $currentAcademicYear = $this->currentAcademicYear;
+
+        $allUrl = route('attendance.index', ['school' => $school->id]);
+        $unmarkedUrl = route('attendance.index', ['school' => $school->id, 'onlyUnmarked' => 1]);
+
+        if (! $this->canViewAttendanceTiles || ! $currentAcademicYear instanceof AcademicYear) {
+            return [
+                'today_str' => $todayStr,
+                'total_sections' => $totalSections,
+                'marked_sections' => 0,
+                'unmarked_sections' => $totalSections,
+                'percentage' => null,
+                'is_weekly_off' => $school->isWeeklyOff($today),
+                'all_url' => $allUrl,
+                'unmarked_url' => $unmarkedUrl,
+            ];
+        }
+
+        $aggregate = DB::table('attendance_sessions')
+            ->where('school_id', $school->id)
+            ->where('academic_year_id', $currentAcademicYear->id)
+            ->where('date', $todayStr)
+            ->selectRaw('COUNT(*) as marked_sections, COALESCE(SUM(present_count), 0) as present_sum, COALESCE(SUM(absent_count), 0) as absent_sum, COALESCE(SUM(late_count), 0) as late_sum, COALESCE(SUM(half_day_count), 0) as half_day_sum, COALESCE(SUM(leave_count), 0) as leave_sum')
+            ->first();
+
+        $markedSections = $aggregate !== null && is_numeric($aggregate->marked_sections) ? (int) $aggregate->marked_sections : 0;
+        $present = $aggregate !== null && is_numeric($aggregate->present_sum) ? (int) $aggregate->present_sum : 0;
+        $absent = $aggregate !== null && is_numeric($aggregate->absent_sum) ? (int) $aggregate->absent_sum : 0;
+        $late = $aggregate !== null && is_numeric($aggregate->late_sum) ? (int) $aggregate->late_sum : 0;
+        $halfDay = $aggregate !== null && is_numeric($aggregate->half_day_sum) ? (int) $aggregate->half_day_sum : 0;
+        $leave = $aggregate !== null && is_numeric($aggregate->leave_sum) ? (int) $aggregate->leave_sum : 0;
+
+        return [
+            'today_str' => $todayStr,
+            'total_sections' => $totalSections,
+            'marked_sections' => $markedSections,
+            'unmarked_sections' => max(0, $totalSections - $markedSections),
+            'percentage' => AttendanceStatus::weightedPercentage($present, $absent, $late, $halfDay, $leave),
+            'is_weekly_off' => $school->isWeeklyOff($today),
+            'all_url' => $allUrl,
+            'unmarked_url' => $unmarkedUrl,
+        ];
+    }
+
+    /**
+     * Load today's attendance status for sections assigned to the signed-in class teacher.
+     *
+     * @return Collection<int, array{section: Section, label: string, session: AttendanceSession|null, percentage: float|null, mark_url: string}>
+     */
+    #[Computed]
+    public function teacherTodaySections(): Collection
+    {
+        $currentAcademicYear = $this->currentAcademicYear;
+
+        if (! $this->canViewTeacherMarkToday || ! $currentAcademicYear instanceof AcademicYear) {
+            return collect();
+        }
+
+        $school = $this->school;
+        $todayStr = $school->today()->toDateString();
+
+        $sections = Section::query()
+            ->join('grades', 'grades.id', '=', 'sections.grade_id')
+            ->where('sections.academic_year_id', $currentAcademicYear->id)
+            ->where('sections.class_teacher_user_id', auth()->id())
+            ->select('sections.*')
+            ->with([
+                'grade:id,name,sort_order',
+                'attendanceSessions' => static function ($query) use ($todayStr): void {
+                    $query->where('date', $todayStr);
+                },
+            ])
+            ->orderBy('grades.sort_order')
+            ->orderBy('grades.name')
+            ->orderBy('sections.name')
+            ->get();
+
+        /** @var list<array{section: Section, label: string, session: AttendanceSession|null, percentage: float|null, mark_url: string}> $rows */
+        $rows = [];
+
+        foreach ($sections as $section) {
+            /** @var AttendanceSession|null $session */
+            $session = $section->attendanceSessions->first();
+            $percentage = $session instanceof AttendanceSession
+                ? AttendanceStatus::weightedPercentage(
+                    $session->present_count,
+                    $session->absent_count,
+                    $session->late_count,
+                    $session->half_day_count,
+                    $session->leave_count,
+                )
+                : null;
+
+            $rows[] = [
+                'section' => $section,
+                'label' => $section->grade->name.' – '.$section->name,
+                'session' => $session,
+                'percentage' => $percentage,
+                'mark_url' => route('attendance.mark', [
+                    'school' => $school->id,
+                    'section' => $section->id,
+                    'date' => $todayStr,
+                ]),
+            ];
+        }
+
+        return collect($rows);
     }
 
     /**

@@ -1,5 +1,9 @@
+@php
+    $showFooter = $this->existingSession instanceof \App\Models\AttendanceSession || $this->canMark;
+@endphp
+
 <div
-    class="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 py-4 pb-24 sm:pb-8"
+    class="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 py-4 {{ $showFooter ? 'pb-24 sm:pb-8' : '' }}"
     x-data="{
         statuses: $wire.entangle('statuses'),
         countFor(status) {
@@ -49,6 +53,10 @@
                 @if ($this->savedBySummary !== null)
                     <flux:badge color="green" size="sm" data-test="saved-by-summary">
                         {{ $this->savedBySummary }}
+                    </flux:badge>
+                @else
+                    <flux:badge color="zinc" size="sm" data-test="mark-not-taken-badge">
+                        {{ __('Not taken') }}
                     </flux:badge>
                 @endif
             </div>
@@ -130,6 +138,8 @@
                     @php
                         $enrollmentId = $row->enrollmentId;
                         $hasInitialRemark = ($this->remarks[$enrollmentId] ?? '') !== '' || $errors->has("remarks.{$enrollmentId}");
+                        $isUnmarkedInExistingSession = $this->existingSession instanceof \App\Models\AttendanceSession && $row->status === null;
+                        $isUnmarkedReadOnly = ! $this->canMark && $row->status === null;
                     @endphp
                     <flux:card
                         class="p-3 sm:p-4"
@@ -145,9 +155,22 @@
                                     </span>
 
                                     <div class="min-w-0">
-                                        <div class="truncate font-medium text-zinc-900 dark:text-white">
-                                            {{ $row->studentName }}
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="truncate font-medium text-zinc-900 dark:text-white">
+                                                {{ $row->studentName }}
+                                            </span>
+
+                                            @if ($isUnmarkedInExistingSession)
+                                                <flux:badge color="sky" size="sm" data-test="new-student-badge-{{ $enrollmentId }}">
+                                                    {{ __('New') }}
+                                                </flux:badge>
+                                            @elseif ($isUnmarkedReadOnly)
+                                                <flux:badge color="zinc" size="sm" data-test="not-taken-badge-{{ $enrollmentId }}">
+                                                    {{ __('Not taken') }}
+                                                </flux:badge>
+                                            @endif
                                         </div>
+
                                         @error("statuses.{$enrollmentId}")
                                             <p class="mt-0.5 text-xs text-rose-600 dark:text-rose-400">{{ $message }}</p>
                                         @enderror
@@ -226,33 +249,35 @@
                 @endforeach
             </div>
 
-            <div
-                class="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95"
-                data-test="attendance-sticky-footer"
-            >
-                <div class="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">
-                    <span><span x-text="countFor('present')"></span> P</span>
-                    <span>·</span>
-                    <span><span x-text="countFor('absent')"></span> A</span>
-                    <span>·</span>
-                    <span><span x-text="countFor('late')"></span> L</span>
-                    <span>·</span>
-                    <span><span x-text="countFor('half_day')"></span> H</span>
-                    <span>·</span>
-                    <span><span x-text="countFor('leave')"></span> LV</span>
-                </div>
+            @if ($showFooter)
+                <div
+                    class="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95"
+                    data-test="attendance-sticky-footer"
+                >
+                    <div class="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                        <span><span x-text="countFor('present')"></span> P</span>
+                        <span>·</span>
+                        <span><span x-text="countFor('absent')"></span> A</span>
+                        <span>·</span>
+                        <span><span x-text="countFor('late')"></span> L</span>
+                        <span>·</span>
+                        <span><span x-text="countFor('half_day')"></span> H</span>
+                        <span>·</span>
+                        <span><span x-text="countFor('leave')"></span> LV</span>
+                    </div>
 
-                @if ($this->canMark)
-                    <flux:button
-                        type="submit"
-                        variant="primary"
-                        class="min-h-11 px-6"
-                        data-test="save-attendance-button"
-                    >
-                        {{ __('Save attendance') }}
-                    </flux:button>
-                @endif
-            </div>
+                    @if ($this->canMark)
+                        <flux:button
+                            type="submit"
+                            variant="primary"
+                            class="min-h-11 px-6"
+                            data-test="save-attendance-button"
+                        >
+                            {{ __('Save attendance') }}
+                        </flux:button>
+                    @endif
+                </div>
+            @endif
         @endif
     </form>
 </div>

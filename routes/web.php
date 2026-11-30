@@ -63,6 +63,7 @@ Route::prefix('{school}')
         Route::livewire('attendance/{section}/{date}', AttendanceMark::class)
             ->whereUlid('section')
             ->where('date', '\d{4}-\d{2}-\d{2}')
+            ->can('viewAny', AttendanceSession::class)
             ->name('attendance.mark');
 
         Route::livewire('setup/academic-years', SetupAcademicYears::class)

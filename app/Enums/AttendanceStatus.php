@@ -57,4 +57,29 @@ enum AttendanceStatus: string
     {
         return $this->presenceWeight() > 0.0;
     }
+
+    /**
+     * Calculate the CBSE-weighted attendance percentage (1 decimal place) from aggregate counts, or null when unmarked.
+     */
+    public static function weightedPercentage(
+        int $present,
+        int $absent,
+        int $late,
+        int $halfDay,
+        int $leave,
+    ): ?float {
+        $daysMarked = $present + $absent + $late + $halfDay + $leave;
+
+        if ($daysMarked <= 0) {
+            return null;
+        }
+
+        $weightedPresent = ($present * self::Present->presenceWeight())
+            + ($absent * self::Absent->presenceWeight())
+            + ($late * self::Late->presenceWeight())
+            + ($halfDay * self::HalfDay->presenceWeight())
+            + ($leave * self::Leave->presenceWeight());
+
+        return round(($weightedPresent / $daysMarked) * 100, 1);
+    }
 }
