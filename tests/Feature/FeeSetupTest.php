@@ -1,0 +1,484 @@
+<?php
+
+use App\Actions\Fees\DeleteFeeHead;
+use App\Actions\Fees\DeleteFeeInstallment;
+use App\Actions\Fees\SaveFeeHead;
+use App\Actions\Fees\SaveFeeInstallment;
+use App\Actions\Fees\SaveFeeStructure;
+use App\Actions\Fees\SetFeeHeadActive;
+use App\Enums\FeeHeadAppliesTo;
+use App\Enums\MembershipStatus;
+use App\Enums\SchoolRole;
+use App\Livewire\Fees\Setup as FeesSetup;
+use App\Models\AcademicYear;
+use App\Models\Activity;
+use App\Models\FeeHead;
+use App\Models\FeeInstallment;
+use App\Models\FeeStructureLine;
+use App\Models\Grade;
+use App\Models\Membership;
+use App\Models\School;
+use App\Models\User;
+use App\Support\Money;
+use App\Tenant\CurrentSchool;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+use Spatie\Permission\PermissionRegistrar;
+
+beforeEach(function (): void {
+    test()->seed(PermissionSeeder::class);
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    FeeHead::query();
+});
+
+afterEach(function (): void {
+    CurrentSchool::forget();
+    setPermissionsTeamId(null);
+});
+
+/**
+ * Provision a user with active or disabled school membership and role for fee setup tests.
+ */
+function createFeeSetupMember(School $school, SchoolRole $role, MembershipStatus $status = MembershipStatus::Active): User
+{
+    $user = User::factory()->create();
+
+    Membership::factory()
+        ->state(['status' => $status])
+        ->for($user)
+        ->for($school)
+        ->create();
+
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    $user->assignRole($role->value);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    setPermissionsTeamId(null);
+
+    return $user;
+}
+
+test('FeeStructureLine composite foreign keys reject cross-year instalments and cross-school grades or heads at DB level', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+
+    CurrentSchool::set($schoolA);
+    $year26 = AcademicYear::factory()->for($schoolA)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $year27 = AcademicYear::factory()->for($schoolA)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+    $gradeA = Grade::factory()->for($schoolA)->create();
+    $headA = FeeHead::factory()->for($schoolA)->create();
+    $instYear27 = FeeInstallment::factory()->for($schoolA)->for($year27)->create([
+        'due_date' => '2027-04-10',
+        'sort_order' => 1,
+    ]);
+
+    CurrentSchool::set($schoolB);
+    $gradeB = Grade::factory()->for($schoolB)->create();
+
+    CurrentSchool::set($schoolA);
+
+    // Cross-year instalment on fee_structure_lines violates composite (school_id, academic_year_id, fee_installment_id) FK.
+    expect(fn () => DB::table('fee_structure_lines')->insert([
+        'id' => '01TESTSTRUCTLINE0000000001',
+        'school_id' => $schoolA->id,
+        'academic_year_id' => $year26->id,
+        'grade_id' => $gradeA->id,
+        'fee_head_id' => $headA->id,
+        'fee_installment_id' => $instYear27->id,
+        'amount_paise' => 100000,
+    ]))->toThrow(QueryException::class);
+
+    // Cross-school grade on fee_structure_lines violates composite (school_id, grade_id) FK.
+    $instYear26 = FeeInstallment::factory()->for($schoolA)->for($year26)->create([
+        'due_date' => '2026-04-10',
+        'sort_order' => 1,
+    ]);
+
+    expect(fn () => DB::table('fee_structure_lines')->insert([
+        'id' => '01TESTSTRUCTLINE0000000002',
+        'school_id' => $schoolA->id,
+        'academic_year_id' => $year26->id,
+        'grade_id' => $gradeB->id,
+        'fee_head_id' => $headA->id,
+        'fee_installment_id' => $instYear26->id,
+        'amount_paise' => 100000,
+    ]))->toThrow(QueryException::class);
+});
+
+test('SaveFeeHead, SetFeeHeadActive, and DeleteFeeHead enforce validation, usage guards, tenant isolation, and single audits', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+
+    $adminA = createFeeSetupMember($schoolA, SchoolRole::Admin);
+    $adminB = createFeeSetupMember($schoolB, SchoolRole::Admin);
+
+    CurrentSchool::set($schoolA);
+    setPermissionsTeamId($schoolA->id);
+
+    $saveHead = app(SaveFeeHead::class);
+    $toggleHead = app(SetFeeHeadActive::class);
+    $deleteHead = app(DeleteFeeHead::class);
+
+    // Rejects formula-leading name/code.
+    expect(fn () => $saveHead->handle($adminA, '=SUM(1,2)', 'TUI', FeeHeadAppliesTo::All, false, 1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveHead->handle($adminA, 'Tuition', '@CMD', FeeHeadAppliesTo::All, false, 1))
+        ->toThrow(ValidationException::class);
+
+    $tuition = $saveHead->handle($adminA, '  Tuition Fee ', 'tui', FeeHeadAppliesTo::All, false, 1);
+
+    expect($tuition->name)->toBe('Tuition Fee')
+        ->and($tuition->code)->toBe('TUI')
+        ->and($tuition->applies_to)->toBe(FeeHeadAppliesTo::All)
+        ->and($tuition->is_active)->toBeTrue();
+
+    // Case-insensitive duplicate head name rejected cleanly.
+    expect(fn () => $saveHead->handle($adminA, 'tuition fee', 'TU2', FeeHeadAppliesTo::All, false, 2))
+        ->toThrow(ValidationException::class);
+
+    // Identical re-save writes zero extra audit logs.
+    $logCountBeforeNoOp = Activity::query()->count();
+    $saveHead->handle($adminA, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1, true, $tuition);
+    expect(Activity::query()->count())->toBe($logCountBeforeNoOp);
+
+    // Unused head can be deleted cleanly.
+    $tempHead = $saveHead->handle($adminA, 'Temp Fee', 'TMP', FeeHeadAppliesTo::NewAdmissions, true, 9);
+    $deleteHead->handle($adminA, $tempHead);
+    expect(FeeHead::query()->whereKey($tempHead->id)->exists())->toBeFalse();
+
+    // Once used in a structure line, deletion is blocked and deactivation works cleanly.
+    $year = AcademicYear::factory()->for($schoolA)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $grade = Grade::factory()->for($schoolA)->create();
+    $inst = FeeInstallment::factory()->for($schoolA)->for($year)->create([
+        'due_date' => '2026-04-10',
+        'sort_order' => 1,
+    ]);
+    FeeStructureLine::factory()->for($schoolA)->create([
+        'academic_year_id' => $year->id,
+        'grade_id' => $grade->id,
+        'fee_head_id' => $tuition->id,
+        'fee_installment_id' => $inst->id,
+        'amount_paise' => 500_000,
+    ]);
+
+    expect(fn () => $deleteHead->handle($adminA, $tuition))->toThrow(ValidationException::class);
+
+    $deactivated = $toggleHead->handle($adminA, $tuition, false);
+    expect($deactivated->is_active)->toBeFalse();
+
+    // Cross-school actor gets ModelNotFoundException.
+    CurrentSchool::set($schoolB);
+    setPermissionsTeamId($schoolB->id);
+    expect(fn () => $toggleHead->handle($adminB, $tuition, true))
+        ->toThrow(ModelNotFoundException::class);
+});
+
+test('SaveFeeInstallment and DeleteFeeInstallment enforce year bounds, strictly increasing due dates, period bounds, and closed-year action guards', function () {
+    $school = School::factory()->active()->create();
+    $owner = createFeeSetupMember($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $openYear = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $closedYear = AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+
+    $saveInst = app(SaveFeeInstallment::class);
+    $deleteInst = app(DeleteFeeInstallment::class);
+
+    // Due date outside academic year rejected.
+    expect(fn () => $saveInst->handle($owner, $openYear, 'Early Q0', '2026-03-31', 0, 0, 1))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveInst->handle($owner, $openYear, 'Late Q5', '2027-04-01', 0, 0, 1))
+        ->toThrow(ValidationException::class);
+
+    // Closed academic year refused in action (not model hook).
+    expect(fn () => $saveInst->handle($owner, $closedYear, 'Q1', '2025-04-10', 0, 0, 1))
+        ->toThrow(ValidationException::class);
+
+    $q1 = $saveInst->handle($owner, $openYear, 'Q1 Apr–Jun', '2026-04-10', 5, 25_000, 1);
+    $q3 = $saveInst->handle($owner, $openYear, 'Q3 Oct–Dec', '2026-10-10', 5, 25_000, 3);
+
+    // Inserting sort_order = 2 must be strictly between 2026-04-10 and 2026-10-10.
+    expect(fn () => $saveInst->handle($owner, $openYear, 'Q2 Invalid Same', '2026-04-10', 5, 25_000, 2))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveInst->handle($owner, $openYear, 'Q2 Invalid Late', '2026-10-10', 5, 25_000, 2))
+        ->toThrow(ValidationException::class);
+
+    $q2 = $saveInst->handle($owner, $openYear, 'Q2 Jul–Sep', '2026-07-10', 5, 25_000, 2);
+    $sorted = FeeInstallment::query()->where('academic_year_id', $openYear->id)->ordered()->get();
+
+    // Verify billing period ends: Q1 ends on 2026-07-10, Q2 on 2026-10-10, Q3 on 2027-03-31.
+    expect($q1->periodEndDate($sorted, $openYear)->toDateString())->toBe('2026-07-10')
+        ->and($q2->periodEndDate($sorted, $openYear)->toDateString())->toBe('2026-10-10')
+        ->and($q3->periodEndDate($sorted, $openYear)->toDateString())->toBe('2027-03-31');
+
+    // Unused instalment deletes cleanly in open year.
+    $deleteInst->handle($owner, $q3);
+    expect(FeeInstallment::query()->whereKey($q3->id)->exists())->toBeFalse();
+
+    // Closing the open year blocks modifying or deleting remaining instalments via action.
+    $openYear->is_current = false;
+    $openYear->closed_at = now();
+    $openYear->save();
+    expect(fn () => $saveInst->handle($owner, $openYear, 'Q4', '2027-01-10', 0, 0, 4))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $deleteInst->handle($owner, $q2))
+        ->toThrow(ValidationException::class);
+});
+
+test('SaveFeeStructure replaces grade grid atomically, omits zero-paise rows, refuses closed years, and logs old/new totals once', function () {
+    $school = School::factory()->active()->create();
+    $otherSchool = School::factory()->active()->create();
+    $admin = createFeeSetupMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $otherYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+    $closedYear = AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+    $grade = Grade::factory()->for($school)->create(['name' => 'Class 6', 'sort_order' => 6]);
+    CurrentSchool::set($otherSchool);
+    $otherGrade = Grade::factory()->for($otherSchool)->create(['name' => 'Foreign Grade']);
+    CurrentSchool::set($school);
+
+    $tuition = FeeHead::factory()->for($school)->create(['name' => 'Tuition Fee', 'code' => 'TUI', 'sort_order' => 1]);
+    $admission = FeeHead::factory()->for($school)->newAdmissionsOnly()->create(['name' => 'Admission Fee', 'code' => 'ADM', 'sort_order' => 2]);
+
+    $q1 = FeeInstallment::factory()->for($school)->for($year)->create(['name' => 'Q1', 'due_date' => '2026-04-10', 'sort_order' => 1]);
+    $q2 = FeeInstallment::factory()->for($school)->for($year)->create(['name' => 'Q2', 'due_date' => '2026-07-10', 'sort_order' => 2]);
+    $foreignInst = FeeInstallment::factory()->for($school)->for($otherYear)->create(['name' => 'Next Q1', 'due_date' => '2027-04-10', 'sort_order' => 1]);
+
+    $saveStructure = app(SaveFeeStructure::class);
+
+    // Cross-year instalment & cross-school grade refused.
+    expect(fn () => $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $foreignInst->id, 'amount_paise' => 100_000],
+    ]))->toThrow(ValidationException::class)
+        ->and(fn () => $saveStructure->handle($admin, $year, $otherGrade, [
+            ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 100_000],
+        ]))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => $saveStructure->handle($admin, $closedYear, $grade, []))
+        ->toThrow(ValidationException::class);
+
+    // Save grid with one zero amount: zero row is NOT persisted in fee_structure_lines.
+    $result1 = $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_250_050],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_250_050],
+        ['fee_head_id' => $admission->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 500_000],
+        ['fee_head_id' => $admission->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 0],
+    ]);
+
+    expect($result1->changed)->toBeTrue()
+        ->and($result1->oldTotalPaise)->toBe(0)
+        ->and($result1->newTotalPaise)->toBe(3_000_100)
+        ->and($result1->lineCount)->toBe(3)
+        ->and(FeeStructureLine::query()->count())->toBe(3);
+
+    $audit1 = Activity::query()->where('event', 'fee_structure_saved')->latest('id')->firstOrFail();
+    expect($audit1->properties['old_total_paise'])->toBe(0)
+        ->and($audit1->properties['new_total_paise'])->toBe(3_000_100);
+
+    // Saving exact same grid writes zero additional audit entries.
+    $logCountBeforeNoOp = Activity::query()->count();
+    $resultNoOp = $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_250_050],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_250_050],
+        ['fee_head_id' => $admission->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 500_000],
+    ]);
+    expect($resultNoOp->changed)->toBeFalse()
+        ->and(Activity::query()->count())->toBe($logCountBeforeNoOp);
+
+    // Replacing grid with zero for Admission Q1 removes that row and logs old -> new totals.
+    $result2 = $saveStructure->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_500_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_500_000],
+        ['fee_head_id' => $admission->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 0],
+    ]);
+
+    expect($result2->changed)->toBeTrue()
+        ->and($result2->oldTotalPaise)->toBe(3_000_100)
+        ->and($result2->newTotalPaise)->toBe(3_000_000)
+        ->and($result2->lineCount)->toBe(2)
+        ->and(FeeStructureLine::query()->count())->toBe(2);
+});
+
+test('SaveFeeStructure is refused when paid charges exist and warns when unpaid structure charges exist', function () {
+    // Verified once Step 2 adds fee_charges table and GenerateFeeCharges.
+})->skip('Requires fee_charges table from Step 2.');
+
+test('Fees\Setup enforces permissions across Owner, Admin, Accountant, Teacher, and disabled memberships', function () {
+    $school = School::factory()->active()->create();
+    $owner = createFeeSetupMember($school, SchoolRole::Owner);
+    $admin = createFeeSetupMember($school, SchoolRole::Admin);
+    $accountant = createFeeSetupMember($school, SchoolRole::Accountant);
+    $teacher = createFeeSetupMember($school, SchoolRole::Teacher);
+    $disabledAdmin = createFeeSetupMember($school, SchoolRole::Admin, MembershipStatus::Disabled);
+
+    // Owner and Admin see Fee setup in sidebar and can access fees.setup.
+    $this->actingAs($owner)
+        ->get(route('fees.setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('data-test="fees-sidebar-group"', false)
+        ->assertSee('Fee setup');
+
+    $this->actingAs($admin)
+        ->get(route('fees.setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('Fee setup');
+
+    // Accountant (fees.view + fees.collect, no fees.manage) & Teacher (no fees.*) get 403 on setup route and no sidebar link.
+    $this->actingAs($accountant)
+        ->get(route('fees.setup', ['school' => $school->id]))
+        ->assertForbidden();
+
+    $this->actingAs($teacher)
+        ->get(route('fees.setup', ['school' => $school->id]))
+        ->assertForbidden();
+
+    $this->actingAs($teacher)
+        ->get(route('dashboard', ['school' => $school->id]))
+        ->assertOk()
+        ->assertDontSee('data-test="fees-sidebar-group"', false);
+
+    // Disabled staff member is refused even when invoking action directly.
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    expect(fn () => app(SaveFeeHead::class)->handle($accountant, 'Tuition', 'TUI', FeeHeadAppliesTo::All, false, 1))
+        ->toThrow(AuthorizationException::class)
+        ->and(fn () => app(SaveFeeHead::class)->handle($teacher, 'Tuition', 'TUI', FeeHeadAppliesTo::All, false, 1))
+        ->toThrow(AuthorizationException::class)
+        ->and(fn () => app(SaveFeeStructure::class)->handle($accountant, AcademicYear::factory()->for($school)->create([
+            'name' => '2026-27',
+            'starts_on' => '2026-04-01',
+            'ends_on' => '2027-03-31',
+        ]), Grade::factory()->for($school)->create(), []))
+        ->toThrow(AuthorizationException::class)
+        ->and(fn () => app(SaveFeeHead::class)->handle($disabledAdmin, 'Tuition', 'TUI', FeeHeadAppliesTo::All, false, 1))
+        ->toThrow(AuthorizationException::class);
+});
+
+test('Fees\Setup Livewire screen creates heads and instalments, validates grid input, computes row/column totals, and saves structure paise', function () {
+    $school = School::factory()->active()->create();
+    $admin = createFeeSetupMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $grade = Grade::factory()->for($school)->create(['name' => 'Class 5', 'sort_order' => 5]);
+
+    $component = Livewire::actingAs($admin)
+        ->test(FeesSetup::class)
+        ->assertOk();
+
+    // Add Tuition fee head via modal.
+    $component->call('setTab', 'heads')
+        ->call('openCreateHeadModal')
+        ->set('headName', 'Tuition Fee')
+        ->set('headCode', 'tui')
+        ->set('headAppliesTo', FeeHeadAppliesTo::All->value)
+        ->set('headSortOrder', 1)
+        ->call('saveHead')
+        ->assertHasNoErrors();
+
+    $head = FeeHead::query()->where('name', 'Tuition Fee')->firstOrFail();
+
+    // Add Q1 and Q2 instalments via modal (with ₹250 late fee).
+    $component->call('setTab', 'installments')
+        ->call('openCreateInstallmentModal')
+        ->set('installmentName', 'Q1 Apr–Jun')
+        ->set('installmentDueDate', '2026-04-10')
+        ->set('installmentGraceDays', 5)
+        ->set('installmentLateFee', '250.50')
+        ->set('installmentSortOrder', 1)
+        ->call('saveInstallment')
+        ->assertHasNoErrors();
+
+    $component->call('openCreateInstallmentModal')
+        ->set('installmentName', 'Q2 Jul–Sep')
+        ->set('installmentDueDate', '2026-07-10')
+        ->set('installmentGraceDays', 5)
+        ->set('installmentLateFee', '250.50')
+        ->set('installmentSortOrder', 2)
+        ->call('saveInstallment')
+        ->assertHasNoErrors();
+
+    $q1 = FeeInstallment::query()->where('name', 'Q1 Apr–Jun')->firstOrFail();
+    $q2 = FeeInstallment::query()->where('name', 'Q2 Jul–Sep')->firstOrFail();
+
+    // Reject bad decimal precision in structure grid cell.
+    $component->call('setTab', 'structure')
+        ->set("gridInputs.{$head->id}.{$q1->id}", '12.555')
+        ->call('saveStructure')
+        ->assertHasErrors(["gridInputs.{$head->id}.{$q1->id}"]);
+
+    // Enter Indian grouped amounts and verify live row/column/grand totals + DB persistence in paise.
+    $component->set("gridInputs.{$head->id}.{$q1->id}", '12,500.50')
+        ->set("gridInputs.{$head->id}.{$q2->id}", '12,500.50')
+        ->assertSee('₹25,001.00')
+        ->call('saveStructure')
+        ->assertHasNoErrors();
+
+    $savedQ1 = FeeStructureLine::query()
+        ->where('academic_year_id', $year->id)
+        ->where('grade_id', $grade->id)
+        ->where('fee_head_id', $head->id)
+        ->where('fee_installment_id', $q1->id)
+        ->firstOrFail();
+
+    expect($savedQ1->amount_paise)->toBe(Money::toPaise('12,500.50'))
+        ->and($q1->late_fee_paise)->toBe(25050);
+
+    // Closed academic year displays read-only notice and omits structure save button.
+    $closedYear = AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+
+    $component->set('selectedAcademicYearId', $closedYear->id)
+        ->assertSee('data-test="closed-year-notice"', false)
+        ->assertDontSee('data-test="save-fee-structure-button"', false);
+});

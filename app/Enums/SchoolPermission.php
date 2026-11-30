@@ -21,4 +21,8 @@ enum SchoolPermission: string
     case AttendanceView = 'attendance.view';
     case AttendanceMark = 'attendance.mark';
     case AttendanceManage = 'attendance.manage';
+    case FeesView = 'fees.view';
+    case FeesCollect = 'fees.collect';
+    case FeesManage = 'fees.manage';
+    case FeesCancel = 'fees.cancel';
 }

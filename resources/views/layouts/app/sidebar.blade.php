@@ -36,6 +36,18 @@
             </flux:sidebar.group>
             @endcan
 
+            @can('create', \App\Models\FeeHead::class)
+            <flux:sidebar.group :heading="__('Fees')" class="grid" data-test="fees-sidebar-group">
+                <flux:sidebar.item
+                    icon="banknotes"
+                    :href="route('fees.setup', ['school' => \App\Tenant\CurrentSchool::idOrFail()])"
+                    :current="request()->routeIs('fees.setup')"
+                    wire:navigate>
+                    {{ __('Fee setup') }}
+                </flux:sidebar.item>
+            </flux:sidebar.group>
+            @endcan
+
             @if (
                 auth()->user()?->can('viewAny', \App\Models\AcademicYear::class)
                 || auth()->user()?->can('viewAny', \App\Models\Grade::class)

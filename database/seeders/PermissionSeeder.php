@@ -63,7 +63,11 @@ class PermissionSeeder extends Seeder
         return [
             SchoolRole::Owner->value => $all,
             SchoolRole::Admin->value => $all,
-            SchoolRole::Accountant->value => $viewOnly,
+            SchoolRole::Accountant->value => [
+                ...$viewOnly,
+                SchoolPermission::FeesView,
+                SchoolPermission::FeesCollect,
+            ],
             SchoolRole::Teacher->value => [
                 ...$viewOnly,
                 SchoolPermission::AttendanceView,

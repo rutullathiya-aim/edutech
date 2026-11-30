@@ -5,6 +5,7 @@ use App\Http\Middleware\SetCurrentSchool;
 use App\Livewire\Attendance\Index as AttendanceIndex;
 use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Livewire\Dashboard;
+use App\Livewire\Fees\Setup as FeesSetup;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Schools\Index as SchoolsIndex;
 use App\Livewire\Schools\Register as SchoolsRegister;
@@ -22,6 +23,7 @@ use App\Livewire\Students\Index as StudentsIndex;
 use App\Livewire\Students\Show as StudentsShow;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
+use App\Models\FeeHead;
 use App\Models\Grade;
 use App\Models\Holiday;
 use App\Models\Membership;
@@ -65,6 +67,10 @@ Route::prefix('{school}')
             ->where('date', '\d{4}-\d{2}-\d{2}')
             ->can('viewAny', AttendanceSession::class)
             ->name('attendance.mark');
+
+        Route::livewire('fees/setup', FeesSetup::class)
+            ->can('create', FeeHead::class)
+            ->name('fees.setup');
 
         Route::livewire('setup/academic-years', SetupAcademicYears::class)
             ->can('viewAny', AcademicYear::class)
