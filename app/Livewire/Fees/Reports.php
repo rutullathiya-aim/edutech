@@ -24,6 +24,7 @@ use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
+use Livewire\WithPagination;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -42,6 +43,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 #[Title('Fee reports')]
 class Reports extends Component
 {
+    use WithPagination;
+
     #[Url(as: 'tab', except: 'day-book')]
     public string $activeTab = 'day-book';
 
@@ -127,6 +130,8 @@ class Reports extends Component
         $this->dayBookStart = $todayStr;
         $this->dayBookEnd = $todayStr;
         $this->resetValidation();
+        $this->resetPage('activePage');
+        $this->resetPage('cancelledPage');
         unset($this->dayBookReport);
     }
 
@@ -139,26 +144,77 @@ class Reports extends Component
         $this->dayBookStart = $today->startOfMonth()->toDateString();
         $this->dayBookEnd = $today->toDateString();
         $this->resetValidation();
+        $this->resetPage('activePage');
+        $this->resetPage('cancelledPage');
         unset($this->dayBookReport);
     }
 
     /**
-     * Clear dependent section and instalment filters when Defaulters academic year changes.
+     * Reset Day Book pagination when the start date changes.
+     */
+    public function updatedDayBookStart(): void
+    {
+        $this->resetPage('activePage');
+        $this->resetPage('cancelledPage');
+        unset($this->dayBookReport);
+    }
+
+    /**
+     * Reset Day Book pagination when the end date changes.
+     */
+    public function updatedDayBookEnd(): void
+    {
+        $this->resetPage('activePage');
+        $this->resetPage('cancelledPage');
+        unset($this->dayBookReport);
+    }
+
+    /**
+     * Clear dependent section and instalment filters and pagination when Defaulters academic year changes.
      */
     public function updatedDefaultersYearId(): void
     {
         $this->defaultersSectionId = '';
         $this->defaultersInstallmentId = '';
+        $this->resetPage('defaultersPage');
         unset($this->defaultersSections, $this->defaultersInstallments, $this->defaultersReport);
     }
 
     /**
-     * Clear section filter when Defaulters grade filter changes.
+     * Clear section filter and pagination when Defaulters grade filter changes.
      */
     public function updatedDefaultersGradeId(): void
     {
         $this->defaultersSectionId = '';
+        $this->resetPage('defaultersPage');
         unset($this->defaultersSections, $this->defaultersReport);
+    }
+
+    /**
+     * Reset Defaulters pagination when the as-of date changes.
+     */
+    public function updatedDefaultersAsOfDate(): void
+    {
+        $this->resetPage('defaultersPage');
+        unset($this->defaultersReport);
+    }
+
+    /**
+     * Reset Defaulters pagination when the section filter changes.
+     */
+    public function updatedDefaultersSectionId(): void
+    {
+        $this->resetPage('defaultersPage');
+        unset($this->defaultersReport);
+    }
+
+    /**
+     * Reset Defaulters pagination when the instalment filter changes.
+     */
+    public function updatedDefaultersInstallmentId(): void
+    {
+        $this->resetPage('defaultersPage');
+        unset($this->defaultersReport);
     }
 
     /**
@@ -263,7 +319,15 @@ class Reports extends Component
         }
 
         try {
-            return app(GetDayBookReport::class)->handle($actor, $this->dayBookStart, $this->dayBookEnd);
+            return app(GetDayBookReport::class)->handle(
+                actor: $actor,
+                startDate: $this->dayBookStart,
+                endDate: $this->dayBookEnd,
+                maxRangeDays: GetDayBookReport::SCREEN_MAX_DAYS,
+                perPage: GetDayBookReport::DEFAULT_PER_PAGE,
+                activePage: $this->getPage('activePage'),
+                cancelledPage: $this->getPage('cancelledPage'),
+            );
         } catch (ValidationException $exception) {
             foreach ($exception->errors() as $key => $messages) {
                 $targetKey = match ($key) {
@@ -308,6 +372,8 @@ class Reports extends Component
                 grade: $grade,
                 section: $section,
                 installment: $installment,
+                perPage: GetDefaultersReport::DEFAULT_PER_PAGE,
+                page: $this->getPage('defaultersPage'),
             );
         } catch (ValidationException $exception) {
             foreach ($exception->errors() as $key => $messages) {
@@ -450,7 +516,9 @@ class Reports extends Component
             'by_mode' => [],
             'by_collector' => [],
             'active_receipts' => [],
+            'active_paginator' => null,
             'cancelled_receipts' => [],
+            'cancelled_paginator' => null,
         ];
     }
 
@@ -468,6 +536,7 @@ class Reports extends Component
             'defaulters_count' => 0,
             'total_outstanding_paise' => 0,
             'rows' => [],
+            'paginator' => null,
         ];
     }
 

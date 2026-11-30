@@ -1,15 +1,28 @@
 <?php
 
 use App\Enums\AttendanceStatus;
+use App\Enums\FeeChargeKind;
+use App\Enums\FeeHeadAppliesTo;
 use App\Enums\SchoolRole;
 use App\Enums\StudentStatus;
 use App\Events\AttendanceTaken;
+use App\Events\FeePaymentReceived;
 use App\Models\Activity;
 use App\Models\AttendanceRecord;
 use App\Models\AttendanceSession;
+use App\Models\ConcessionType;
 use App\Models\Enrollment;
+use App\Models\EnrollmentConcession;
+use App\Models\EnrollmentOptionalHead;
+use App\Models\FeeCharge;
+use App\Models\FeeHead;
+use App\Models\FeeInstallment;
+use App\Models\FeeReceipt;
+use App\Models\FeeStructureLine;
+use App\Models\Grade;
 use App\Models\Guardian;
 use App\Models\Holiday;
+use App\Models\ReceiptSequence;
 use App\Models\School;
 use App\Models\Section;
 use App\Models\Student;
@@ -57,7 +70,7 @@ it('seeds only roles and creates no test user when DatabaseSeeder runs in produc
 
 it('seeds 60 realistic idempotent demo students into Sunrise Public School without audit noise', function () {
     CarbonImmutable::setTestNow('2026-11-30 10:00:00 Asia/Kolkata');
-    Event::fake([AttendanceTaken::class]);
+    Event::fake([AttendanceTaken::class, FeePaymentReceived::class]);
 
     try {
         $this->artisan('db:seed', [
@@ -66,6 +79,7 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
         ])->assertSuccessful();
 
         Event::assertNotDispatched(AttendanceTaken::class);
+        Event::assertNotDispatched(FeePaymentReceived::class);
 
         $sunrise = School::query()->where('name', 'Sunrise Public School')->firstOrFail();
 
@@ -76,6 +90,13 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
         $firstHolidayCount = Holiday::withoutGlobalScopes()->count();
         $firstSessionCount = AttendanceSession::withoutGlobalScopes()->count();
         $firstRecordCount = AttendanceRecord::withoutGlobalScopes()->count();
+        $firstFeeHeadCount = FeeHead::withoutGlobalScopes()->count();
+        $firstFeeInstallmentCount = FeeInstallment::withoutGlobalScopes()->count();
+        $firstFeeStructureCount = FeeStructureLine::withoutGlobalScopes()->count();
+        $firstConcessionCount = EnrollmentConcession::withoutGlobalScopes()->count();
+        $firstOptionalHeadCount = EnrollmentOptionalHead::withoutGlobalScopes()->count();
+        $firstFeeChargeCount = FeeCharge::withoutGlobalScopes()->count();
+        $firstFeeReceiptCount = FeeReceipt::withoutGlobalScopes()->count();
         $firstActivityCount = Activity::query()->count();
 
         expect($firstStudentCount)->toBe(60)
@@ -84,6 +105,9 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
             ->and($firstHolidayCount)->toBe(1)
             ->and($firstSessionCount)->toBe(599) // 20 sections x 30 working days minus 1 intentional past gap
             ->and($firstRecordCount)->toBeGreaterThan(0)
+            ->and($firstFeeHeadCount)->toBe(6)
+            ->and($firstFeeInstallmentCount)->toBe(4)
+            ->and($firstFeeStructureCount)->toBe(Grade::withoutGlobalScopes()->where('school_id', $sunrise->id)->whereNull('archived_at')->count() * 10)
             ->and(Student::withoutGlobalScopes()->where('school_id', $sunrise->id)->count())->toBe(60)
             ->and(Student::withoutGlobalScopes()->where('status', StudentStatus::Left)->count())->toBe(2)
             ->and(Enrollment::withoutGlobalScopes()->whereNull('roll_number')->count())->toBe(4)
@@ -91,7 +115,31 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
             ->and(Student::withoutGlobalScopes()->whereNull('apaar_id')->count())->toBe(30)
             ->and(Guardian::withoutGlobalScopes()->whereHas('studentGuardians', static fn ($query) => $query->withoutGlobalScopes(), '>=', 2)->count())->toBe(4)
             ->and(app(ActivityLogStatus::class)->disabled())->toBeFalse()
-            ->and(Activity::query()->whereIn('log_name', ['student', 'guardian', 'student_guardian', 'enrollment', 'holiday', 'attendance'])->count())->toBe(0);
+            ->and(Activity::query()->whereIn('log_name', ['student', 'guardian', 'student_guardian', 'enrollment', 'holiday', 'attendance', 'fee_setup', 'fee_concession', 'fee_charge', 'fee_receipt'])->count())->toBe(0);
+
+        // Verify Sunrise demo fee setup, concessions, transport opt-ins, Q1-Q2 ~70% collections, cancellations, and late fees.
+        expect(FeeHead::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('code', 'ADM')->value('applies_to'))->toBe(FeeHeadAppliesTo::NewAdmissions)
+            ->and((bool) FeeHead::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('code', 'TRANS')->value('is_optional'))->toBeTrue()
+            ->and(EnrollmentOptionalHead::withoutGlobalScopes()->where('school_id', $sunrise->id)->count())->toBe(15)
+            ->and(EnrollmentConcession::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('concession_type_id', ConcessionType::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('name', 'RTE 25% Quota (100% Tuition)')->value('id'))->count())->toBe(2)
+            ->and(EnrollmentConcession::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('concession_type_id', ConcessionType::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('name', 'Sibling Discount (10%)')->value('id'))->count())->toBe(8)
+            ->and(FeeReceipt::withoutGlobalScopes()->where('school_id', $sunrise->id)->whereNotNull('cancelled_at')->count())->toBe(2)
+            ->and(FeeReceipt::withoutGlobalScopes()->where('school_id', $sunrise->id)->whereNull('cancelled_at')->distinct('payment_mode')->count('payment_mode'))->toBeGreaterThanOrEqual(4)
+            ->and(FeeCharge::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('kind', FeeChargeKind::Manual)->count())->toBe(1)
+            ->and(FeeCharge::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('kind', FeeChargeKind::LateFee)->count())->toBeGreaterThan(0);
+
+        $q1Q2InstallmentIds = FeeInstallment::withoutGlobalScopes()
+            ->where('school_id', $sunrise->id)
+            ->whereIn('name', ['Q1 (Apr-Jun)', 'Q2 (Jul-Sep)'])
+            ->pluck('id');
+        $q1Q2Stats = FeeCharge::withoutGlobalScopes()
+            ->where('school_id', $sunrise->id)
+            ->whereIn('fee_installment_id', $q1Q2InstallmentIds)
+            ->whereNull('cancelled_at')
+            ->selectRaw('COALESCE(SUM(amount_paise - concession_paise), 0) as net_paise, COALESCE(SUM(paid_paise), 0) as paid_paise')
+            ->first();
+        $q1Q2Pct = ((int) $q1Q2Stats->paid_paise / max(1, (int) $q1Q2Stats->net_paise)) * 100;
+        expect($q1Q2Pct)->toBeGreaterThan(55.0)->toBeLessThan(85.0);
 
         // Every seeded section has 2-4 students.
         $sectionCounts = Section::withoutGlobalScopes()
@@ -172,13 +220,14 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
                     ->count())->toBe(0);
         }
 
-        // Re-running DemoSeeder must not duplicate students, guardians, sections, enrollments, holidays, sessions, records, or logs.
+        // Re-running DemoSeeder must not duplicate students, guardians, sections, enrollments, holidays, sessions, records, fee rows, or logs.
         $this->artisan('db:seed', [
             '--class' => DemoSeeder::class,
             '--force' => true,
         ])->assertSuccessful();
 
         Event::assertNotDispatched(AttendanceTaken::class);
+        Event::assertNotDispatched(FeePaymentReceived::class);
 
         expect(Student::withoutGlobalScopes()->count())->toBe($firstStudentCount)
             ->and(Guardian::withoutGlobalScopes()->count())->toBe($firstGuardianCount)
@@ -187,6 +236,14 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
             ->and(Holiday::withoutGlobalScopes()->count())->toBe($firstHolidayCount)
             ->and(AttendanceSession::withoutGlobalScopes()->count())->toBe($firstSessionCount)
             ->and(AttendanceRecord::withoutGlobalScopes()->count())->toBe($firstRecordCount)
+            ->and(FeeHead::withoutGlobalScopes()->count())->toBe($firstFeeHeadCount)
+            ->and(FeeInstallment::withoutGlobalScopes()->count())->toBe($firstFeeInstallmentCount)
+            ->and(FeeStructureLine::withoutGlobalScopes()->count())->toBe($firstFeeStructureCount)
+            ->and(EnrollmentConcession::withoutGlobalScopes()->count())->toBe($firstConcessionCount)
+            ->and(EnrollmentOptionalHead::withoutGlobalScopes()->count())->toBe($firstOptionalHeadCount)
+            ->and(FeeCharge::withoutGlobalScopes()->count())->toBe($firstFeeChargeCount)
+            ->and(FeeReceipt::withoutGlobalScopes()->count())->toBe($firstFeeReceiptCount)
+            ->and(ReceiptSequence::withoutGlobalScopes()->value('last_number'))->toBe($firstFeeReceiptCount)
             ->and(Activity::query()->count())->toBe($firstActivityCount);
     } finally {
         CarbonImmutable::setTestNow();
@@ -197,7 +254,7 @@ it('seeds 60 realistic idempotent demo students into Sunrise Public School witho
 
 it('excludes the 2 Left students from attendance after left_on even when seeded across the leaving date', function () {
     CarbonImmutable::setTestNow('2026-09-25 10:00:00 Asia/Kolkata');
-    Event::fake([AttendanceTaken::class]);
+    Event::fake([AttendanceTaken::class, FeePaymentReceived::class]);
 
     try {
         $this->artisan('db:seed', [

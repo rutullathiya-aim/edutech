@@ -6,25 +6,48 @@ use App\Actions\AcademicYears\MakeAcademicYearCurrent;
 use App\Actions\Attendance\AddHoliday;
 use App\Actions\Attendance\ResolveRegister;
 use App\Actions\Attendance\TakeAttendance;
+use App\Actions\Fees\ApplyLateFees;
+use App\Actions\Fees\AssignEnrollmentConcession;
+use App\Actions\Fees\AssignEnrollmentOptionalHead;
+use App\Actions\Fees\CancelFeeReceipt;
+use App\Actions\Fees\CollectFeePayment;
+use App\Actions\Fees\GenerateFeeCharges;
+use App\Actions\Fees\SaveConcessionType;
+use App\Actions\Fees\SaveFeeHead;
+use App\Actions\Fees\SaveFeeInstallment;
+use App\Actions\Fees\SaveFeeStructure;
 use App\Actions\Grades\CreateStandardGrades;
 use App\Actions\Students\AdmitStudent;
 use App\Actions\Students\AttachGuardian;
 use App\Enums\AttendanceStatus;
 use App\Enums\BloodGroup;
+use App\Enums\ConcessionKind;
 use App\Enums\EnrollmentStatus;
+use App\Enums\FeeChargeKind;
+use App\Enums\FeeHeadAppliesTo;
 use App\Enums\Gender;
 use App\Enums\GuardianRelationship;
 use App\Enums\IndianState;
 use App\Enums\MembershipStatus;
+use App\Enums\PaymentMode;
 use App\Enums\SchoolBoard;
 use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Enums\SocialCategory;
 use App\Enums\StudentStatus;
 use App\Events\AttendanceTaken;
+use App\Events\FeePaymentReceived;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
+use App\Models\ConcessionType;
 use App\Models\Enrollment;
+use App\Models\EnrollmentConcession;
+use App\Models\EnrollmentOptionalHead;
+use App\Models\FeeCharge;
+use App\Models\FeeHead;
+use App\Models\FeeInstallment;
+use App\Models\FeeReceipt;
+use App\Models\FeeStructureLine;
 use App\Models\Grade;
 use App\Models\Guardian;
 use App\Models\Holiday;
@@ -36,8 +59,11 @@ use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
 use RuntimeException;
@@ -211,6 +237,7 @@ class DemoSeeder extends Seeder
 
         $this->seedSunriseStudents($sunrise, $multiSchoolUser);
         $this->seedSunriseAttendance($sunrise, $multiSchoolUser);
+        $this->seedSunriseFees($sunrise, $multiSchoolUser);
 
         setPermissionsTeamId(null);
     }
@@ -592,6 +619,414 @@ class DemoSeeder extends Seeder
                     }
                 }
             }, [AttendanceTaken::class]);
+        } finally {
+            if (! $wasDisabled) {
+                $activityLogStatus->enable();
+            }
+
+            CurrentSchool::forget();
+            setPermissionsTeamId(null);
+        }
+    }
+
+    /**
+     * Seed realistic fee setup, grade structures, concessions, transport opt-ins, ~70% Q1-Q2 payments, cancellations, and late fees for Sunrise.
+     */
+    private function seedSunriseFees(School $sunrise, User $actor): void
+    {
+        CurrentSchool::set($sunrise);
+        setPermissionsTeamId($sunrise->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $activityLogStatus = app(ActivityLogStatus::class);
+        $wasDisabled = $activityLogStatus->disabled();
+
+        try {
+            $activityLogStatus->disable();
+
+            Event::fakeFor(function () use ($sunrise, $actor): void {
+                $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+
+                if ($year->isClosed()) {
+                    return;
+                }
+
+                $saveHead = app(SaveFeeHead::class);
+                $headSpecs = [
+                    ['key' => 'tuition', 'name' => 'Tuition', 'code' => 'TUIT', 'applies_to' => FeeHeadAppliesTo::All, 'optional' => false, 'sort' => 1],
+                    ['key' => 'annual', 'name' => 'Annual', 'code' => 'ANN', 'applies_to' => FeeHeadAppliesTo::All, 'optional' => false, 'sort' => 2],
+                    ['key' => 'admission', 'name' => 'Admission', 'code' => 'ADM', 'applies_to' => FeeHeadAppliesTo::NewAdmissions, 'optional' => false, 'sort' => 3],
+                    ['key' => 'transport', 'name' => 'Transport', 'code' => 'TRANS', 'applies_to' => FeeHeadAppliesTo::All, 'optional' => true, 'sort' => 4],
+                    ['key' => 'late', 'name' => 'Late Fee', 'code' => 'LATE', 'applies_to' => FeeHeadAppliesTo::All, 'optional' => false, 'sort' => 5],
+                    ['key' => 'bounce', 'name' => 'Cheque Bounce Fee', 'code' => 'BNCE', 'applies_to' => FeeHeadAppliesTo::All, 'optional' => false, 'sort' => 6],
+                ];
+
+                /** @var array<string, FeeHead> $heads */
+                $heads = [];
+
+                foreach ($headSpecs as $spec) {
+                    $heads[$spec['key']] = FeeHead::query()->where('code', $spec['code'])->first()
+                        ?? $saveHead->handle(
+                            actor: $actor,
+                            name: $spec['name'],
+                            code: $spec['code'],
+                            appliesTo: $spec['applies_to'],
+                            isOptional: $spec['optional'],
+                            sortOrder: $spec['sort'],
+                        );
+                }
+
+                $saveInstallment = app(SaveFeeInstallment::class);
+                $instSpecs = [
+                    ['key' => 'q1', 'name' => 'Q1 (Apr-Jun)', 'due_date' => '2026-04-10', 'sort' => 1],
+                    ['key' => 'q2', 'name' => 'Q2 (Jul-Sep)', 'due_date' => '2026-07-10', 'sort' => 2],
+                    ['key' => 'q3', 'name' => 'Q3 (Oct-Dec)', 'due_date' => '2026-10-10', 'sort' => 3],
+                    ['key' => 'q4', 'name' => 'Q4 (Jan-Mar)', 'due_date' => '2027-01-10', 'sort' => 4],
+                ];
+
+                /** @var array<string, FeeInstallment> $installments */
+                $installments = [];
+
+                foreach ($instSpecs as $spec) {
+                    $installments[$spec['key']] = FeeInstallment::query()
+                        ->where('academic_year_id', $year->id)
+                        ->where('name', $spec['name'])
+                        ->first()
+                        ?? $saveInstallment->handle(
+                            actor: $actor,
+                            academicYear: $year,
+                            name: $spec['name'],
+                            dueDate: $spec['due_date'],
+                            graceDays: 10,
+                            lateFeePaise: 25_000,
+                            sortOrder: $spec['sort'],
+                        );
+                }
+
+                $saveStructure = app(SaveFeeStructure::class);
+                $activeGrades = Grade::query()->active()->ordered()->get();
+
+                foreach ($activeGrades as $grade) {
+                    if (FeeStructureLine::query()->where('academic_year_id', $year->id)->where('grade_id', $grade->id)->exists()) {
+                        continue;
+                    }
+
+                    [$tuitionQuarterPaise, $annualPaise, $admissionPaise] = match (true) {
+                        $grade->sort_order <= 3 => [450_000, 300_000, 500_000],
+                        $grade->sort_order <= 8 => [550_000, 350_000, 750_000],
+                        $grade->sort_order <= 11 => [650_000, 400_000, 850_000],
+                        $grade->sort_order <= 13 => [750_000, 450_000, 950_000],
+                        default => [850_000, 500_000, 1_000_000],
+                    };
+
+                    $lines = [
+                        ['fee_head_id' => $heads['annual']->id, 'fee_installment_id' => $installments['q1']->id, 'amount_paise' => $annualPaise],
+                        ['fee_head_id' => $heads['admission']->id, 'fee_installment_id' => $installments['q1']->id, 'amount_paise' => $admissionPaise],
+                    ];
+
+                    foreach ($installments as $inst) {
+                        $lines[] = ['fee_head_id' => $heads['tuition']->id, 'fee_installment_id' => $inst->id, 'amount_paise' => $tuitionQuarterPaise];
+                        $lines[] = ['fee_head_id' => $heads['transport']->id, 'fee_installment_id' => $inst->id, 'amount_paise' => 150_000];
+                    }
+
+                    $saveStructure->handle($actor, $year, $grade, $lines);
+                }
+
+                $saveConcession = app(SaveConcessionType::class);
+                $siblingConcession = ConcessionType::query()->where('name', 'Sibling Discount (10%)')->first()
+                    ?? $saveConcession->handle(
+                        actor: $actor,
+                        name: 'Sibling Discount (10%)',
+                        kind: ConcessionKind::Percent,
+                        value: 1000,
+                        feeHeadIds: [$heads['tuition']->id],
+                    );
+
+                $rteConcession = ConcessionType::query()->where('name', 'RTE 25% Quota (100% Tuition)')->first()
+                    ?? $saveConcession->handle(
+                        actor: $actor,
+                        name: 'RTE 25% Quota (100% Tuition)',
+                        kind: ConcessionKind::Percent,
+                        value: 10_000,
+                        feeHeadIds: [$heads['tuition']->id],
+                    );
+
+                /** @var Collection<int, Enrollment> $enrollments */
+                $enrollments = Enrollment::query()
+                    ->join('students', 'students.id', '=', 'enrollments.student_id')
+                    ->where('enrollments.academic_year_id', $year->id)
+                    ->select('enrollments.*')
+                    ->with('student:id,admission_no,status')
+                    ->orderBy('students.admission_no')
+                    ->get();
+
+                if ($enrollments->isEmpty()) {
+                    return;
+                }
+
+                $siblingGuardianIds = DB::table('student_guardian')
+                    ->where('school_id', $sunrise->id)
+                    ->where('is_primary', 1)
+                    ->groupBy('guardian_id')
+                    ->havingRaw('COUNT(*) >= 2')
+                    ->pluck('guardian_id')
+                    ->all();
+
+                $siblingStudentLookup = $siblingGuardianIds !== []
+                    ? array_flip(
+                        DB::table('student_guardian')
+                            ->where('school_id', $sunrise->id)
+                            ->whereIn('guardian_id', $siblingGuardianIds)
+                            ->pluck('student_id')
+                            ->all(),
+                    )
+                    : [];
+
+                $existingConcessions = EnrollmentConcession::query()
+                    ->whereIn('enrollment_id', $enrollments->pluck('id')->all())
+                    ->get(['enrollment_id', 'concession_type_id'])
+                    ->mapWithKeys(static fn (EnrollmentConcession $row): array => ["{$row->enrollment_id}|{$row->concession_type_id}" => true])
+                    ->all();
+
+                $assignConcession = app(AssignEnrollmentConcession::class);
+
+                foreach ($enrollments as $enrollment) {
+                    if (isset($siblingStudentLookup[$enrollment->student_id]) && ! isset($existingConcessions["{$enrollment->id}|{$siblingConcession->id}"])) {
+                        $assignConcession->handle($actor, $enrollment, $siblingConcession, 'Verified sibling enrolled in Sunrise');
+                        $existingConcessions["{$enrollment->id}|{$siblingConcession->id}"] = true;
+                    }
+                }
+
+                $rteAssignedIds = [];
+                $alreadyRteCount = EnrollmentConcession::query()
+                    ->where('concession_type_id', $rteConcession->id)
+                    ->whereIn('enrollment_id', $enrollments->pluck('id')->all())
+                    ->count();
+
+                foreach ($enrollments as $index => $enrollment) {
+                    if ($enrollment->status !== EnrollmentStatus::Active) {
+                        continue;
+                    }
+
+                    if (isset($siblingStudentLookup[$enrollment->student_id]) || $index === 0) {
+                        continue;
+                    }
+
+                    if (isset($existingConcessions["{$enrollment->id}|{$rteConcession->id}"])) {
+                        $rteAssignedIds[$enrollment->id] = true;
+
+                        continue;
+                    }
+
+                    if ($alreadyRteCount < 2) {
+                        $assignConcession->handle($actor, $enrollment, $rteConcession, 'State RTE statutory admission quota');
+                        $existingConcessions["{$enrollment->id}|{$rteConcession->id}"] = true;
+                        $rteAssignedIds[$enrollment->id] = true;
+                        $alreadyRteCount++;
+                    }
+                }
+
+                $existingTransport = EnrollmentOptionalHead::query()
+                    ->where('fee_head_id', $heads['transport']->id)
+                    ->whereIn('enrollment_id', $enrollments->pluck('id')->all())
+                    ->pluck('enrollment_id')
+                    ->all();
+                $transportLookup = array_flip($existingTransport);
+                $transportCount = count($transportLookup);
+
+                $assignOptional = app(AssignEnrollmentOptionalHead::class);
+
+                foreach ($enrollments as $index => $enrollment) {
+                    if ($transportCount >= 15) {
+                        break;
+                    }
+
+                    if (
+                        $enrollment->status !== EnrollmentStatus::Active
+                        || isset($rteAssignedIds[$enrollment->id])
+                        || isset($transportLookup[$enrollment->id])
+                        || ($index % 3 !== 0)
+                    ) {
+                        continue;
+                    }
+
+                    $overridePaise = $transportCount >= 13 ? 180_000 : null;
+                    $assignOptional->handle($actor, $enrollment, $heads['transport'], $overridePaise);
+                    $transportLookup[$enrollment->id] = true;
+                    $transportCount++;
+                }
+
+                if (FeeCharge::query()->where('academic_year_id', $year->id)->doesntExist()) {
+                    app(GenerateFeeCharges::class)->handle($actor, $year);
+                }
+
+                $yearStart = $year->starts_on->startOfDay();
+                $yearEnd = $year->ends_on->startOfDay();
+                $today = $sunrise->today()->startOfDay();
+                $anchorDate = $today->greaterThan($yearEnd) ? $yearEnd : ($today->lessThan($yearStart) ? $yearStart : $today);
+
+                $clampDate = static function (CarbonImmutable $candidate) use ($yearStart, $anchorDate): string {
+                    if ($candidate->greaterThan($anchorDate)) {
+                        return $anchorDate->toDateString();
+                    }
+
+                    if ($candidate->lessThan($yearStart)) {
+                        return $yearStart->toDateString();
+                    }
+
+                    return $candidate->toDateString();
+                };
+
+                if (FeeReceipt::query()->where('academic_year_id', $year->id)->doesntExist()) {
+                    $q1Q2Charges = FeeCharge::query()
+                        ->where('academic_year_id', $year->id)
+                        ->whereIn('fee_installment_id', [$installments['q1']->id, $installments['q2']->id])
+                        ->whereNull('cancelled_at')
+                        ->get()
+                        ->groupBy('enrollment_id');
+
+                    $collectPayment = app(CollectFeePayment::class);
+                    $cancelReceipt = app(CancelFeeReceipt::class);
+
+                    $eligibleActive = $enrollments->filter(
+                        static fn (Enrollment $enrollment): bool => $enrollment->status === EnrollmentStatus::Active
+                            && $q1Q2Charges->has($enrollment->id),
+                    )->values();
+
+                    $paidCount = 0;
+                    $targetFullPayments = 40;
+                    $paymentModes = [
+                        PaymentMode::Upi,
+                        PaymentMode::Cash,
+                        PaymentMode::BankTransfer,
+                        PaymentMode::Card,
+                        PaymentMode::Cheque,
+                    ];
+
+                    foreach ($eligibleActive as $idx => $enrollment) {
+                        $charges = $q1Q2Charges->get($enrollment->id);
+
+                        if ($charges === null) {
+                            continue;
+                        }
+
+                        $q1Q2Owed = 0;
+                        $q1OnlyOwed = 0;
+
+                        foreach ($charges as $charge) {
+                            $owed = $charge->owedPaise();
+                            $q1Q2Owed += $owed;
+
+                            if ($charge->fee_installment_id === $installments['q1']->id) {
+                                $q1OnlyOwed += $owed;
+                            }
+                        }
+
+                        if ($q1Q2Owed <= 0) {
+                            continue;
+                        }
+
+                        if ($paidCount < $targetFullPayments) {
+                            // Keep last 4 receipts within today & this month so Dashboard tiles show live collections cleanly.
+                            $mode = $paymentModes[$paidCount % count($paymentModes)];
+                            $paidOn = match (true) {
+                                $paidCount >= ($targetFullPayments - 2) => $anchorDate->toDateString(),
+                                $paidCount >= ($targetFullPayments - 4) => $clampDate($anchorDate->subDays(2)),
+                                ($paidCount % 2 === 0) => $clampDate(CarbonImmutable::parse('2026-05-12', $anchorDate->getTimezone())),
+                                default => $clampDate(CarbonImmutable::parse('2026-08-18', $anchorDate->getTimezone())),
+                            };
+
+                            // Leave 2 students partially paid on Q1-Q2 while keeping the rest fully cleared for Q1-Q2.
+                            $amountToCollect = ($paidCount >= ($targetFullPayments - 2) && $q1OnlyOwed > 0 && $q1OnlyOwed < $q1Q2Owed)
+                                ? $q1OnlyOwed
+                                : $q1Q2Owed;
+
+                            $reference = $mode === PaymentMode::Cash ? null : sprintf('%s-DEMO-%04d', strtoupper($mode->value), $idx + 1);
+                            $bankName = $mode === PaymentMode::Cheque ? 'State Bank of India' : null;
+                            $chequeDate = $mode === PaymentMode::Cheque
+                                ? $clampDate(CarbonImmutable::parse($paidOn, $anchorDate->getTimezone())->subDay())
+                                : null;
+
+                            $collectPayment->handle(
+                                actor: $actor,
+                                enrollment: $enrollment,
+                                amountPaise: $amountToCollect,
+                                paymentMode: $mode,
+                                paidOn: $paidOn,
+                                idempotencyKey: strtolower((string) Str::ulid()),
+                                reference: $reference,
+                                bankName: $bankName,
+                                chequeDate: $chequeDate,
+                            );
+
+                            $paidCount++;
+
+                            continue;
+                        }
+
+                        if ($paidCount === $targetFullPayments) {
+                            $cashCancelReceipt = $collectPayment->handle(
+                                actor: $actor,
+                                enrollment: $enrollment,
+                                amountPaise: $q1Q2Owed,
+                                paymentMode: PaymentMode::Cash,
+                                paidOn: $clampDate($anchorDate->subDay()),
+                                idempotencyKey: strtolower((string) Str::ulid()),
+                            );
+                            $cancelReceipt->handle(
+                                actor: $actor,
+                                receipt: $cashCancelReceipt,
+                                reason: 'Recorded under wrong mode at counter',
+                                addBounceCharge: false,
+                            );
+                            $paidCount++;
+
+                            continue;
+                        }
+
+                        if ($paidCount === $targetFullPayments + 1) {
+                            $chequePaidOn = $clampDate($anchorDate->subDays(3));
+                            $chequeCancelReceipt = $collectPayment->handle(
+                                actor: $actor,
+                                enrollment: $enrollment,
+                                amountPaise: $q1Q2Owed,
+                                paymentMode: PaymentMode::Cheque,
+                                paidOn: $chequePaidOn,
+                                idempotencyKey: strtolower((string) Str::ulid()),
+                                reference: 'CHQ-408211',
+                                bankName: 'HDFC Bank',
+                                chequeDate: $clampDate(CarbonImmutable::parse($chequePaidOn, $anchorDate->getTimezone())->subDay()),
+                            );
+                            $cancelReceipt->handle(
+                                actor: $actor,
+                                receipt: $chequeCancelReceipt,
+                                reason: 'Cheque returned unpaid due to insufficient funds',
+                                addBounceCharge: true,
+                                bounceFeeHead: $heads['bounce'],
+                                bounceAmountPaise: 25_000,
+                            );
+                            $paidCount++;
+
+                            break;
+                        }
+                    }
+                }
+
+                $q1GraceEnd = $installments['q1']->due_date->addDays($installments['q1']->grace_days);
+
+                if (
+                    FeeCharge::query()->where('academic_year_id', $year->id)->where('kind', FeeChargeKind::LateFee)->doesntExist()
+                    && $anchorDate->greaterThan($q1GraceEnd)
+                ) {
+                    app(ApplyLateFees::class)->handle(
+                        actor: $actor,
+                        academicYear: $year,
+                        asOfDate: $anchorDate->toDateString(),
+                        lateFeeHead: $heads['late'],
+                        installment: $installments['q1'],
+                    );
+                }
+            }, [FeePaymentReceived::class]);
         } finally {
             if (! $wasDisabled) {
                 $activityLogStatus->enable();

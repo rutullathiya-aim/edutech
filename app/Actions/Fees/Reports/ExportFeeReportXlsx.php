@@ -51,7 +51,7 @@ class ExportFeeReportXlsx
         CarbonInterface|string $endDate,
     ): string {
         $school = CurrentSchool::getOrFail();
-        $report = $this->getDayBookReport->handle($actor, $startDate, $endDate);
+        $report = $this->getDayBookReport->forExport($actor, $startDate, $endDate);
 
         return $this->writeTempWorkbook(
             actor: $actor,
@@ -77,7 +77,7 @@ class ExportFeeReportXlsx
                     'Cancel Reason',
                 ])));
 
-                foreach ($report['active_receipts'] as $receipt) {
+                foreach ($report['active_cursor'] as $receipt) {
                     $writer->addRow(Row::fromValues([
                         SpreadsheetCell::escapeFormula($receipt['receipt_number_formatted']),
                         IndianDate::format($receipt['paid_on']),
@@ -124,13 +124,13 @@ class ExportFeeReportXlsx
                     ]));
                 }
 
-                if ($report['cancelled_receipts'] !== []) {
+                if ($report['cancelled_count'] > 0) {
                     $writer->addRow(Row::fromValues([]));
                     $writer->addRow(Row::fromValues(SpreadsheetCell::escapeRow([
                         "Cancelled Receipts (Excluded from Totals — {$report['cancelled_count']})",
                     ])));
 
-                    foreach ($report['cancelled_receipts'] as $cancelled) {
+                    foreach ($report['cancelled_cursor'] as $cancelled) {
                         $writer->addRow(Row::fromValues([
                             SpreadsheetCell::escapeFormula($cancelled['receipt_number_formatted']),
                             IndianDate::format($cancelled['paid_on']),
@@ -180,7 +180,15 @@ class ExportFeeReportXlsx
         ?FeeInstallment $installment = null,
     ): string {
         $school = CurrentSchool::getOrFail();
-        $report = $this->getDefaultersReport->handle($actor, $academicYear, $asOfDate, $grade, $section, $installment);
+        $report = $this->getDefaultersReport->handle(
+            actor: $actor,
+            academicYear: $academicYear,
+            asOfDate: $asOfDate,
+            grade: $grade,
+            section: $section,
+            installment: $installment,
+            perPage: null,
+        );
 
         return $this->writeTempWorkbook(
             actor: $actor,
@@ -190,7 +198,7 @@ class ExportFeeReportXlsx
                 $includePhone = $report['can_view_guardian_phone'];
 
                 $writer->addRow(Row::fromValues(SpreadsheetCell::escapeRow([
-                    "{$school->name} — Fee Defaulters ({$report['academic_year_name']}) as of ".IndianDate::format($report['as_of_date']),
+                    "{$school->name} — Fee Defaulters ({$report['academic_year_name']}) · Due by ".IndianDate::format($report['as_of_date']).', still unpaid',
                 ])));
 
                 $headers = [

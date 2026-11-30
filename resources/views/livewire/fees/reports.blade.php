@@ -219,6 +219,10 @@
                         @endforeach
                     </flux:table.rows>
                 </flux:table>
+
+                @if ($dayBook['active_paginator'] !== null)
+                    {{ $dayBook['active_paginator']->links() }}
+                @endif
             @endif
         </flux:card>
 
@@ -254,6 +258,10 @@
                         @endforeach
                     </flux:table.rows>
                 </flux:table>
+
+                @if ($dayBook['cancelled_paginator'] !== null)
+                    {{ $dayBook['cancelled_paginator']->links() }}
+                @endif
             </flux:card>
         @endif
     @elseif ($activeTab === 'defaulters')
@@ -329,6 +337,9 @@
                 <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-white" data-test="defaulters-count">
                     {{ $defaulters['defaulters_count'] }}
                 </div>
+                <flux:text class="mt-0.5 text-xs text-zinc-500">
+                    {{ __('Due by :date, still unpaid', ['date' => $defaulters['as_of_date'] !== '' ? \App\Support\IndianDate::format($defaulters['as_of_date']) : '—']) }}
+                </flux:text>
             </flux:card>
 
             <flux:card class="p-4">
@@ -336,11 +347,19 @@
                 <div class="mt-1 text-2xl font-semibold text-rose-700 dark:text-rose-400" data-test="defaulters-total-outstanding">
                     {{ \App\Support\Money::format($defaulters['total_outstanding_paise']) }}
                 </div>
+                <flux:text class="mt-0.5 text-xs text-zinc-500">
+                    {{ __('Due by :date, still unpaid', ['date' => $defaulters['as_of_date'] !== '' ? \App\Support\IndianDate::format($defaulters['as_of_date']) : '—']) }}
+                </flux:text>
             </flux:card>
         </div>
 
         <flux:card class="space-y-3 p-6" data-test="defaulters-table">
-            <flux:heading size="lg">{{ __('Defaulters list') }}</flux:heading>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <flux:heading size="lg">{{ __('Defaulters list') }}</flux:heading>
+                <flux:text class="text-xs text-zinc-500">
+                    {{ __('Due by :date, still unpaid', ['date' => $defaulters['as_of_date'] !== '' ? \App\Support\IndianDate::format($defaulters['as_of_date']) : '—']) }}
+                </flux:text>
+            </div>
 
             @if ($defaulters['rows'] === [])
                 <flux:text>{{ __('No unpaid dues found as of the selected date and filters.') }}</flux:text>
@@ -400,6 +419,10 @@
                         @endforeach
                     </flux:table.rows>
                 </flux:table>
+
+                @if ($defaulters['paginator'] !== null)
+                    {{ $defaulters['paginator']->links() }}
+                @endif
             @endif
         </flux:card>
     @else

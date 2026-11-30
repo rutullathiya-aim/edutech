@@ -10,6 +10,7 @@ use App\Actions\Fees\Reports\GetClassSummaryReport;
 use App\Actions\Fees\Reports\GetDayBookReport;
 use App\Actions\Fees\Reports\GetDefaultersReport;
 use App\Actions\Fees\SaveFeeStructure;
+use App\Actions\Students\Import\StudentImportColumns;
 use App\Enums\ConcessionKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\MembershipStatus;
@@ -40,7 +41,6 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
-use OpenSpout\Reader\XLSX\Reader;
 use Spatie\Permission\PermissionRegistrar;
 
 beforeEach(function (): void {
@@ -83,8 +83,7 @@ function createFeeReportsMember(School $school, SchoolRole $role, string $name =
  */
 function readFeeReportXlsxRows(string $path): array
 {
-    $reader = new Reader;
-    $reader->open($path);
+    $reader = StudentImportColumns::openXlsxReader($path);
     $rows = [];
 
     try {
@@ -222,7 +221,7 @@ test('Day book totals receipts by mode and collector in constant queries, exclud
 
     DB::flushQueryLog();
     DB::enableQueryLog();
-    $singleDayReport = $dayBookAction->handle($accountant, '2026-07-14', '2026-07-14');
+    $smallRangeReport = $dayBookAction->handle($accountant, '2026-07-12', '2026-07-13');
     $smallQueryCount = count(DB::getQueryLog());
 
     DB::flushQueryLog();
@@ -230,8 +229,8 @@ test('Day book totals receipts by mode and collector in constant queries, exclud
     $largeQueryCount = count(DB::getQueryLog());
     DB::disableQueryLog();
 
-    expect($smallQueryCount)->toBe($largeQueryCount)->toBeLessThanOrEqual(2)
-        ->and($singleDayReport['active_count'])->toBe(1)
+    expect($smallQueryCount)->toBe($largeQueryCount)->toBeLessThanOrEqual(5)
+        ->and($smallRangeReport['active_count'])->toBe(1)
         ->and($rangeReport['active_count'])->toBe(3)
         ->and($rangeReport['total_collected_paise'])->toBe(2_250_000)
         ->and($rangeReport['cancelled_count'])->toBe(1)
@@ -243,12 +242,50 @@ test('Day book totals receipts by mode and collector in constant queries, exclud
         ->and(collect($rangeReport['cancelled_receipts'])->pluck('id')->all())->toBe([$rCancelled->id])
         ->and(collect($rangeReport['active_receipts'])->pluck('id')->all())->toContain($r1->id, $r2->id, $r3->id);
 
-    // Date order validation and role authorization.
+    // Date order validation, 31-day screen limit vs 366-day export allowance, and role authorization.
     expect(fn () => $dayBookAction->handle($accountant, '2026-07-20', '2026-07-10'))->toThrow(ValidationException::class)
+        ->and(fn () => $dayBookAction->handle($accountant, '2026-07-01', '2026-08-05'))->toThrow(ValidationException::class)
         ->and(fn () => $dayBookAction->handle($teacher, '2026-07-10', '2026-07-16'))->toThrow(AuthorizationException::class);
 
-    // Day book XLSX export escapes formula-prefixed student names, totals active modes/collectors cleanly, and strips temp file.
+    // Full-range pagination (50 per page on screen) still sums SQL totals across all pages cleanly.
+    $bulkRows = [];
+    for ($n = 1; $n <= 52; $n++) {
+        $bulkRows[] = [
+            'id' => strtolower((string) Str::ulid()),
+            'school_id' => $school->id,
+            'academic_year_id' => $year->id,
+            'enrollment_id' => $enrollments[4]->id,
+            'receipt_number' => 100 + $n,
+            'receipt_number_formatted' => sprintf('REC/2026-27/%04d', 100 + $n),
+            'idempotency_key' => strtolower((string) Str::ulid()),
+            'paid_on' => '2026-08-10',
+            'amount_paise' => 10_000,
+            'payment_mode' => PaymentMode::Cash->value,
+            'collected_by' => $accountant->id,
+            'print_count' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ];
+    }
+    DB::table('fee_receipts')->insert($bulkRows);
+
+    $page1 = $dayBookAction->handle($accountant, '2026-08-01', '2026-08-15', activePage: 1);
+    $page2 = $dayBookAction->handle($accountant, '2026-08-01', '2026-08-15', activePage: 2);
+
+    expect($page1['active_count'])->toBe(52)
+        ->and($page1['total_collected_paise'])->toBe(520_000)
+        ->and($page1['active_receipts'])->toHaveCount(50)
+        ->and($page2['active_receipts'])->toHaveCount(2);
+
+    // Full academic year export (up to 366 days) works even when on-screen view blocks > 31 days.
     $exporter = app(ExportFeeReportXlsx::class);
+    $annualPath = $exporter->buildDayBookTempFile($accountant, '2026-04-01', '2027-03-31');
+    $annualRows = readFeeReportXlsxRows($annualPath);
+    @unlink($annualPath);
+    expect(count($annualRows))->toBeGreaterThan(55);
+    expect(fn () => $exporter->buildDayBookTempFile($accountant, '2026-04-01', '2027-04-05'))->toThrow(ValidationException::class);
+
+    // Day book XLSX export escapes formula-prefixed student names, totals active modes/collectors cleanly, and strips temp file.
     $tempPath = $exporter->buildDayBookTempFile($accountant, '2026-07-10', '2026-07-16');
     expect(file_exists($tempPath))->toBeTrue();
 
@@ -345,8 +382,39 @@ test('Defaulters report filters by date, grade, section, and instalment, and gat
         ->test(FeesReports::class)
         ->call('setTab', 'defaulters')
         ->set('defaultersAsOfDate', '2026-07-20')
+        ->assertSee('Due by 20/07/2026, still unpaid')
         ->assertSee('+919876543210')
         ->assertSee('Rohan Mehta');
+
+    // Defaulters pagination shows 50 rows per page on screen while XLSX exports all rows.
+    for ($extra = 1; $extra <= 52; $extra++) {
+        $extraStudent = Student::factory()->for($school)->create([
+            'name' => sprintf('Defaulter %02d', $extra),
+            'admission_no' => sprintf('DEF-%03d', $extra),
+            'admission_date' => '2025-04-01',
+        ]);
+        $extraEnrollment = Enrollment::factory()->for($school)->for($extraStudent)->for($section2A)->for($year)->create([
+            'enrolled_on' => '2026-04-01',
+        ]);
+        FeeCharge::factory()->for($school)->for($year)->for($extraEnrollment)->for($fx['tuition'])->create([
+            'amount_paise' => 10_000,
+            'due_date' => '2026-04-10',
+            'created_by' => $admin->id,
+        ]);
+    }
+
+    $defaultersPage1 = $defaultersAction->handle($admin, $year, '2026-07-20', page: 1);
+    $defaultersPage2 = $defaultersAction->handle($admin, $year, '2026-07-20', page: 2);
+    expect($defaultersPage1['defaulters_count'])->toBe(54)
+        ->and($defaultersPage1['rows'])->toHaveCount(50)
+        ->and($defaultersPage2['rows'])->toHaveCount(4);
+
+    $exporter = app(ExportFeeReportXlsx::class);
+    $fullDefaultersXlsx = $exporter->buildDefaultersTempFile($admin, $year, '2026-07-20');
+    $fullDefaultersRows = readFeeReportXlsxRows($fullDefaultersXlsx);
+    @unlink($fullDefaultersXlsx);
+    // Banner + Header + 54 students + Footer = 57 rows.
+    expect($fullDefaultersRows)->toHaveCount(57);
 
     Livewire::actingAs($accountant)
         ->test(FeesReports::class)
