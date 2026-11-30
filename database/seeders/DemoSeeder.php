@@ -3,9 +3,13 @@
 namespace Database\Seeders;
 
 use App\Actions\AcademicYears\MakeAcademicYearCurrent;
+use App\Actions\Attendance\AddHoliday;
+use App\Actions\Attendance\ResolveRegister;
+use App\Actions\Attendance\TakeAttendance;
 use App\Actions\Grades\CreateStandardGrades;
 use App\Actions\Students\AdmitStudent;
 use App\Actions\Students\AttachGuardian;
+use App\Enums\AttendanceStatus;
 use App\Enums\BloodGroup;
 use App\Enums\EnrollmentStatus;
 use App\Enums\Gender;
@@ -18,16 +22,22 @@ use App\Enums\SchoolStatus;
 use App\Enums\SocialCategory;
 use App\Enums\StudentStatus;
 use App\Models\AcademicYear;
+use App\Models\AttendanceSession;
+use App\Models\Enrollment;
 use App\Models\Grade;
 use App\Models\Guardian;
+use App\Models\Holiday;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Seeder;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use RuntimeException;
 use Spatie\Activitylog\Support\ActivityLogStatus;
 
@@ -94,6 +104,16 @@ class DemoSeeder extends Seeder
      * @var list<int>
      */
     private const array LEFT_STUDENT_INDICES = [11, 46];
+
+    /**
+     * Number of recent working days of demo attendance to seed for Sunrise Public School.
+     */
+    private const int DEMO_ATTENDANCE_WORKING_DAYS = 30;
+
+    /**
+     * Fixed PRNG seed so Sunrise's ~90/4/3/2/1 attendance distribution is reproducible across runs.
+     */
+    private const int DEMO_ATTENDANCE_SEED = 20261130;
 
     /**
      * Run the database seeds for local visual exploration of the school picker, switcher, and student views.
@@ -183,6 +203,7 @@ class DemoSeeder extends Seeder
         }
 
         $this->seedSunriseStudents($sunrise, $multiSchoolUser);
+        $this->seedSunriseAttendance($sunrise, $multiSchoolUser);
 
         setPermissionsTeamId(null);
     }
@@ -438,6 +459,248 @@ class DemoSeeder extends Seeder
             CurrentSchool::forget();
             setPermissionsTeamId(null);
         }
+    }
+
+    /**
+     * Seed a demo holiday and the last 30 working days of attendance for Sunrise via TakeAttendance.
+     */
+    private function seedSunriseAttendance(School $sunrise, User $actor): void
+    {
+        CurrentSchool::set($sunrise);
+        setPermissionsTeamId($sunrise->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $activityLogStatus = app(ActivityLogStatus::class);
+        $wasDisabled = $activityLogStatus->disabled();
+
+        try {
+            $activityLogStatus->disable();
+
+            $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+
+            if ($year->isClosed()) {
+                return;
+            }
+
+            $today = $sunrise->today();
+            $yesterday = $today->subDay()->startOfDay();
+            $yearStart = $year->starts_on->startOfDay();
+            $yearEnd = $year->ends_on->startOfDay();
+            $anchorEnd = $yesterday->greaterThan($yearEnd) ? $yearEnd : $yesterday;
+
+            if ($anchorEnd->lessThan($yearStart)) {
+                return;
+            }
+
+            $this->ensureDemoHoliday($sunrise, $actor, $year, $yearStart, $anchorEnd);
+
+            $workingDates = $this->collectRecentWorkingDates($sunrise, $year, $yearStart, $anchorEnd);
+
+            if ($workingDates === []) {
+                return;
+            }
+
+            $sections = Section::query()
+                ->join('grades', 'grades.id', '=', 'sections.grade_id')
+                ->where('sections.academic_year_id', $year->id)
+                ->select('sections.*')
+                ->orderBy('grades.sort_order')
+                ->orderBy('sections.name')
+                ->get();
+
+            if ($sections->isEmpty()) {
+                return;
+            }
+
+            $existingSessionKeys = AttendanceSession::query()
+                ->where('academic_year_id', $year->id)
+                ->whereIn('date', $workingDates)
+                ->get(['section_id', 'date'])
+                ->mapWithKeys(static fn (AttendanceSession $session): array => [
+                    $session->section_id.'|'.$session->date->toDateString() => true,
+                ])
+                ->all();
+
+            // Keep the most recent past working day unmarked for Class 1-B so "Not marked only" has a past gap.
+            $gapDateStr = $workingDates[count($workingDates) - 1];
+            $gapSection = $sections->get(1) ?? $sections->first();
+            $gapSectionId = $gapSection->id;
+
+            $lowAttendanceEnrollmentId = Enrollment::query()
+                ->where('academic_year_id', $year->id)
+                ->whereHas('student', static function ($query): void {
+                    $query->where('admission_no', 'SPS-2026-001');
+                })
+                ->value('id');
+
+            $resolveRegister = app(ResolveRegister::class);
+            $takeAttendance = app(TakeAttendance::class);
+            $randomizer = new Randomizer(new Mt19937(self::DEMO_ATTENDANCE_SEED));
+
+            foreach ($workingDates as $dayIndex => $dateStr) {
+                foreach ($sections as $section) {
+                    if ($section->id === $gapSectionId && $dateStr === $gapDateStr) {
+                        continue;
+                    }
+
+                    if (isset($existingSessionKeys[$section->id.'|'.$dateStr])) {
+                        continue;
+                    }
+
+                    $register = $resolveRegister->handle($section, $dateStr);
+
+                    if ($register->rows->isEmpty()) {
+                        continue;
+                    }
+
+                    $statuses = [];
+                    $remarks = [];
+
+                    foreach ($register->rows as $row) {
+                        [$status, $remark] = $this->pickDemoAttendanceStatus(
+                            $randomizer,
+                            $dayIndex,
+                            is_string($lowAttendanceEnrollmentId) && $row->enrollmentId === $lowAttendanceEnrollmentId,
+                        );
+
+                        $statuses[$row->enrollmentId] = $status->value;
+
+                        if ($remark !== null) {
+                            $remarks[$row->enrollmentId] = $remark;
+                        }
+                    }
+
+                    $takeAttendance->handle(
+                        actor: $actor,
+                        section: $section,
+                        date: $dateStr,
+                        statuses: $statuses,
+                        expectedVersion: 0,
+                        remarks: $remarks,
+                    );
+                }
+            }
+        } finally {
+            if (! $wasDisabled) {
+                $activityLogStatus->enable();
+            }
+
+            CurrentSchool::forget();
+            setPermissionsTeamId(null);
+        }
+    }
+
+    /**
+     * Create one demo holiday (Diwali) inside the open academic year when none exists yet.
+     */
+    private function ensureDemoHoliday(
+        School $sunrise,
+        User $actor,
+        AcademicYear $year,
+        CarbonImmutable $yearStart,
+        CarbonImmutable $anchorEnd,
+    ): void {
+        if (Holiday::query()->where('academic_year_id', $year->id)->exists()) {
+            return;
+        }
+
+        $candidate = $anchorEnd->subDays(9);
+
+        if ($candidate->lessThan($yearStart)) {
+            $candidate = $anchorEnd;
+        }
+
+        $addHoliday = app(AddHoliday::class);
+
+        while ($candidate->greaterThanOrEqualTo($yearStart)) {
+            $candidateStr = $candidate->toDateString();
+
+            if (
+                ! $sunrise->isWeeklyOff($candidate)
+                && AttendanceSession::query()->where('date', $candidateStr)->doesntExist()
+            ) {
+                $addHoliday->handle($actor, $year, $candidateStr, 'Diwali');
+
+                return;
+            }
+
+            $candidate = $candidate->subDay();
+        }
+    }
+
+    /**
+     * Collect up to 30 working dates strictly before today in chronological order, skipping weekly offs and holidays.
+     *
+     * @return list<string>
+     */
+    private function collectRecentWorkingDates(
+        School $sunrise,
+        AcademicYear $year,
+        CarbonImmutable $yearStart,
+        CarbonImmutable $anchorEnd,
+    ): array {
+        $holidayDates = Holiday::query()
+            ->where('academic_year_id', $year->id)
+            ->pluck('date')
+            ->map(static fn ($date): string => CarbonImmutable::parse($date)->toDateString())
+            ->all();
+
+        $holidayLookup = array_flip($holidayDates);
+
+        /** @var list<string> $dates */
+        $dates = [];
+        $cursor = $anchorEnd;
+
+        while (count($dates) < self::DEMO_ATTENDANCE_WORKING_DAYS && $cursor->greaterThanOrEqualTo($yearStart)) {
+            $dateStr = $cursor->toDateString();
+
+            if (! $sunrise->isWeeklyOff($cursor) && ! isset($holidayLookup[$dateStr])) {
+                $dates[] = $dateStr;
+            }
+
+            $cursor = $cursor->subDay();
+        }
+
+        return array_reverse($dates);
+    }
+
+    /**
+     * Pick a deterministic attendance status (~90/4/3/2/1 spread, and ~70% for the showcase low-attendance student).
+     *
+     * @return array{0: AttendanceStatus, 1: string|null}
+     */
+    private function pickDemoAttendanceStatus(Randomizer $randomizer, int $dayIndex, bool $isLowAttendanceStudent): array
+    {
+        if ($isLowAttendanceStudent) {
+            // Over 30 days: 19 Present + 1 Late + 2 Half day (21.0 weight) + 6 Absent + 2 Leave = 70.0%.
+            if ($dayIndex === 4 || $dayIndex === 24) {
+                return [AttendanceStatus::Leave, $dayIndex === 4 ? 'Family wedding' : 'Medical leave'];
+            }
+
+            if ($dayIndex === 9 || $dayIndex === 19) {
+                return [AttendanceStatus::HalfDay, 'Doctor appointment'];
+            }
+
+            if ($dayIndex === 14) {
+                return [AttendanceStatus::Late, 'Bus delayed'];
+            }
+
+            if ($dayIndex % 10 === 2 || $dayIndex % 10 === 7) {
+                return [AttendanceStatus::Absent, $dayIndex % 20 === 2 ? 'Fever' : 'Out of station'];
+            }
+
+            return [AttendanceStatus::Present, null];
+        }
+
+        $roll = $randomizer->getInt(1, 100);
+
+        return match (true) {
+            $roll <= 90 => [AttendanceStatus::Present, null],
+            $roll <= 94 => [AttendanceStatus::Absent, $roll === 91 ? 'Fever' : null],
+            $roll <= 97 => [AttendanceStatus::Late, $roll === 95 ? 'Bus delayed' : null],
+            $roll <= 99 => [AttendanceStatus::HalfDay, $roll === 98 ? 'Doctor appointment' : null],
+            default => [AttendanceStatus::Leave, 'Medical leave'],
+        };
     }
 
     /**
