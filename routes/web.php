@@ -75,10 +75,15 @@ Route::prefix('{school}')
             ->can('create', FeeReceipt::class)
             ->name('fees.collect');
 
-        Route::get('fees/receipts/{receipt}/print', PrintFeeReceiptController::class)
+        Route::get('fees/receipts/{receipt}/print', [PrintFeeReceiptController::class, 'show'])
             ->whereUlid('receipt')
             ->can('view', 'receipt')
             ->name('fees.receipts.print');
+
+        Route::post('fees/receipts/{receipt}/print', [PrintFeeReceiptController::class, 'recordPrint'])
+            ->whereUlid('receipt')
+            ->can('view', 'receipt')
+            ->name('fees.receipts.record-print');
 
         Route::livewire('fees/setup', FeesSetup::class)
             ->can('create', FeeHead::class)

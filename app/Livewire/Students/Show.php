@@ -2,13 +2,17 @@
 
 namespace App\Livewire\Students;
 
+use App\Actions\Fees\AddManualCharge;
 use App\Actions\Fees\AssignEnrollmentConcession;
 use App\Actions\Fees\AssignEnrollmentOptionalHead;
+use App\Actions\Fees\CancelFeeCharge;
+use App\Actions\Fees\Data\CancelFeeReceiptResult;
 use App\Actions\Fees\GenerateFeeCharges;
 use App\Actions\Fees\RemoveEnrollmentConcession;
 use App\Actions\Fees\RemoveEnrollmentOptionalHead;
 use App\Enums\AttendanceStatus;
 use App\Enums\ConcessionKind;
+use App\Livewire\Fees\Concerns\InteractsWithReceiptCancellation;
 use App\Livewire\Students\Concerns\InteractsWithStudentScreens;
 use App\Models\AttendanceRecord;
 use App\Models\AttendanceSession;
@@ -47,6 +51,8 @@ use Livewire\Component;
  * @property-read bool $canCollectFees
  * @property-read Collection<int, ConcessionType> $activeConcessionTypes
  * @property-read Collection<int, FeeHead> $activeOptionalFeeHeads
+ * @property-read Collection<int, FeeHead> $activeFeeHeads
+ * @property-read bool $canAddBounceChargeOnCancel
  * @property-read array{academic_year_name: string|null, totals: array{present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int}, percentage: float|null, below_threshold: bool, months: list<array{month_key: string, month_label: string, present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int, percentage: float|null, missed_dates: list<array{date: string, status_label: string, short_label: string, status_value: string, remark: string|null}>}>} $attendanceSummary
  * @property-read array{
  *     enrollment: Enrollment|null,
@@ -67,6 +73,7 @@ use Livewire\Component;
 #[Title('Student profile')]
 class Show extends Component
 {
+    use InteractsWithReceiptCancellation;
     use InteractsWithStudentScreens;
 
     #[Locked]
@@ -87,6 +94,22 @@ class Show extends Component
     public string $optionalFeeHeadId = '';
 
     public string $optionalOverrideInput = '';
+
+    public bool $showManualChargeModal = false;
+
+    public string $manualFeeHeadId = '';
+
+    public string $manualAmountInput = '';
+
+    public string $manualDueDate = '';
+
+    public string $manualDescription = '';
+
+    public bool $showCancelChargeModal = false;
+
+    public string $cancellingChargeId = '';
+
+    public string $cancelChargeReason = '';
 
     /**
      * Paid charges left untouched during the most recent Sync charges run.
@@ -367,7 +390,7 @@ class Show extends Component
 
         $receipts = FeeReceipt::query()
             ->where('enrollment_id', $enrollment->id)
-            ->with(['collectedBy:id,name', 'academicYear:id,name'])
+            ->with(['collectedBy:id,name', 'academicYear:id,name,closed_at'])
             ->orderByDesc('paid_on')
             ->orderByDesc('receipt_number')
             ->get();
@@ -749,6 +772,157 @@ class Show extends Component
             variant: 'success',
             text: __('Student charges synced (:summary).', ['summary' => $result->summaryText(includeSkippedPaid: false)]),
         );
+    }
+
+    /**
+     * Open the modal to add an ad-hoc manual charge to the selected enrollment.
+     */
+    public function openManualChargeModal(): void
+    {
+        $this->authorize('create', FeeCharge::class);
+
+        $firstFeeHead = $this->activeFeeHeads->first();
+        $this->manualFeeHeadId = $firstFeeHead instanceof FeeHead ? $firstFeeHead->id : '';
+        $this->manualAmountInput = '';
+        $this->manualDueDate = $this->school->today()->toDateString();
+        $this->manualDescription = '';
+        $this->resetValidation();
+        $this->showManualChargeModal = true;
+    }
+
+    /**
+     * Save a manual charge onto the selected enrollment.
+     */
+    public function saveManualCharge(AddManualCharge $addManualCharge): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('create', FeeCharge::class);
+
+        $enrollment = $this->resolveSelectedFeeEnrollment();
+
+        if (! $enrollment instanceof Enrollment) {
+            Flux::toast(variant: 'danger', text: __('Select an enrollment first.'));
+
+            return;
+        }
+
+        $trimmedAmount = trim($this->manualAmountInput);
+
+        if ($trimmedAmount === '') {
+            throw ValidationException::withMessages([
+                'manualAmountInput' => __('Please enter a charge amount.'),
+            ]);
+        }
+
+        try {
+            $amountPaise = Money::toPaise($trimmedAmount);
+        } catch (InvalidArgumentException $exception) {
+            throw ValidationException::withMessages([
+                'manualAmountInput' => $exception->getMessage(),
+            ]);
+        }
+
+        $feeHead = FeeHead::query()->find($this->manualFeeHeadId);
+
+        if (! $feeHead instanceof FeeHead) {
+            throw ValidationException::withMessages([
+                'manualFeeHeadId' => __('Select a fee head.'),
+            ]);
+        }
+
+        try {
+            $addManualCharge->handle(
+                actor: $actor,
+                enrollment: $enrollment,
+                feeHead: $feeHead,
+                amountPaise: $amountPaise,
+                dueDate: $this->manualDueDate,
+                description: $this->manualDescription,
+            );
+        } catch (ValidationException $exception) {
+            $mapped = [];
+
+            foreach ($exception->errors() as $key => $messages) {
+                $targetKey = match ($key) {
+                    'amount_paise' => 'manualAmountInput',
+                    'due_date' => 'manualDueDate',
+                    'description', 'academic_year_id' => 'manualDescription',
+                    'fee_head_id', 'fee_head' => 'manualFeeHeadId',
+                    default => $key,
+                };
+                $mapped[$targetKey] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $this->reset(['showManualChargeModal', 'manualFeeHeadId', 'manualAmountInput', 'manualDueDate', 'manualDescription']);
+        unset($this->feeLedger);
+
+        Flux::toast(variant: 'success', text: __('Manual fee charge added.'));
+    }
+
+    /**
+     * Open the confirmation modal to cancel an unpaid fee charge.
+     */
+    public function openCancelChargeModal(string $chargeId): void
+    {
+        $charge = FeeCharge::query()->findOrFail($chargeId);
+        $this->authorize('delete', $charge);
+
+        $this->cancellingChargeId = $charge->id;
+        $this->cancelChargeReason = '';
+        $this->resetValidation();
+        $this->showCancelChargeModal = true;
+    }
+
+    /**
+     * Confirm cancelling an unpaid fee charge with an explicit audit reason.
+     */
+    public function confirmCancelCharge(CancelFeeCharge $cancelFeeCharge): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $charge = FeeCharge::query()->findOrFail($this->cancellingChargeId);
+        $this->authorize('delete', $charge);
+
+        try {
+            $cancelFeeCharge->handle($actor, $charge, $this->cancelChargeReason);
+        } catch (ValidationException $exception) {
+            $mapped = [];
+
+            foreach ($exception->errors() as $key => $messages) {
+                $targetKey = match ($key) {
+                    'reason', 'fee_charge', 'academic_year_id' => 'cancelChargeReason',
+                    default => $key,
+                };
+                $mapped[$targetKey] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $this->reset(['showCancelChargeModal', 'cancellingChargeId', 'cancelChargeReason']);
+        unset($this->feeLedger);
+
+        Flux::toast(variant: 'success', text: __('Fee charge cancelled.'));
+    }
+
+    /**
+     * Refresh the fee ledger after a receipt is cancelled from the student profile screen.
+     */
+    protected function afterReceiptCancelled(CancelFeeReceiptResult $result): void
+    {
+        unset($this->feeLedger);
     }
 
     /**

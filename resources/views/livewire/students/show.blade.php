@@ -494,7 +494,21 @@
                 </div>
 
                 <flux:card class="space-y-4 p-6" data-test="fee-ledger-groups">
-                    <flux:heading size="lg">{{ __('Fee charges by instalment') }}</flux:heading>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <flux:heading size="lg">{{ __('Fee charges by instalment') }}</flux:heading>
+
+                        @if ($this->canManageFees && ! $ledger['is_year_closed'])
+                            <flux:button
+                                size="sm"
+                                variant="ghost"
+                                icon="plus"
+                                wire:click="openManualChargeModal"
+                                data-test="add-manual-charge-button"
+                            >
+                                {{ __('Add manual charge') }}
+                            </flux:button>
+                        @endif
+                    </div>
 
                     @if ($ledger['groups'] === [])
                         <flux:text>{{ __('No fee charges have been generated for this enrollment yet.') }}</flux:text>
@@ -523,18 +537,29 @@
                                             <flux:table.column align="end">{{ __('Concession') }}</flux:table.column>
                                             <flux:table.column align="end">{{ __('Paid') }}</flux:table.column>
                                             <flux:table.column align="end">{{ __('Owed') }}</flux:table.column>
+                                            @if ($this->canManageFees && ! $ledger['is_year_closed'])
+                                                <flux:table.column align="end">{{ __('Action') }}</flux:table.column>
+                                            @endif
                                         </flux:table.columns>
 
                                         <flux:table.rows>
                                             @foreach ($group['charges'] as $charge)
                                                 <flux:table.row :key="'charge-'.$charge->id" data-test="fee-charge-row-{{ $charge->id }}">
                                                     <flux:table.cell variant="strong">
-                                                        <span>{{ $charge->feeHead->name }}</span>
-                                                        @if ($charge->kind !== \App\Enums\FeeChargeKind::Structure)
-                                                            <flux:badge size="sm" color="sky">{{ $charge->kind->label() }}</flux:badge>
+                                                        <div>
+                                                            <span>{{ $charge->feeHead->name }}</span>
+                                                            @if ($charge->kind !== \App\Enums\FeeChargeKind::Structure)
+                                                                <flux:badge size="sm" color="sky">{{ $charge->kind->label() }}</flux:badge>
+                                                            @endif
+                                                            @if ($charge->isCancelled())
+                                                                <flux:badge size="sm" color="zinc">{{ __('Cancelled') }}</flux:badge>
+                                                            @endif
+                                                        </div>
+                                                        @if ($charge->description !== null && $charge->description !== '')
+                                                            <div class="text-xs font-normal text-zinc-500">{{ $charge->description }}</div>
                                                         @endif
-                                                        @if ($charge->isCancelled())
-                                                            <flux:badge size="sm" color="zinc">{{ __('Cancelled') }}</flux:badge>
+                                                        @if ($charge->isCancelled() && $charge->cancel_reason !== null)
+                                                            <div class="text-xs font-normal text-rose-600 dark:text-rose-400">{{ __('Cancelled: :reason', ['reason' => $charge->cancel_reason]) }}</div>
                                                         @endif
                                                     </flux:table.cell>
                                                     <flux:table.cell>{{ \App\Support\IndianDate::format($charge->due_date) }}</flux:table.cell>
@@ -542,6 +567,20 @@
                                                     <flux:table.cell align="end">{{ \App\Support\Money::format($charge->concession_paise) }}</flux:table.cell>
                                                     <flux:table.cell align="end">{{ \App\Support\Money::format($charge->paid_paise) }}</flux:table.cell>
                                                     <flux:table.cell align="end" class="font-semibold">{{ \App\Support\Money::format($charge->owedPaise()) }}</flux:table.cell>
+                                                    @if ($this->canManageFees && ! $ledger['is_year_closed'])
+                                                        <flux:table.cell align="end">
+                                                            @if (! $charge->isCancelled() && $charge->paid_paise === 0)
+                                                                <flux:button
+                                                                    size="sm"
+                                                                    variant="ghost"
+                                                                    wire:click="openCancelChargeModal('{{ $charge->id }}')"
+                                                                    data-test="cancel-charge-{{ $charge->id }}"
+                                                                >
+                                                                    {{ __('Cancel') }}
+                                                                </flux:button>
+                                                            @endif
+                                                        </flux:table.cell>
+                                                    @endif
                                                 </flux:table.row>
                                             @endforeach
                                         </flux:table.rows>
@@ -684,16 +723,21 @@
                                 <flux:table.column>{{ __('Mode') }}</flux:table.column>
                                 <flux:table.column align="end">{{ __('Amount') }}</flux:table.column>
                                 <flux:table.column>{{ __('Collected by') }}</flux:table.column>
-                                <flux:table.column align="end">{{ __('Print') }}</flux:table.column>
+                                <flux:table.column align="end">{{ __('Actions') }}</flux:table.column>
                             </flux:table.columns>
 
                             <flux:table.rows>
                                 @foreach ($ledger['receipts'] as $receipt)
                                     <flux:table.row :key="'ledger-rec-'.$receipt->id" data-test="ledger-receipt-row-{{ $receipt->id }}">
                                         <flux:table.cell variant="strong">
-                                            {{ $receipt->receipt_number_formatted }}
-                                            @if ($receipt->isCancelled())
-                                                <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                            <div>
+                                                {{ $receipt->receipt_number_formatted }}
+                                                @if ($receipt->isCancelled())
+                                                    <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                                @endif
+                                            </div>
+                                            @if ($receipt->isCancelled() && $receipt->cancel_reason !== null)
+                                                <div class="text-xs font-normal text-rose-600 dark:text-rose-400">{{ $receipt->cancel_reason }}</div>
                                             @endif
                                         </flux:table.cell>
                                         <flux:table.cell>{{ \App\Support\IndianDate::format($receipt->paid_on) }}</flux:table.cell>
@@ -701,16 +745,29 @@
                                         <flux:table.cell align="end" class="font-semibold">{{ \App\Support\Money::format($receipt->amount_paise) }}</flux:table.cell>
                                         <flux:table.cell>{{ $receipt->collectedBy->name }}</flux:table.cell>
                                         <flux:table.cell align="end">
-                                            <flux:button
-                                                size="sm"
-                                                variant="ghost"
-                                                icon="printer"
-                                                :href="route('fees.receipts.print', ['school' => $this->school->id, 'receipt' => $receipt->id])"
-                                                target="_blank"
-                                                data-test="ledger-print-receipt-{{ $receipt->id }}"
-                                            >
-                                                {{ __('Print A5') }}
-                                            </flux:button>
+                                            <div class="inline-flex items-center gap-1">
+                                                <flux:button
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    icon="printer"
+                                                    :href="route('fees.receipts.print', ['school' => $this->school->id, 'receipt' => $receipt->id])"
+                                                    target="_blank"
+                                                    data-test="ledger-print-receipt-{{ $receipt->id }}"
+                                                >
+                                                    {{ __('Print A5') }}
+                                                </flux:button>
+
+                                                @if ((auth()->user()?->can('cancel', $receipt) ?? false) && ! $receipt->isCancelled() && ! $receipt->academicYear->isClosed())
+                                                    <flux:button
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        wire:click="openCancelReceiptModal('{{ $receipt->id }}')"
+                                                        data-test="cancel-receipt-{{ $receipt->id }}"
+                                                    >
+                                                        {{ __('Cancel') }}
+                                                    </flux:button>
+                                                @endif
+                                            </div>
                                         </flux:table.cell>
                                     </flux:table.row>
                                 @endforeach
@@ -838,5 +895,99 @@
                 </div>
             </form>
         </flux:modal>
+
+        <flux:modal wire:model.self="showManualChargeModal" class="max-w-md" data-test="manual-charge-modal">
+            <form wire:submit="saveManualCharge" class="space-y-5">
+                <div>
+                    <flux:heading size="lg">{{ __('Add manual charge') }}</flux:heading>
+                    <flux:subheading>{{ __('Create an ad-hoc charge such as ID card, excursion, or library fine.') }}</flux:subheading>
+                </div>
+
+                <div class="space-y-4">
+                    <flux:field>
+                        <flux:label>{{ __('Fee head') }}</flux:label>
+                        <flux:select wire:model="manualFeeHeadId" data-test="manual-charge-head-select">
+                            <flux:select.option value="">{{ __('Select fee head...') }}</flux:select.option>
+                            @foreach ($this->activeFeeHeads as $feeHeadOption)
+                                <flux:select.option :value="$feeHeadOption->id">
+                                    {{ $feeHeadOption->name }} ({{ $feeHeadOption->code }})
+                                </flux:select.option>
+                            @endforeach
+                        </flux:select>
+                        <flux:error name="manualFeeHeadId" />
+                    </flux:field>
+
+                    <flux:field>
+                        <flux:label>{{ __('Amount (₹)') }}</flux:label>
+                        <flux:input
+                            type="text"
+                            inputmode="decimal"
+                            wire:model="manualAmountInput"
+                            placeholder="500.00"
+                            data-test="manual-charge-amount-input"
+                        />
+                        <flux:error name="manualAmountInput" />
+                    </flux:field>
+
+                    <flux:field>
+                        <flux:label>{{ __('Due date') }}</flux:label>
+                        <flux:input type="date" wire:model="manualDueDate" data-test="manual-charge-due-date-input" />
+                        <flux:error name="manualDueDate" />
+                    </flux:field>
+
+                    <flux:field>
+                        <flux:label>{{ __('Description') }}</flux:label>
+                        <flux:input
+                            type="text"
+                            wire:model="manualDescription"
+                            :placeholder="__('Replacement school ID card')"
+                            data-test="manual-charge-description-input"
+                        />
+                        <flux:error name="manualDescription" />
+                    </flux:field>
+                </div>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <flux:button type="button" variant="ghost" wire:click="$set('showManualChargeModal', false)">
+                        {{ __('Cancel') }}
+                    </flux:button>
+                    <flux:button type="submit" variant="primary" data-test="save-manual-charge-button">
+                        {{ __('Add charge') }}
+                    </flux:button>
+                </div>
+            </form>
+        </flux:modal>
+
+        <flux:modal wire:model.self="showCancelChargeModal" class="max-w-md" data-test="cancel-charge-modal">
+            <form wire:submit="confirmCancelCharge" class="space-y-5">
+                <div>
+                    <flux:heading size="lg">{{ __('Cancel fee charge') }}</flux:heading>
+                    <flux:subheading>{{ __('Cancelled charges remain visible in the audit history and no longer count toward balance owed.') }}</flux:subheading>
+                </div>
+
+                <flux:field>
+                    <flux:label>{{ __('Cancellation reason') }}</flux:label>
+                    <flux:input
+                        type="text"
+                        wire:model="cancelChargeReason"
+                        :placeholder="__('Student waived / billed under wrong head')"
+                        data-test="cancel-charge-reason-input"
+                    />
+                    <flux:description>{{ __('Minimum 5 characters.') }}</flux:description>
+                    <flux:error name="cancelChargeReason" />
+                </flux:field>
+
+                <div class="flex justify-end gap-2 pt-2">
+                    <flux:button type="button" variant="ghost" wire:click="$set('showCancelChargeModal', false)">
+                        {{ __('Keep charge') }}
+                    </flux:button>
+                    <flux:button type="submit" variant="danger" data-test="confirm-cancel-charge-button">
+                        {{ __('Cancel charge') }}
+                    </flux:button>
+                </div>
+            </form>
+        </flux:modal>
+
+        @include('livewire.fees.partials.cancel-receipt-modal')
     @endif
 </div>

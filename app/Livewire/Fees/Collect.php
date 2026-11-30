@@ -3,9 +3,12 @@
 namespace App\Livewire\Fees;
 
 use App\Actions\Fees\CollectFeePayment;
+use App\Actions\Fees\Data\CancelFeeReceiptResult;
 use App\Enums\PaymentMode;
+use App\Livewire\Fees\Concerns\InteractsWithReceiptCancellation;
 use App\Models\Enrollment;
 use App\Models\FeeCharge;
+use App\Models\FeeHead;
 use App\Models\FeeReceipt;
 use App\Models\School;
 use App\Models\User;
@@ -33,11 +36,15 @@ use Livewire\Component;
  * @property-read Enrollment|null $selectedEnrollment
  * @property-read Collection<int, FeeCharge> $owingCharges
  * @property-read Collection<int, FeeReceipt> $recentReceipts
+ * @property-read Collection<int, FeeHead> $activeFeeHeads
+ * @property-read bool $canAddBounceChargeOnCancel
  * @property-read array{total_owed_paise: int, payment_paise: int|null, allocated_paise: int, per_charge: array<string, int>, parse_error: bool} $allocationPreview
  */
 #[Title('Collect fees')]
 class Collect extends Component
 {
+    use InteractsWithReceiptCancellation;
+
     #[Url(as: 'enrollment')]
     public string $enrollmentQueryId = '';
 
@@ -115,7 +122,7 @@ class Collect extends Component
     #[Computed]
     public function canBackdateAnyOpenYear(): bool
     {
-        return auth()->user()?->can('create', FeeCharge::class) ?? false;
+        return auth()->user()?->can('backdatePayment', FeeReceipt::class) ?? false;
     }
 
     /**
@@ -231,7 +238,7 @@ class Collect extends Component
 
         return FeeReceipt::query()
             ->where('enrollment_id', $enrollment->id)
-            ->with(['collectedBy:id,name'])
+            ->with(['collectedBy:id,name', 'academicYear:id,name,closed_at'])
             ->orderByDesc('paid_on')
             ->orderByDesc('receipt_number')
             ->limit(10)
@@ -582,6 +589,22 @@ class Collect extends Component
                 'amount' => Money::format($receipt->amount_paise),
             ]),
         );
+    }
+
+    /**
+     * Refresh owing balances and receipt list after cancelling a receipt.
+     */
+    protected function afterReceiptCancelled(CancelFeeReceiptResult $result): void
+    {
+        unset($this->owingCharges, $this->recentReceipts, $this->searchEnrollments, $this->allocationPreview);
+
+        $remainingOwed = 0;
+
+        foreach ($this->owingCharges as $charge) {
+            $remainingOwed += $charge->owedPaise();
+        }
+
+        $this->amountInput = $remainingOwed > 0 ? Money::toRupeeInput($remainingOwed) : '';
     }
 
     public function render(): View

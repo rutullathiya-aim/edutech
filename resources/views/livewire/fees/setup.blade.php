@@ -366,14 +366,25 @@
             @endif
 
             @if ($this->selectedAcademicYear() !== null && ! $this->isSelectedYearClosed())
-                <flux:button
-                    variant="primary"
-                    icon="plus"
-                    wire:click="openCreateInstallmentModal"
-                    data-test="add-installment-button"
-                >
-                    {{ __('Add instalment') }}
-                </flux:button>
+                <div class="flex flex-wrap items-center gap-2">
+                    <flux:button
+                        variant="outline"
+                        icon="clock"
+                        wire:click="openLateFeeModal"
+                        data-test="open-late-fees-modal-button"
+                    >
+                        {{ __('Apply late fees') }}
+                    </flux:button>
+
+                    <flux:button
+                        variant="primary"
+                        icon="plus"
+                        wire:click="openCreateInstallmentModal"
+                        data-test="add-installment-button"
+                    >
+                        {{ __('Add instalment') }}
+                    </flux:button>
+                </div>
             @endif
         </div>
 
@@ -820,5 +831,109 @@
                 </flux:button>
             </div>
         </div>
+    </flux:modal>
+
+    <flux:card class="space-y-3 p-5" data-test="receipt-prefix-card">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+                <flux:heading size="md">{{ __('Receipt numbering prefix') }}</flux:heading>
+                <flux:text class="text-xs text-zinc-500">
+                    {{ __('Prefix shown before academic year and serial number on future receipts (e.g. SPS/2026-27/0001). Previously issued receipts keep their stored number.') }}
+                </flux:text>
+            </div>
+
+            <form wire:submit="saveReceiptPrefix" class="flex items-start gap-2">
+                <flux:field>
+                    <flux:input
+                        type="text"
+                        wire:model="receiptPrefixInput"
+                        maxlength="10"
+                        placeholder="REC"
+                        aria-label="{{ __('Receipt prefix') }}"
+                        data-test="receipt-prefix-input"
+                    />
+                    <flux:error name="receiptPrefixInput" />
+                </flux:field>
+
+                <flux:button type="submit" variant="outline" data-test="save-receipt-prefix-button">
+                    {{ __('Save prefix') }}
+                </flux:button>
+            </form>
+        </div>
+    </flux:card>
+
+    <flux:modal wire:model.self="showLateFeeModal" class="max-w-lg">
+        <form wire:submit="confirmApplyLateFees" class="space-y-5">
+            <div>
+                <flux:heading size="lg">{{ __('Apply overdue late fees') }}</flux:heading>
+                <flux:subheading>
+                    {{ __('Adds one-time late fee charges to students with unpaid overdue instalments past their grace period. Safe to re-run without duplicating fines.') }}
+                </flux:subheading>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+                <flux:field class="sm:col-span-2">
+                    <flux:label>{{ __('Late fee head') }}</flux:label>
+                    <flux:select wire:model.live="lateFeeHeadId" data-test="late-fee-head-select">
+                        <flux:select.option value="">{{ __('Select fee head...') }}</flux:select.option>
+                        @foreach ($this->feeHeads->where('is_active', true) as $headOption)
+                            <flux:select.option :value="$headOption->id">{{ $headOption->name }} ({{ $headOption->code }})</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:error name="lateFeeHeadId" />
+                </flux:field>
+
+                <flux:field>
+                    <flux:label>{{ __('Instalment') }}</flux:label>
+                    <flux:select wire:model.live="lateFeeInstallmentId" data-test="late-fee-installment-select">
+                        <flux:select.option value="">{{ __('All overdue instalments') }}</flux:select.option>
+                        @foreach ($this->installments->where('late_fee_paise', '>', 0) as $instOption)
+                            <flux:select.option :value="$instOption->id">
+                                {{ $instOption->name }} ({{ \App\Support\Money::format($instOption->late_fee_paise) }})
+                            </flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:error name="lateFeeInstallmentId" />
+                </flux:field>
+
+                <flux:field>
+                    <flux:label>{{ __('As of date') }}</flux:label>
+                    <flux:input type="date" wire:model.live="lateFeeAsOfDate" data-test="late-fee-as-of-input" />
+                    <flux:error name="lateFeeAsOfDate" />
+                </flux:field>
+            </div>
+
+            <div class="rounded-lg border border-zinc-200 p-4 text-sm dark:border-zinc-700" data-test="late-fee-preview-summary">
+                <dl class="grid grid-cols-2 gap-2">
+                    <dt class="text-zinc-500">{{ __('Late fees to apply') }}</dt>
+                    <dd class="text-right font-semibold" data-test="late-fee-preview-count">{{ $lateFeePreviewCount }}</dd>
+
+                    <dt class="text-zinc-500">{{ __('Students affected') }}</dt>
+                    <dd class="text-right font-semibold">{{ $lateFeePreviewStudents }}</dd>
+
+                    <dt class="text-zinc-500">{{ __('Already fined (skipped)') }}</dt>
+                    <dd class="text-right">{{ $lateFeePreviewSkipped }}</dd>
+
+                    <dt class="border-t border-zinc-200 pt-2 font-semibold dark:border-zinc-700">{{ __('Total late fee amount') }}</dt>
+                    <dd class="border-t border-zinc-200 pt-2 text-right font-semibold text-zinc-900 dark:border-zinc-700 dark:text-white" data-test="late-fee-preview-total">
+                        {{ \App\Support\Money::format($lateFeePreviewTotalPaise) }}
+                    </dd>
+                </dl>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-2">
+                <flux:button type="button" variant="ghost" wire:click="$set('showLateFeeModal', false)">
+                    {{ __('Cancel') }}
+                </flux:button>
+                <flux:button
+                    type="submit"
+                    variant="primary"
+                    :disabled="$lateFeePreviewCount === 0"
+                    data-test="confirm-apply-late-fees-button"
+                >
+                    {{ __('Apply late fees') }}
+                </flux:button>
+            </div>
+        </form>
     </flux:modal>
 </div>

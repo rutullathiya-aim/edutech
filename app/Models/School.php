@@ -164,6 +164,26 @@ class School extends Model
     }
 
     /**
+     * Get the configured receipt numbering prefix for the school, defaulting to REC.
+     */
+    public function receiptPrefix(): string
+    {
+        $settings = $this->settings;
+
+        if (! is_array($settings)) {
+            return 'REC';
+        }
+
+        $prefix = $settings['receipt_prefix'] ?? null;
+
+        if (! is_string($prefix) || trim($prefix) === '') {
+            return 'REC';
+        }
+
+        return mb_substr(mb_strtoupper(trim($prefix)), 0, 10);
+    }
+
+    /**
      * Get all memberships for the school.
      *
      * @return HasMany<Membership, $this>

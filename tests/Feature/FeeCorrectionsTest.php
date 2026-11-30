@@ -1,0 +1,666 @@
+<?php
+
+use App\Actions\Fees\AddManualCharge;
+use App\Actions\Fees\ApplyLateFees;
+use App\Actions\Fees\AssignEnrollmentConcession;
+use App\Actions\Fees\CancelFeeCharge;
+use App\Actions\Fees\CancelFeeReceipt;
+use App\Actions\Fees\CollectFeePayment;
+use App\Actions\Fees\GenerateFeeCharges;
+use App\Actions\Fees\SaveFeeStructure;
+use App\Actions\Students\MarkStudentLeft;
+use App\Enums\ConcessionKind;
+use App\Enums\EnrollmentStatus;
+use App\Enums\FeeChargeKind;
+use App\Enums\FeeHeadAppliesTo;
+use App\Enums\MembershipStatus;
+use App\Enums\PaymentMode;
+use App\Enums\SchoolPermission;
+use App\Enums\SchoolRole;
+use App\Enums\StudentStatus;
+use App\Livewire\Fees\Collect as FeesCollect;
+use App\Livewire\Fees\Setup as FeesSetup;
+use App\Livewire\Students\Edit as StudentEdit;
+use App\Livewire\Students\Show as StudentShow;
+use App\Models\AcademicYear;
+use App\Models\Activity;
+use App\Models\ConcessionType;
+use App\Models\Enrollment;
+use App\Models\FeeCharge;
+use App\Models\FeeHead;
+use App\Models\FeeInstallment;
+use App\Models\FeeReceiptAllocation;
+use App\Models\Grade;
+use App\Models\Membership;
+use App\Models\School;
+use App\Models\Section;
+use App\Models\Student;
+use App\Models\User;
+use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
+
+beforeEach(function (): void {
+    test()->seed(PermissionSeeder::class);
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+});
+
+afterEach(function (): void {
+    CarbonImmutable::setTestNow();
+    CurrentSchool::forget();
+    setPermissionsTeamId(null);
+});
+
+/**
+ * Provision a user with an active or disabled school membership and role for fee correction tests.
+ */
+function createFeeCorrectionsMember(School $school, SchoolRole $role, MembershipStatus $status = MembershipStatus::Active): User
+{
+    $user = User::factory()->create();
+
+    Membership::factory()
+        ->state(['status' => $status])
+        ->for($user)
+        ->for($school)
+        ->create();
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    $user->assignRole($role->value);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+
+    return $user;
+}
+
+/**
+ * Provision a school, year (2026-27), Grade 1, Q1-Q3 instalments, Tuition/Late/Bounce heads, and one billed student.
+ *
+ * @return array{
+ *     school: School,
+ *     admin: User,
+ *     accountant: User,
+ *     teacher: User,
+ *     year: AcademicYear,
+ *     grade: Grade,
+ *     section: Section,
+ *     q1: FeeInstallment,
+ *     q2: FeeInstallment,
+ *     q3: FeeInstallment,
+ *     tuition: FeeHead,
+ *     lateHead: FeeHead,
+ *     bounceHead: FeeHead,
+ *     student: Student,
+ *     enrollment: Enrollment,
+ * }
+ */
+function createFeeCorrectionsFixture(): array
+{
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $admin = createFeeCorrectionsMember($school, SchoolRole::Admin);
+    $accountant = createFeeCorrectionsMember($school, SchoolRole::Accountant);
+    $teacher = createFeeCorrectionsMember($school, SchoolRole::Teacher);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $grade = Grade::factory()->for($school)->create(['name' => 'Grade 1', 'sort_order' => 1]);
+    $section = Section::factory()->for($school)->for($grade)->for($year)->create(['name' => 'A']);
+
+    $q1 = FeeInstallment::factory()->for($school)->for($year)->create([
+        'name' => 'Q1',
+        'due_date' => '2026-04-10',
+        'grace_days' => 5,
+        'late_fee_paise' => 50_000,
+        'sort_order' => 1,
+    ]);
+    $q2 = FeeInstallment::factory()->for($school)->for($year)->create([
+        'name' => 'Q2',
+        'due_date' => '2026-07-10',
+        'grace_days' => 0,
+        'late_fee_paise' => 0,
+        'sort_order' => 2,
+    ]);
+    $q3 = FeeInstallment::factory()->for($school)->for($year)->create([
+        'name' => 'Q3',
+        'due_date' => '2026-10-10',
+        'grace_days' => 0,
+        'late_fee_paise' => 0,
+        'sort_order' => 3,
+    ]);
+
+    $tuition = FeeHead::factory()->for($school)->create([
+        'name' => 'Tuition Fee',
+        'code' => 'TUI',
+        'applies_to' => FeeHeadAppliesTo::All,
+        'is_optional' => false,
+        'sort_order' => 1,
+    ]);
+    $lateHead = FeeHead::factory()->for($school)->create([
+        'name' => 'Late Fee',
+        'code' => 'LATE',
+        'applies_to' => FeeHeadAppliesTo::All,
+        'is_optional' => false,
+        'sort_order' => 2,
+    ]);
+    $bounceHead = FeeHead::factory()->for($school)->create([
+        'name' => 'Cheque Bounce Fee',
+        'code' => 'BNCE',
+        'applies_to' => FeeHeadAppliesTo::All,
+        'is_optional' => false,
+        'sort_order' => 3,
+    ]);
+
+    app(SaveFeeStructure::class)->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_000_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_000_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 1_000_000],
+    ]);
+
+    $student = Student::factory()->for($school)->create([
+        'name' => 'Diya Verma',
+        'admission_no' => 'ADM-201',
+        'admission_date' => '2025-04-01',
+    ]);
+    $enrollment = Enrollment::factory()->for($school)->for($student)->for($section)->for($year)->create([
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    app(GenerateFeeCharges::class)->handle($admin, $year);
+
+    return [
+        'school' => $school,
+        'admin' => $admin,
+        'accountant' => $accountant,
+        'teacher' => $teacher,
+        'year' => $year,
+        'grade' => $grade,
+        'section' => $section,
+        'q1' => $q1,
+        'q2' => $q2,
+        'q3' => $q3,
+        'tuition' => $tuition,
+        'lateHead' => $lateHead,
+        'bounceHead' => $bounceHead,
+        'student' => $student,
+        'enrollment' => $enrollment,
+    ];
+}
+
+test('CancelFeeReceipt reverses paid_paise, preserves allocations, creates optional bounce fee, protects audit privacy, and restores sync editability', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx = createFeeCorrectionsFixture();
+    [
+        'school' => $school,
+        'admin' => $admin,
+        'accountant' => $accountant,
+        'teacher' => $teacher,
+        'year' => $year,
+        'grade' => $grade,
+        'q1' => $q1,
+        'q2' => $q2,
+        'q3' => $q3,
+        'tuition' => $tuition,
+        'bounceHead' => $bounceHead,
+        'enrollment' => $enrollment,
+    ] = $fx;
+
+    $disabledAdmin = createFeeCorrectionsMember($school, SchoolRole::Admin, MembershipStatus::Disabled);
+
+    $receipt = app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 1_500_000,
+        paymentMode: PaymentMode::Cheque,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+        reference: 'CHQ-778899',
+        bankName: 'HDFC Bank',
+        chequeDate: '2026-07-14',
+    );
+
+    $cancel = app(CancelFeeReceipt::class);
+
+    // 1) Accountant without fees.cancel, Teacher, and Disabled Admin are all refused.
+    expect(fn () => $cancel->handle($accountant, $receipt, 'Cheque bounced in clearing'))->toThrow(AuthorizationException::class)
+        ->and(fn () => $cancel->handle($teacher, $receipt, 'Cheque bounced in clearing'))->toThrow(AuthorizationException::class)
+        ->and(fn () => $cancel->handle($disabledAdmin, $receipt, 'Cheque bounced in clearing'))->toThrow(AuthorizationException::class);
+
+    // 2) Short reason (< 10 chars) and formula-prefixed reason fail validation.
+    expect(fn () => $cancel->handle($admin, $receipt, 'Too short'))->toThrow(ValidationException::class)
+        ->and(fn () => $cancel->handle($admin, $receipt, '=SUM(A1:A5) bounce'))->toThrow(ValidationException::class);
+
+    // 3) Admin cancels the cheque receipt with a ₹500 bounce fee.
+    $result = $cancel->handle(
+        actor: $admin,
+        receipt: $receipt,
+        reason: 'Cheque dishonoured by bank',
+        addBounceCharge: true,
+        bounceFeeHead: $bounceHead,
+        bounceAmountPaise: 50_000,
+    );
+
+    $freshReceipt = $result->receipt->fresh();
+    expect($freshReceipt->isCancelled())->toBeTrue()
+        ->and($freshReceipt->cancelled_by)->toBe($admin->id)
+        ->and($freshReceipt->cancel_reason)->toBe('Cheque dishonoured by bank')
+        ->and($freshReceipt->receipt_number)->toBe(1)
+        ->and($freshReceipt->receipt_number_formatted)->toBe('REC/2026-27/0001');
+
+    // Original allocations stay recorded cleanly on the cancelled receipt.
+    expect(FeeReceiptAllocation::query()->where('fee_receipt_id', $receipt->id)->count())->toBe(2);
+
+    // Paid amounts on Q1 & Q2 are reversed back to 0.
+    $q1Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q1->id)->firstOrFail();
+    $q2Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q2->id)->firstOrFail();
+    expect($q1Charge->paid_paise)->toBe(0)
+        ->and($q1Charge->owedPaise())->toBe(1_000_000)
+        ->and($q2Charge->paid_paise)->toBe(0)
+        ->and($q2Charge->owedPaise())->toBe(1_000_000);
+
+    // Bounce charge created as Manual head with null installment.
+    expect($result->bounceCharge)->not->toBeNull()
+        ->and($result->bounceCharge?->kind)->toBe(FeeChargeKind::Manual)
+        ->and($result->bounceCharge?->fee_installment_id)->toBeNull()
+        ->and($result->bounceCharge?->amount_paise)->toBe(50_000);
+
+    // Explicit audit log written without sensitive cheque reference or bank name.
+    $audit = Activity::query()
+        ->where('log_name', 'fee_receipt')
+        ->where('event', 'fee_receipt_cancelled')
+        ->where('subject_id', $receipt->id)
+        ->first();
+
+    expect($audit)->not->toBeNull()
+        ->and($audit?->properties->get('amount_paise'))->toBe(1_500_000)
+        ->and($audit?->properties->get('cancel_reason'))->toBe('Cheque dishonoured by bank');
+
+    $serializedAudit = json_encode($audit?->properties->toArray() ?? [], JSON_THROW_ON_ERROR);
+    expect($serializedAudit)->not->toContain('CHQ-778899')
+        ->and($serializedAudit)->not->toContain('HDFC Bank');
+
+    // 4) Already-cancelled receipt cannot be cancelled a second time.
+    expect(fn () => $cancel->handle($admin, $freshReceipt, 'Second cancellation attempt'))
+        ->toThrow(ValidationException::class);
+
+    // 5) A5 print view displays CANCELLED watermark and reason.
+    $this->actingAs($admin)
+        ->get(route('fees.receipts.print', ['school' => $school->id, 'receipt' => $receipt->id]))
+        ->assertOk()
+        ->assertSee('data-test="receipt-cancelled-watermark"', false)
+        ->assertSee('CANCELLED')
+        ->assertSee('Cheque dishonoured by bank');
+
+    // 6) Restored unpaid charges can now be edited via structure + sync cleanly.
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    app(SaveFeeStructure::class)->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_000_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 1_000_000],
+    ]);
+
+    $syncResult = app(GenerateFeeCharges::class)->handle($admin, $year, enrollment: $enrollment);
+    expect($syncResult->chargesUpdated)->toBe(1)
+        ->and($syncResult->chargesSkippedPaid)->toBe(0)
+        ->and($q1Charge->fresh()->amount_paise)->toBe(1_200_000);
+
+    // 7) Closed year blocks cancelling another receipt.
+    $receipt2 = app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    $year->is_current = false;
+    $year->closed_at = now();
+    $year->save();
+
+    expect(fn () => $cancel->handle($admin, $receipt2, 'Year already closed test'))->toThrow(ValidationException::class);
+});
+
+test('CancelFeeCharge and AddManualCharge enforce permissions, unpaid-only rule, closed year protection, and audit logs', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx = createFeeCorrectionsFixture();
+    ['admin' => $admin, 'accountant' => $accountant, 'year' => $year, 'q1' => $q1, 'q2' => $q2, 'tuition' => $tuition, 'enrollment' => $enrollment] = $fx;
+
+    $addManual = app(AddManualCharge::class);
+    $cancelCharge = app(CancelFeeCharge::class);
+
+    // 1) Accountant without fees.manage is refused for both actions.
+    $q2Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q2->id)->firstOrFail();
+
+    expect(fn () => $addManual->handle($accountant, $enrollment, $tuition, 25_000, '2026-07-20', 'ID Card'))->toThrow(AuthorizationException::class)
+        ->and(fn () => $cancelCharge->handle($accountant, $q2Charge, 'Duplicate charge'))->toThrow(AuthorizationException::class);
+
+    // 2) Admin adds an ad-hoc manual charge cleanly.
+    $manualCharge = $addManual->handle(
+        actor: $admin,
+        enrollment: $enrollment,
+        feeHead: $tuition,
+        amountPaise: 35_000,
+        dueDate: '2026-07-25',
+        description: 'Replacement smart ID card',
+    );
+
+    expect($manualCharge->kind)->toBe(FeeChargeKind::Manual)
+        ->and($manualCharge->fee_installment_id)->toBeNull()
+        ->and($manualCharge->amount_paise)->toBe(35_000)
+        ->and($manualCharge->description)->toBe('Replacement smart ID card')
+        ->and(Activity::query()->where('log_name', 'fee_charge')->where('event', 'manual_charge_added')->where('subject_id', $manualCharge->id)->exists())->toBeTrue();
+
+    // 3) Paying part of Q1 blocks cancelling Q1 directly until its receipt is cancelled.
+    app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    $q1Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q1->id)->firstOrFail();
+
+    expect(fn () => $cancelCharge->handle($admin, $q1Charge, 'Should fail because partially paid'))
+        ->toThrow(ValidationException::class);
+
+    // 4) Unpaid Q2 charge can be cancelled with reason >= 5 chars, refusing repeat or short reasons.
+    expect(fn () => $cancelCharge->handle($admin, $q2Charge, 'No'))->toThrow(ValidationException::class);
+
+    $cancelledQ2 = $cancelCharge->handle($admin, $q2Charge, 'Exempted by committee approval');
+    expect($cancelledQ2->isCancelled())->toBeTrue()
+        ->and($cancelledQ2->cancelled_by)->toBe($admin->id)
+        ->and($cancelledQ2->cancel_reason)->toBe('Exempted by committee approval')
+        ->and(Activity::query()->where('log_name', 'fee_charge')->where('event', 'fee_charge_cancelled')->where('subject_id', $q2Charge->id)->exists())->toBeTrue();
+
+    expect(fn () => $cancelCharge->handle($admin, $cancelledQ2, 'Already cancelled'))
+        ->toThrow(ValidationException::class);
+
+    // 5) Closed year blocks both AddManualCharge and CancelFeeCharge.
+    $year->is_current = false;
+    $year->closed_at = now();
+    $year->save();
+
+    expect(fn () => $addManual->handle($admin, $enrollment, $tuition, 25_000, '2026-07-25', 'Closed year charge'))->toThrow(ValidationException::class)
+        ->and(fn () => $cancelCharge->handle($admin, $manualCharge, 'Closed year cancel'))->toThrow(ValidationException::class);
+});
+
+test('MarkStudentLeft sets Left status and immediately cancels unpaid post-leave charges when actor holds fees.manage', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx = createFeeCorrectionsFixture();
+    ['school' => $school, 'admin' => $admin, 'accountant' => $accountant, 'section' => $section, 'year' => $year, 'q1' => $q1, 'q2' => $q2, 'q3' => $q3, 'enrollment' => $enrollment] = $fx;
+
+    // Collect Q1 fully; Q2 (2026-07-10) and Q3 (2026-10-10) remain unpaid.
+    app(CollectFeePayment::class)->handle(
+        actor: $admin,
+        enrollment: $enrollment,
+        amountPaise: 1_000_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-04-12',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    // 1) A clerk holding students.manage WITHOUT fees.manage marks student left with feeSynced = false.
+    $clerkRole = Role::firstOrCreate(['name' => 'AdmissionClerk', 'guard_name' => 'web', 'school_id' => null]);
+    $clerkRole->syncPermissions([SchoolPermission::StudentsView->value, SchoolPermission::StudentsManage->value]);
+
+    $clerk = User::factory()->create();
+    Membership::factory()->state(['status' => MembershipStatus::Active])->for($clerk)->for($school)->create();
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    $clerk->assignRole('AdmissionClerk');
+
+    $student2 = Student::factory()->for($school)->create(['admission_no' => 'ADM-202', 'admission_date' => '2025-04-01']);
+    $enrollment2 = Enrollment::factory()->for($school)->for($student2)->for($section)->for($year)->create(['enrolled_on' => '2026-04-01']);
+    app(GenerateFeeCharges::class)->handle($admin, $year, enrollment: $enrollment2);
+
+    $clerkResult = app(MarkStudentLeft::class)->handle($clerk, $enrollment2, '2026-07-05');
+    expect($clerkResult->enrollment->status)->toBe(EnrollmentStatus::Left)
+        ->and($clerkResult->enrollment->left_on?->toDateString())->toBe('2026-07-05')
+        ->and($student2->fresh()->status)->toBe(StudentStatus::Left)
+        ->and($clerkResult->feeSynced)->toBeFalse()
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment2->id)->whereNull('cancelled_at')->count())->toBe(3);
+
+    // 2) Admin holding both students.manage and fees.manage auto-cancels post-leave Q2 & Q3 while keeping Q1.
+    $adminResult = app(MarkStudentLeft::class)->handle($admin, $enrollment, '2026-07-05');
+
+    expect($adminResult->feeSynced)->toBeTrue()
+        ->and($adminResult->feeSyncResult?->chargesCancelled)->toBe(2)
+        ->and($enrollment->fresh()->status)->toBe(EnrollmentStatus::Left)
+        ->and($enrollment->fresh()->left_on?->toDateString())->toBe('2026-07-05');
+
+    $q1Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q1->id)->firstOrFail();
+    $q2Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q2->id)->firstOrFail();
+    $q3Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q3->id)->firstOrFail();
+
+    expect($q1Charge->isCancelled())->toBeFalse()
+        ->and($q2Charge->isCancelled())->toBeTrue()
+        ->and($q3Charge->isCancelled())->toBeTrue();
+});
+
+test('ApplyLateFees respects grace days, creates idempotent LateFee charges for owing students only, and skips paid or exempt students', function () {
+    CarbonImmutable::setTestNow('2026-04-08 12:00:00');
+    $fx = createFeeCorrectionsFixture();
+    ['school' => $school, 'admin' => $admin, 'accountant' => $accountant, 'year' => $year, 'section' => $section, 'q1' => $q1, 'lateHead' => $lateHead, 'enrollment' => $owingEnrollment] = $fx;
+
+    // Provision two extra students: one paid Q1 in full, one with 100% RTE concession.
+    $paidStudent = Student::factory()->for($school)->create(['admission_no' => 'ADM-203', 'admission_date' => '2025-04-01']);
+    $paidEnrollment = Enrollment::factory()->for($school)->for($paidStudent)->for($section)->for($year)->create(['enrolled_on' => '2026-04-01']);
+
+    $rteStudent = Student::factory()->for($school)->create(['admission_no' => 'ADM-204', 'admission_date' => '2025-04-01']);
+    $rteEnrollment = Enrollment::factory()->for($school)->for($rteStudent)->for($section)->for($year)->create(['enrolled_on' => '2026-04-01']);
+
+    $rteType = ConcessionType::factory()->for($school)->create([
+        'name' => 'RTE 100%',
+        'kind' => ConcessionKind::Percent,
+        'value' => 10_000,
+        'fee_head_ids' => [$fx['tuition']->id],
+        'is_active' => true,
+    ]);
+    app(AssignEnrollmentConcession::class)->handle($admin, $rteEnrollment, $rteType, 'RTE full exemption');
+    app(GenerateFeeCharges::class)->handle($admin, $year);
+
+    app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $paidEnrollment,
+        amountPaise: 1_000_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-04-08',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    $applyLateFees = app(ApplyLateFees::class);
+
+    // Q1 due_date = 2026-04-10, grace_days = 5 -> due + grace = 2026-04-15.
+    // 1) On 2026-04-15 (last day of grace period): 0 late fees qualify.
+    CarbonImmutable::setTestNow('2026-04-15 12:00:00');
+    $gracePreview = $applyLateFees->preview($admin, $year, '2026-04-15', $lateHead, $q1);
+    expect($gracePreview->chargesCreated)->toBe(0);
+
+    // 2) On 2026-04-16 (past grace): only the 1 owing student qualifies (paid & RTE-exempt skipped).
+    CarbonImmutable::setTestNow('2026-04-16 09:00:00');
+    $preview = $applyLateFees->preview($admin, $year, '2026-04-16', $lateHead, $q1);
+    expect($preview->chargesCreated)->toBe(1)
+        ->and($preview->studentsAffected)->toBe(1)
+        ->and($preview->totalAmountPaise)->toBe(50_000)
+        ->and(FeeCharge::query()->where('kind', FeeChargeKind::LateFee)->count())->toBe(0);
+
+    // Unauthorized Accountant cannot apply late fees; future as_of_date refused.
+    expect(fn () => $applyLateFees->handle($accountant, $year, '2026-04-16', $lateHead, $q1))->toThrow(AuthorizationException::class)
+        ->and(fn () => $applyLateFees->handle($admin, $year, '2026-04-17', $lateHead, $q1))->toThrow(ValidationException::class);
+
+    // 3) Execute batch creation.
+    $applied = $applyLateFees->handle($admin, $year, '2026-04-16', $lateHead, $q1);
+    expect($applied->chargesCreated)->toBe(1)
+        ->and($applied->studentsAffected)->toBe(1)
+        ->and($applied->totalAmountPaise)->toBe(50_000)
+        ->and($applied->skippedExistingCount)->toBe(0);
+
+    $lateCharge = FeeCharge::query()->where('kind', FeeChargeKind::LateFee)->firstOrFail();
+    expect($lateCharge->enrollment_id)->toBe($owingEnrollment->id)
+        ->and($lateCharge->fee_installment_id)->toBe($q1->id)
+        ->and($lateCharge->fee_head_id)->toBe($lateHead->id)
+        ->and($lateCharge->amount_paise)->toBe(50_000)
+        ->and($lateCharge->description)->toBe('Late fee (Q1)')
+        ->and(Activity::query()->where('log_name', 'fee_charge')->where('event', 'late_fees_applied')->exists())->toBeTrue();
+
+    // 4) Running again on 2026-04-20 skips existing late fee and creates 0 duplicates.
+    CarbonImmutable::setTestNow('2026-04-20 09:00:00');
+    $reRun = $applyLateFees->handle($admin, $year, '2026-04-20', $lateHead, $q1);
+    expect($reRun->chargesCreated)->toBe(0)
+        ->and($reRun->skippedExistingCount)->toBe(1)
+        ->and(FeeCharge::query()->where('kind', FeeChargeKind::LateFee)->count())->toBe(1);
+
+    // 5) Closed year refuses ApplyLateFees.
+    $year->is_current = false;
+    $year->closed_at = now();
+    $year->save();
+    expect(fn () => $applyLateFees->handle($admin, $year, '2026-04-20', $lateHead, $q1))->toThrow(ValidationException::class);
+});
+
+test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, charge cancel, receipt cancel, mark left, and cross-tenant isolation', function () {
+    CarbonImmutable::setTestNow('2026-07-20 10:00:00');
+    $fx = createFeeCorrectionsFixture();
+    [
+        'school' => $school,
+        'admin' => $admin,
+        'accountant' => $accountant,
+        'year' => $year,
+        'q1' => $q1,
+        'q3' => $q3,
+        'tuition' => $tuition,
+        'lateHead' => $lateHead,
+        'bounceHead' => $bounceHead,
+        'student' => $student,
+        'enrollment' => $enrollment,
+    ] = $fx;
+
+    // 1) Fees\Setup: update receipt prefix and apply overdue Q1 late fee from the modal.
+    Livewire::actingAs($admin)
+        ->test(FeesSetup::class)
+        ->set('receiptPrefixInput', 'gps')
+        ->call('saveReceiptPrefix')
+        ->assertHasNoErrors();
+
+    expect($school->fresh()->receiptPrefix())->toBe('GPS');
+
+    Livewire::actingAs($admin)
+        ->test(FeesSetup::class)
+        ->set('activeTab', 'installments')
+        ->call('openLateFeeModal', $q1->id)
+        ->set('lateFeeHeadId', $lateHead->id)
+        ->set('lateFeeAsOfDate', '2026-07-20')
+        ->assertSee('₹500.00')
+        ->call('confirmApplyLateFees')
+        ->assertHasNoErrors();
+
+    expect(FeeCharge::query()->where('kind', FeeChargeKind::LateFee)->count())->toBe(1);
+
+    // 2) Collect payment with new prefix GPS/2026-27/0001, then cancel it from Fees\Collect.
+    $receipt = app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 1_000_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-20',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+    expect($receipt->receipt_number_formatted)->toBe('GPS/2026-27/0001');
+
+    Livewire::actingAs($admin)
+        ->test(FeesCollect::class, ['enrollmentQueryId' => $enrollment->id])
+        ->assertSee('GPS/2026-27/0001')
+        ->call('openCancelReceiptModal', $receipt->id)
+        ->set('cancelReceiptReason', 'Wrong cash denomination recorded')
+        ->call('confirmCancelReceipt')
+        ->assertHasNoErrors()
+        ->assertSee('Cancelled')
+        ->assertSee('Wrong cash denomination recorded');
+
+    expect($receipt->fresh()->isCancelled())->toBeTrue();
+
+    // 3) Issue a second receipt, then cancel from Students\Show with bounce fee + add manual charge + cancel unpaid Q3 charge.
+    $receipt2 = app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 1_000_000,
+        paymentMode: PaymentMode::Cheque,
+        paidOn: '2026-07-20',
+        idempotencyKey: strtolower((string) Str::ulid()),
+        reference: 'CHQ-112233',
+        bankName: 'ICICI',
+        chequeDate: '2026-07-19',
+    );
+
+    $q3Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q3->id)->firstOrFail();
+
+    Livewire::actingAs($admin)
+        ->test(StudentShow::class, ['student' => $student])
+        ->call('setTab', 'fees')
+        ->call('openManualChargeModal')
+        ->set('manualFeeHeadId', $tuition->id)
+        ->set('manualAmountInput', '250.00')
+        ->set('manualDueDate', '2026-07-28')
+        ->set('manualDescription', 'Science fair workbook')
+        ->call('saveManualCharge')
+        ->assertHasNoErrors()
+        ->assertSee('Science fair workbook')
+        ->call('openCancelChargeModal', $q3Charge->id)
+        ->set('cancelChargeReason', 'Term fee waived')
+        ->call('confirmCancelCharge')
+        ->assertHasNoErrors()
+        ->assertSee('Cancelled: Term fee waived')
+        ->call('openCancelReceiptModal', $receipt2->id)
+        ->set('cancelReceiptReason', 'Cheque bounced on clearing')
+        ->set('cancelReceiptAddBounce', true)
+        ->set('cancelReceiptBounceHeadId', $bounceHead->id)
+        ->set('cancelReceiptBounceAmountInput', '300')
+        ->call('confirmCancelReceipt')
+        ->assertHasNoErrors()
+        ->assertSee('Bounce charge ('.$receipt2->receipt_number_formatted.')');
+
+    expect($q3Charge->fresh()->isCancelled())->toBeTrue()
+        ->and($receipt2->fresh()->isCancelled())->toBeTrue();
+
+    // 4) Students\Edit: mark student as left on 2026-07-05 and verify unpaid post-leave Q2 is cancelled.
+    Livewire::actingAs($admin)
+        ->test(StudentEdit::class, ['student' => $student])
+        ->set('leaveDate', '2026-07-05')
+        ->call('markStudentLeft')
+        ->assertHasNoErrors();
+
+    $q2Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $fx['q2']->id)->firstOrFail();
+
+    expect($enrollment->fresh()->status)->toBe(EnrollmentStatus::Left)
+        ->and($student->fresh()->status)->toBe(StudentStatus::Left)
+        ->and($q2Charge->isCancelled())->toBeTrue();
+
+    // 5) Cross-tenant isolation across Step 4 actions.
+    $otherSchool = School::factory()->active()->create();
+    $otherAdmin = createFeeCorrectionsMember($otherSchool, SchoolRole::Admin);
+    CurrentSchool::set($otherSchool);
+    setPermissionsTeamId($otherSchool->id);
+
+    $freshManual = FeeCharge::withoutGlobalScopes()->where('enrollment_id', $enrollment->id)->where('kind', FeeChargeKind::Manual)->firstOrFail();
+
+    expect(fn () => app(CancelFeeReceipt::class)->handle($otherAdmin, $receipt, 'Cross-tenant attempt'))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => app(CancelFeeCharge::class)->handle($otherAdmin, $freshManual, 'Cross-tenant attempt'))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => app(AddManualCharge::class)->handle($otherAdmin, $enrollment, $tuition, 10_000, '2026-07-20', 'Cross-tenant'))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => app(ApplyLateFees::class)->handle($otherAdmin, $year, '2026-07-20', $lateHead))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => app(MarkStudentLeft::class)->handle($otherAdmin, $enrollment, '2026-07-05'))->toThrow(ModelNotFoundException::class);
+});

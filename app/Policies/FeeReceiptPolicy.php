@@ -42,4 +42,12 @@ class FeeReceiptPolicy
     {
         return $this->canForSchoolRecord($user, SchoolPermission::FeesCancel, $feeReceipt->school_id);
     }
+
+    /**
+     * Determine whether the user may backdate fee receipts beyond the 7-day counter limit.
+     */
+    public function backdatePayment(User $user): bool
+    {
+        return $this->canForCurrentSchool($user, SchoolPermission::FeesManage);
+    }
 }

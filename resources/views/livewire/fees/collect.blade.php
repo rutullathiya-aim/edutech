@@ -368,16 +368,21 @@
                                 <flux:table.column>{{ __('Mode') }}</flux:table.column>
                                 <flux:table.column align="end">{{ __('Amount') }}</flux:table.column>
                                 <flux:table.column>{{ __('Collected by') }}</flux:table.column>
-                                <flux:table.column align="end">{{ __('Print') }}</flux:table.column>
+                                <flux:table.column align="end">{{ __('Actions') }}</flux:table.column>
                             </flux:table.columns>
 
                             <flux:table.rows>
                                 @foreach ($this->recentReceipts as $receipt)
                                     <flux:table.row :key="'rec-'.$receipt->id" data-test="collect-receipt-row-{{ $receipt->id }}">
                                         <flux:table.cell variant="strong">
-                                            {{ $receipt->receipt_number_formatted }}
-                                            @if ($receipt->isCancelled())
-                                                <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                            <div>
+                                                {{ $receipt->receipt_number_formatted }}
+                                                @if ($receipt->isCancelled())
+                                                    <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                                @endif
+                                            </div>
+                                            @if ($receipt->isCancelled() && $receipt->cancel_reason !== null)
+                                                <div class="text-xs font-normal text-rose-600 dark:text-rose-400">{{ $receipt->cancel_reason }}</div>
                                             @endif
                                         </flux:table.cell>
                                         <flux:table.cell>{{ \App\Support\IndianDate::format($receipt->paid_on) }}</flux:table.cell>
@@ -385,16 +390,29 @@
                                         <flux:table.cell align="end" class="font-semibold">{{ \App\Support\Money::format($receipt->amount_paise) }}</flux:table.cell>
                                         <flux:table.cell>{{ $receipt->collectedBy->name }}</flux:table.cell>
                                         <flux:table.cell align="end">
-                                            <flux:button
-                                                size="sm"
-                                                variant="ghost"
-                                                icon="printer"
-                                                :href="route('fees.receipts.print', ['school' => $this->school->id, 'receipt' => $receipt->id])"
-                                                target="_blank"
-                                                data-test="print-receipt-{{ $receipt->id }}"
-                                            >
-                                                {{ __('A5') }}
-                                            </flux:button>
+                                            <div class="inline-flex items-center gap-1">
+                                                <flux:button
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    icon="printer"
+                                                    :href="route('fees.receipts.print', ['school' => $this->school->id, 'receipt' => $receipt->id])"
+                                                    target="_blank"
+                                                    data-test="print-receipt-{{ $receipt->id }}"
+                                                >
+                                                    {{ __('A5') }}
+                                                </flux:button>
+
+                                                @if ((auth()->user()?->can('cancel', $receipt) ?? false) && ! $receipt->isCancelled() && ! $receipt->academicYear->isClosed())
+                                                    <flux:button
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        wire:click="openCancelReceiptModal('{{ $receipt->id }}')"
+                                                        data-test="cancel-receipt-{{ $receipt->id }}"
+                                                    >
+                                                        {{ __('Cancel') }}
+                                                    </flux:button>
+                                                @endif
+                                            </div>
                                         </flux:table.cell>
                                     </flux:table.row>
                                 @endforeach
@@ -405,4 +423,6 @@
             @endif
         </div>
     </div>
+
+    @include('livewire.fees.partials.cancel-receipt-modal')
 </div>

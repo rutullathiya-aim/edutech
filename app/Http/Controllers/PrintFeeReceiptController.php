@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Support\Money;
 use App\Tenant\CurrentSchool;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -18,9 +19,9 @@ class PrintFeeReceiptController extends Controller
     use AuthorizesLockedFeeActions;
 
     /**
-     * Record a print event atomically and render the printable A5 receipt view.
+     * Render the read-only printable A5 fee receipt without mutating print state.
      */
-    public function __invoke(Request $request, School $school, FeeReceipt $receipt): View
+    public function show(Request $request, School $school, FeeReceipt $receipt): View
     {
         $activeSchool = CurrentSchool::getOrFail();
 
@@ -36,31 +37,7 @@ class PrintFeeReceiptController extends Controller
 
         Gate::forUser($actor)->authorize('view', $receipt);
 
-        /** @var array{receipt: FeeReceipt, is_duplicate: bool} $rendered */
-        $rendered = DB::transaction(function () use ($request, $actor, $activeSchool, $receipt): array {
-            $lockedReceipt = FeeReceipt::query()
-                ->whereKey($receipt->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $this->authorizeLockedActor($actor, $activeSchool->id, 'view', $lockedReceipt);
-
-            $isDuplicate = $lockedReceipt->print_count > 0 || $request->boolean('duplicate');
-
-            if ($lockedReceipt->first_printed_at === null) {
-                $lockedReceipt->first_printed_at = now();
-            }
-
-            $lockedReceipt->print_count = $lockedReceipt->print_count + 1;
-            $lockedReceipt->save();
-
-            return [
-                'receipt' => $lockedReceipt,
-                'is_duplicate' => $isDuplicate,
-            ];
-        });
-
-        $printableReceipt = $rendered['receipt']->load([
+        $printableReceipt = $receipt->load([
             'academicYear:id,name',
             'enrollment.academicYear:id,name',
             'enrollment.student:id,school_id,admission_no,name',
@@ -73,12 +50,60 @@ class PrintFeeReceiptController extends Controller
             'cancelledBy:id,name',
         ]);
 
+        $isDuplicate = $printableReceipt->print_count > 0 || $request->boolean('duplicate');
+
         return view('fees.receipt-print', [
             'school' => $activeSchool,
             'receipt' => $printableReceipt,
-            'isDuplicate' => $rendered['is_duplicate'],
+            'isDuplicate' => $isDuplicate,
             'isCancelled' => $printableReceipt->isCancelled(),
             'amountInWords' => Money::inWords($printableReceipt->amount_paise),
         ]);
+    }
+
+    /**
+     * Atomically record a confirmed receipt print via CSRF-protected POST before opening browser print dialog.
+     */
+    public function recordPrint(Request $request, School $school, FeeReceipt $receipt): JsonResponse
+    {
+        $activeSchool = CurrentSchool::getOrFail();
+
+        if ($school->id !== $activeSchool->id || $receipt->school_id !== $activeSchool->id) {
+            abort(404);
+        }
+
+        $actor = $request->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        Gate::forUser($actor)->authorize('view', $receipt);
+
+        /** @var array{print_count: int, was_already_printed: bool} $state */
+        $state = DB::transaction(function () use ($actor, $activeSchool, $receipt): array {
+            $lockedReceipt = FeeReceipt::query()
+                ->whereKey($receipt->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $this->authorizeLockedActor($actor, $activeSchool->id, 'view', $lockedReceipt);
+
+            $wasAlreadyPrinted = $lockedReceipt->print_count > 0;
+
+            if ($lockedReceipt->first_printed_at === null) {
+                $lockedReceipt->first_printed_at = now();
+            }
+
+            $lockedReceipt->print_count = $lockedReceipt->print_count + 1;
+            $lockedReceipt->save();
+
+            return [
+                'print_count' => $lockedReceipt->print_count,
+                'was_already_printed' => $wasAlreadyPrinted,
+            ];
+        });
+
+        return response()->json($state);
     }
 }

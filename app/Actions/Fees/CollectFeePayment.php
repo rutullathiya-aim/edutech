@@ -21,10 +21,10 @@ use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class CollectFeePayment
@@ -91,10 +91,39 @@ class CollectFeePayment
         /** @var string|null $cleanRemarks */
         $cleanRemarks = $validated['remarks'];
 
+        $receiptYear = AcademicYear::query()
+            ->where('starts_on', '<=', $paidOnStr)
+            ->where('ends_on', '>=', $paidOnStr)
+            ->first();
+
+        if (! $receiptYear instanceof AcademicYear) {
+            throw ValidationException::withMessages([
+                'paid_on' => __('Payment date must fall within a configured academic year.'),
+            ]);
+        }
+
+        if ($receiptYear->isClosed()) {
+            throw ValidationException::withMessages([
+                'paid_on' => __('Cannot record receipts in a closed academic year.'),
+            ]);
+        }
+
+        // Provision the sequence row outside the payment transaction so first-receipt concurrency cannot deadlock on gap locks.
+        $sequenceTimestamp = now()->format('Y-m-d H:i:s');
+        DB::table('receipt_sequences')->insertOrIgnore([
+            'id' => strtolower((string) Str::ulid()),
+            'school_id' => $school->id,
+            'academic_year_id' => $receiptYear->id,
+            'last_number' => 0,
+            'created_at' => $sequenceTimestamp,
+            'updated_at' => $sequenceTimestamp,
+        ]);
+
         return DB::transaction(function () use (
             $actor,
             $school,
             $enrollment,
+            $receiptYear,
             $amountPaise,
             $paymentMode,
             $paidOnDate,
@@ -132,11 +161,20 @@ class CollectFeePayment
                     ]);
                 }
 
+                if ($existingReceipt->amount_paise !== $amountPaise || $existingReceipt->payment_mode !== $paymentMode) {
+                    throw ValidationException::withMessages([
+                        'idempotency_key' => __('This payment was already recorded as :receipt for :amount. Reload to start a new payment.', [
+                            'receipt' => $existingReceipt->receipt_number_formatted,
+                            'amount' => Money::format($existingReceipt->amount_paise),
+                        ]),
+                    ]);
+                }
+
                 return $existingReceipt;
             }
 
             $today = $school->today();
-            $canBackdateAnyOpenYear = Gate::forUser($actor)->allows('create', FeeCharge::class);
+            $canBackdateAnyOpenYear = Gate::forUser($actor)->allows('backdatePayment', FeeReceipt::class);
 
             if (! $canBackdateAnyOpenYear) {
                 $earliestAllowed = $today->subDays(7);
@@ -150,18 +188,9 @@ class CollectFeePayment
                 }
             }
 
-            $receiptYear = AcademicYear::query()
-                ->where('starts_on', '<=', $paidOnStr)
-                ->where('ends_on', '>=', $paidOnStr)
-                ->first();
+            $freshYear = AcademicYear::query()->findOrFail($receiptYear->id);
 
-            if (! $receiptYear instanceof AcademicYear) {
-                throw ValidationException::withMessages([
-                    'paid_on' => __('Payment date must fall within a configured academic year.'),
-                ]);
-            }
-
-            if ($receiptYear->isClosed()) {
+            if ($freshYear->isClosed()) {
                 throw ValidationException::withMessages([
                     'paid_on' => __('Cannot record receipts in a closed academic year.'),
                 ]);
@@ -208,12 +237,16 @@ class CollectFeePayment
                 ? $this->buildAutoAllocationPlan($owingCharges, $amountPaise)
                 : $this->buildManualAllocationPlan($owingCharges, $manualAllocations, $amountPaise);
 
-            $sequence = $this->lockOrCreateSequence($receiptYear->id);
+            $sequence = ReceiptSequence::query()
+                ->where('academic_year_id', $receiptYear->id)
+                ->lockForUpdate()
+                ->firstOrFail();
             $nextNumber = $sequence->last_number + 1;
             $sequence->last_number = $nextNumber;
             $sequence->save();
 
-            $formattedNumber = sprintf('REC/%s/%04d', $receiptYear->name, $nextNumber);
+            $freshSchool = School::query()->findOrFail($school->id);
+            $formattedNumber = sprintf('%s/%s/%04d', $freshSchool->receiptPrefix(), $receiptYear->name, $nextNumber);
 
             $receipt = FeeReceipt::create([
                 'academic_year_id' => $receiptYear->id,
@@ -537,37 +570,5 @@ class CollectFeePayment
         }
 
         return $plan;
-    }
-
-    /**
-     * Lock the academic-year receipt sequence row, creating it safely on first receipt of the year.
-     */
-    private function lockOrCreateSequence(string $academicYearId): ReceiptSequence
-    {
-        $sequence = ReceiptSequence::query()
-            ->where('academic_year_id', $academicYearId)
-            ->lockForUpdate()
-            ->first();
-
-        if ($sequence instanceof ReceiptSequence) {
-            return $sequence;
-        }
-
-        try {
-            $created = ReceiptSequence::create([
-                'academic_year_id' => $academicYearId,
-                'last_number' => 0,
-            ]);
-
-            return ReceiptSequence::query()
-                ->whereKey($created->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-        } catch (QueryException) {
-            return ReceiptSequence::query()
-                ->where('academic_year_id', $academicYearId)
-                ->lockForUpdate()
-                ->firstOrFail();
-        }
     }
 }

@@ -3,6 +3,7 @@
 use App\Actions\Fees\CollectFeePayment;
 use App\Actions\Fees\GenerateFeeCharges;
 use App\Actions\Fees\SaveFeeStructure;
+use App\Actions\Fees\UpdateReceiptPrefix;
 use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\MembershipStatus;
@@ -31,6 +32,7 @@ use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -260,6 +262,25 @@ test('CollectFeePayment idempotency key returns original receipt without double-
 
     Event::assertDispatchedTimes(FeePaymentReceived::class, 1);
     Event::assertDispatched(FeePaymentReceived::class, static fn (FeePaymentReceived $event): bool => $event->feeReceiptId === $first->id);
+
+    // Reusing the same idempotency key with a different amount or mode must fail loudly.
+    expect(fn () => $collect->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 900_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: $key,
+    ))->toThrow(ValidationException::class)
+        ->and(fn () => $collect->handle(
+            actor: $accountant,
+            enrollment: $enrollment,
+            amountPaise: 1_000_000,
+            paymentMode: PaymentMode::Upi,
+            paidOn: '2026-07-15',
+            idempotencyKey: $key,
+            reference: 'UTR999',
+        ))->toThrow(ValidationException::class);
 });
 
 test('Payment mode validations, audit log privacy without reference details, and receipt immutability are enforced', function () {
@@ -435,23 +456,54 @@ test('Receipt A5 print view displays amount in words, DUPLICATE watermark on rep
     );
 
     $printUrl = route('fees.receipts.print', ['school' => $school->id, 'receipt' => $receipt->id]);
+    $recordPrintUrl = route('fees.receipts.record-print', ['school' => $school->id, 'receipt' => $receipt->id]);
 
-    // 1) First print shows no DUPLICATE watermark, prints amount in words & A5 layout.
+    // 1) Initial GET print view is strictly read-only: renders ORIGINAL without mutating print_count.
     $this->actingAs($accountant)
         ->get($printUrl)
         ->assertOk()
         ->assertSee($receipt->receipt_number_formatted)
         ->assertSee(Money::inWords(1_250_050))
         ->assertSee('UTR999111')
-        ->assertDontSee('data-test="receipt-duplicate-watermark"', false)
-        ->assertDontSee('data-test="receipt-cancelled-watermark"', false);
+        ->assertSee('ORIGINAL')
+        ->assertDontSee('<div class="watermark watermark-duplicate"', false)
+        ->assertDontSee('<div class="watermark watermark-cancelled"', false);
 
-    // 2) Second print shows DUPLICATE watermark.
+    expect($receipt->fresh()->print_count)->toBe(0);
+
+    // Explicitly passing ?duplicate=1 renders DUPLICATE without mutating print_count.
+    $this->actingAs($accountant)
+        ->get($printUrl.'?duplicate=1')
+        ->assertOk()
+        ->assertSee('<div class="watermark watermark-duplicate" data-test="receipt-duplicate-watermark">DUPLICATE</div>', false)
+        ->assertSee('(DUPLICATE)');
+
+    expect($receipt->fresh()->print_count)->toBe(0);
+
+    // 2) POST record-print increments print_count to 1, after which subsequent GETs show DUPLICATE.
+    $this->actingAs($accountant)
+        ->postJson($recordPrintUrl)
+        ->assertOk()
+        ->assertJson([
+            'print_count' => 1,
+            'was_already_printed' => false,
+        ]);
+
+    expect($receipt->fresh()->print_count)->toBe(1);
+
     $this->actingAs($accountant)
         ->get($printUrl)
         ->assertOk()
-        ->assertSee('data-test="receipt-duplicate-watermark"', false)
-        ->assertSee('DUPLICATE');
+        ->assertSee('<div class="watermark watermark-duplicate" data-test="receipt-duplicate-watermark">DUPLICATE</div>', false)
+        ->assertSee('(DUPLICATE)');
+
+    $this->actingAs($accountant)
+        ->postJson($recordPrintUrl)
+        ->assertOk()
+        ->assertJson([
+            'print_count' => 2,
+            'was_already_printed' => true,
+        ]);
 
     expect($receipt->fresh()->print_count)->toBe(2);
 
@@ -468,12 +520,14 @@ test('Receipt A5 print view displays amount in words, DUPLICATE watermark on rep
         ->assertSee('CANCELLED')
         ->assertSee('Cheque bounced');
 
-    // 4) Teacher and disabled Accountant are refused on collect & print; Accountant sees Collect in sidebar without Fee setup.
+    // 4) Teacher and disabled Accountant are refused on collect & print (both GET and POST); Accountant sees Collect in sidebar without Fee setup.
     $this->actingAs($teacher)->get($printUrl)->assertForbidden();
+    $this->actingAs($teacher)->postJson($recordPrintUrl)->assertForbidden();
     $this->actingAs($teacher)->get(route('fees.collect', ['school' => $school->id]))->assertForbidden();
     $this->actingAs($teacher)->get(route('dashboard', ['school' => $school->id]))->assertDontSee('data-test="fees-sidebar-group"', false);
 
     $this->actingAs($disabledAccountant)->get($printUrl)->assertNotFound();
+    $this->actingAs($disabledAccountant)->postJson($recordPrintUrl)->assertNotFound();
     CurrentSchool::set($school);
     setPermissionsTeamId($school->id);
     expect(fn () => app(CollectFeePayment::class)->handle($disabledAccountant, $enrollment, 100_000, PaymentMode::Cash, '2026-07-15', strtolower((string) Str::ulid())))
@@ -486,13 +540,12 @@ test('Receipt A5 print view displays amount in words, DUPLICATE watermark on rep
         ->assertSee('Collect fees')
         ->assertDontSee('Fee setup');
 
-    // 5) Cross-school user gets 404 on another school's receipt print route and cross-school Collect action throws ModelNotFoundException.
+    // 5) Cross-school user gets 404 on another school's receipt print & record-print routes and cross-school Collect action throws ModelNotFoundException.
     $otherSchool = School::factory()->active()->create();
     $otherAdmin = createFeeCollectMember($otherSchool, SchoolRole::Admin);
 
-    $this->actingAs($otherAdmin)
-        ->get($printUrl)
-        ->assertNotFound();
+    $this->actingAs($otherAdmin)->get($printUrl)->assertNotFound();
+    $this->actingAs($otherAdmin)->postJson($recordPrintUrl)->assertNotFound();
 
     // Verify receipt rows also reject empty allocation at DB constraint level cleanly when enforced.
     $otherReceiptUrl = route('fees.receipts.print', ['school' => $otherSchool->id, 'receipt' => $receipt->id]);
@@ -501,7 +554,7 @@ test('Receipt A5 print view displays amount in words, DUPLICATE watermark on rep
     CurrentSchool::set($otherSchool);
     setPermissionsTeamId($otherSchool->id);
     expect(fn () => app(CollectFeePayment::class)->handle($otherAdmin, $enrollment, 100_000, PaymentMode::Cash, '2026-07-15', strtolower((string) Str::ulid())))
-        ->toThrow(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+        ->toThrow(ModelNotFoundException::class);
     CurrentSchool::set($school);
     setPermissionsTeamId($school->id);
 
@@ -559,4 +612,83 @@ test('Fees\Collect keyboard-first UI and Students\Show Receipts ledger integrate
         ->assertSee('data-test="ledger-collect-fee-button"', false)
         ->assertSee('REC/2026-27/0001')
         ->assertSee('₹10,000.00');
+});
+
+test('Receipt numbering rolls back gaplessly on failure, runs independently across schools, and respects custom prefix updates', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx1 = createFeeCollectionFixture();
+    ['school' => $school1, 'admin' => $admin1, 'accountant' => $accountant1, 'year' => $year1, 'enrollment' => $enrollment1] = $fx1;
+
+    $collect = app(CollectFeePayment::class);
+
+    // 1) Simulate a transaction failure right after ReceiptSequence increments inside CollectFeePayment.
+    $shouldFailOnce = true;
+    FeeReceipt::creating(static function () use (&$shouldFailOnce): void {
+        if ($shouldFailOnce) {
+            $shouldFailOnce = false;
+            throw new RuntimeException('Simulated post-sequence failure');
+        }
+    });
+
+    expect(fn () => $collect->handle(
+        actor: $accountant1,
+        enrollment: $enrollment1,
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    ))->toThrow(RuntimeException::class);
+
+    // Sequence rolled back cleanly to 0, so the next receipt is still 0001 with zero gap.
+    expect((int) ReceiptSequence::query()->where('academic_year_id', $year1->id)->value('last_number'))->toBe(0);
+
+    $receipt1 = $collect->handle(
+        actor: $accountant1,
+        enrollment: $enrollment1,
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    expect($receipt1->receipt_number)->toBe(1)
+        ->and($receipt1->receipt_number_formatted)->toBe('REC/2026-27/0001');
+
+    // 2) Updating receipt prefix affects only newly issued receipts and validates format cleanly.
+    expect(fn () => app(UpdateReceiptPrefix::class)->handle($accountant1, 'NEW'))->toThrow(AuthorizationException::class)
+        ->and(fn () => app(UpdateReceiptPrefix::class)->handle($admin1, 'INVALID PREFIX'))->toThrow(ValidationException::class)
+        ->and(fn () => app(UpdateReceiptPrefix::class)->handle($admin1, 'TOO_LONG_PREFIX_123'))->toThrow(ValidationException::class);
+
+    app(UpdateReceiptPrefix::class)->handle($admin1, 'vps');
+
+    $receipt2 = $collect->handle(
+        actor: $accountant1,
+        enrollment: $enrollment1,
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    expect($receipt1->fresh()->receipt_number_formatted)->toBe('REC/2026-27/0001')
+        ->and($receipt2->receipt_number)->toBe(2)
+        ->and($receipt2->receipt_number_formatted)->toBe('VPS/2026-27/0002');
+
+    // 3) Policy backdatePayment distinguishes Accountant (false) from Admin (true).
+    expect($accountant1->can('backdatePayment', FeeReceipt::class))->toBeFalse()
+        ->and($admin1->can('backdatePayment', FeeReceipt::class))->toBeTrue();
+
+    // 4) Independent second school gets its own sequence starting at 0001.
+    $fx2 = createFeeCollectionFixture();
+    $school2Receipt = app(CollectFeePayment::class)->handle(
+        actor: $fx2['accountant'],
+        enrollment: $fx2['enrollment'],
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    expect($school2Receipt->receipt_number)->toBe(1)
+        ->and($school2Receipt->receipt_number_formatted)->toBe('REC/2026-27/0001');
 });

@@ -3,6 +3,7 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="csrf-token" content="{{ csrf_token() }}" />
     <title>{{ __('Receipt :number', ['number' => $receipt->receipt_number_formatted]) }} - {{ $school->name }}</title>
     <style>
         @page {
@@ -239,7 +240,24 @@
 </head>
 <body>
     <div class="toolbar">
-        <button type="button" class="btn btn-primary" onclick="window.print()">{{ __('Print A5 Receipt') }}</button>
+        @if (! $isDuplicate && ! $isCancelled)
+            <a
+                class="btn"
+                href="{{ route('fees.receipts.print', ['school' => $school->id, 'receipt' => $receipt->id, 'duplicate' => 1]) }}"
+                data-test="receipt-reprint-link"
+            >
+                {{ __('Print Duplicate Copy') }}
+            </a>
+        @endif
+        <button
+            type="button"
+            class="btn btn-primary"
+            id="record-and-print-btn"
+            data-print-url="{{ route('fees.receipts.record-print', ['school' => $school->id, 'receipt' => $receipt->id]) }}"
+            data-test="record-and-print-button"
+        >
+            {{ __('Print A5 Receipt') }}
+        </button>
     </div>
 
     <div class="sheet" data-test="fee-receipt-sheet">
@@ -258,10 +276,14 @@
                         @if ($school->phone) · {{ __('Ph:') }} {{ $school->phone }} @endif
                     </div>
                 @endif
-                <div class="doc-title">
+                <div class="doc-title" data-test="receipt-copy-label">
                     {{ __('Fee Receipt') }}
-                    @if ($isDuplicate && ! $isCancelled)
-                        ({{ __('Duplicate') }})
+                    @if (! $isCancelled)
+                        @if ($isDuplicate)
+                            ({{ __('DUPLICATE') }})
+                        @else
+                            ({{ __('ORIGINAL') }})
+                        @endif
                     @endif
                 </div>
             </div>
@@ -363,5 +385,47 @@
             </div>
         </div>
     </div>
+
+    <script>
+        document.getElementById('record-and-print-btn')?.addEventListener('click', async function () {
+            const btn = this;
+            const url = btn.getAttribute('data-print-url');
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+            if (url) {
+                try {
+                    const response = await fetch(url, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRF-TOKEN': csrfToken,
+                            'Accept': 'application/json',
+                        },
+                    });
+
+                    if (response.ok) {
+                        const data = await response.json();
+                        if (data.was_already_printed && !document.querySelector('[data-test="receipt-cancelled-watermark"]')) {
+                            let watermark = document.querySelector('[data-test="receipt-duplicate-watermark"]');
+                            if (!watermark) {
+                                watermark = document.createElement('div');
+                                watermark.className = 'watermark watermark-duplicate';
+                                watermark.setAttribute('data-test', 'receipt-duplicate-watermark');
+                                watermark.textContent = 'DUPLICATE';
+                                document.querySelector('[data-test="fee-receipt-sheet"]')?.prepend(watermark);
+                            }
+                            const titleEl = document.querySelector('[data-test="receipt-copy-label"]');
+                            if (titleEl) {
+                                titleEl.textContent = 'Fee Receipt (DUPLICATE)';
+                            }
+                        }
+                    }
+                } catch (e) {
+                    // Proceed to browser print dialog even if tracking request fails transiently.
+                }
+            }
+
+            window.print();
+        });
+    </script>
 </body>
 </html>

@@ -2,9 +2,11 @@
 
 namespace App\Livewire\Students;
 
+use App\Actions\Fees\Data\GenerateFeeChargesResult;
 use App\Actions\Students\AttachGuardian;
 use App\Actions\Students\ChangeSection;
 use App\Actions\Students\DetachGuardian;
+use App\Actions\Students\MarkStudentLeft;
 use App\Actions\Students\SetPrimaryGuardian;
 use App\Actions\Students\UpdateStudent;
 use App\Enums\GuardianRelationship;
@@ -17,9 +19,11 @@ use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
 use App\Support\IndianDate;
+use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -122,6 +126,8 @@ class Edit extends Component
 
     public string $replacementPrimaryGuardianId = '';
 
+    public string $leaveDate = '';
+
     /**
      * Authorize editing the student and hydrate profile, enrollment, and sensitive fields cleanly.
      */
@@ -130,6 +136,7 @@ class Edit extends Component
         $this->authorize('update', $student);
 
         $this->studentId = $student->id;
+        $this->leaveDate = CurrentSchool::getOrFail()->today()->toDateString();
 
         $student->load([
             'enrollments' => static function ($query): void {
@@ -498,6 +505,66 @@ class Edit extends Component
         $this->reset(['showDetachPrimaryModal', 'detachingPrimaryGuardianId', 'replacementPrimaryGuardianId']);
         unset($this->student, $this->siblingSuggestions);
         Flux::toast(variant: 'success', text: __('Primary guardian replaced and previous link removed.'));
+    }
+
+    /**
+     * Mark the student's active enrollment as left and cancel unpaid post-leave fee charges when permitted.
+     */
+    public function markStudentLeft(MarkStudentLeft $markStudentLeft): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $student = Student::query()->findOrFail($this->studentId);
+        $this->authorize('update', $student);
+
+        $enrollment = $this->activeEnrollment;
+
+        if (! $enrollment instanceof Enrollment) {
+            Flux::toast(variant: 'danger', text: __('No active enrollment found to mark left.'));
+
+            return;
+        }
+
+        try {
+            $result = $markStudentLeft->handle($actor, $enrollment, $this->leaveDate);
+        } catch (ValidationException $exception) {
+            $mapped = [];
+
+            foreach ($exception->errors() as $key => $messages) {
+                $targetKey = $key === 'left_on' ? 'leaveDate' : $key;
+                $mapped[$targetKey] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $this->currentEnrollmentId = null;
+        $this->currentAcademicYearId = null;
+        unset($this->student, $this->activeEnrollment);
+
+        if (! $result->feeSynced) {
+            Flux::toast(
+                variant: 'warning',
+                text: __("Student marked as left. Ask fee admin to run 'Sync this student\\'s charges' on the Fee ledger tab to update unpaid instalments."),
+            );
+
+            return;
+        }
+
+        $cancelled = $result->feeSyncResult instanceof GenerateFeeChargesResult
+            ? $result->feeSyncResult->chargesCancelled
+            : 0;
+
+        Flux::toast(
+            variant: 'success',
+            text: $cancelled > 0
+                ? __('Student marked as left and :count unpaid post-leave charge(s) cancelled.', ['count' => $cancelled])
+                : __('Student marked as left.'),
+        );
     }
 
     /**

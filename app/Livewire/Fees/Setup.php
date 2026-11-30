@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Fees;
 
+use App\Actions\Fees\ApplyLateFees;
 use App\Actions\Fees\DeleteFeeHead;
 use App\Actions\Fees\DeleteFeeInstallment;
 use App\Actions\Fees\GenerateFeeCharges;
@@ -11,6 +12,7 @@ use App\Actions\Fees\SaveFeeInstallment;
 use App\Actions\Fees\SaveFeeStructure;
 use App\Actions\Fees\SetConcessionTypeActive;
 use App\Actions\Fees\SetFeeHeadActive;
+use App\Actions\Fees\UpdateReceiptPrefix;
 use App\Enums\ConcessionKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Models\AcademicYear;
@@ -22,6 +24,7 @@ use App\Models\FeeStructureLine;
 use App\Models\Grade;
 use App\Models\User;
 use App\Support\Money;
+use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
@@ -136,12 +139,34 @@ class Setup extends Component
 
     public int $previewNetPaise = 0;
 
+    public string $receiptPrefixInput = 'REC';
+
+    public bool $showLateFeeModal = false;
+
+    public string $lateFeeHeadId = '';
+
+    public string $lateFeeInstallmentId = '';
+
+    public string $lateFeeAsOfDate = '';
+
+    public int $lateFeePreviewCount = 0;
+
+    public int $lateFeePreviewStudents = 0;
+
+    public int $lateFeePreviewTotalPaise = 0;
+
+    public int $lateFeePreviewSkipped = 0;
+
     /**
      * Authorize Fee setup access and initialize default year, grade, and structure grid inputs.
      */
     public function mount(): void
     {
         $this->authorize('create', FeeHead::class);
+
+        $school = CurrentSchool::getOrFail();
+        $this->receiptPrefixInput = $school->receiptPrefix();
+        $this->lateFeeAsOfDate = $school->today()->toDateString();
 
         $defaultYear = $this->academicYears->firstWhere('is_current', true) ?? $this->academicYears->first();
         $this->selectedAcademicYearId = $defaultYear instanceof AcademicYear ? $defaultYear->id : '';
@@ -1040,6 +1065,212 @@ class Setup extends Component
         $this->previewGrossPaise = $result->grossAmountPaise;
         $this->previewConcessionPaise = $result->concessionAmountPaise;
         $this->previewNetPaise = $result->netAmountPaise;
+    }
+
+    /**
+     * Update the school's custom receipt numbering prefix.
+     */
+    public function saveReceiptPrefix(UpdateReceiptPrefix $updateReceiptPrefix): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('create', FeeHead::class);
+
+        try {
+            $updated = $updateReceiptPrefix->handle($actor, $this->receiptPrefixInput);
+        } catch (ValidationException $exception) {
+            $mapped = [];
+
+            foreach ($exception->errors() as $key => $messages) {
+                $targetKey = $key === 'receipt_prefix' ? 'receiptPrefixInput' : $key;
+                $mapped[$targetKey] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $this->receiptPrefixInput = $updated->receiptPrefix();
+
+        Flux::toast(
+            variant: 'success',
+            text: __('Receipt numbering prefix saved (:prefix). New receipts will use this prefix.', ['prefix' => $this->receiptPrefixInput]),
+        );
+    }
+
+    /**
+     * Open the modal to preview and apply overdue late fees for the selected academic year.
+     */
+    public function openLateFeeModal(ApplyLateFees $applyLateFees): void
+    {
+        $this->authorize('create', FeeCharge::class);
+
+        $year = $this->selectedAcademicYear();
+
+        if (! $year instanceof AcademicYear) {
+            Flux::toast(variant: 'danger', text: __('Select an academic year first.'));
+
+            return;
+        }
+
+        $this->resetValidation();
+        $activeHeads = $this->feeHeads->filter(static fn (FeeHead $head): bool => $head->is_active)->values();
+        $defaultHead = $activeHeads->first(static fn (FeeHead $head): bool => str_contains(mb_strtoupper($head->code), 'LATE') || str_contains(mb_strtolower($head->name), 'late'))
+            ?? $activeHeads->first();
+
+        $this->lateFeeHeadId = $defaultHead instanceof FeeHead ? $defaultHead->id : '';
+        $this->lateFeeInstallmentId = '';
+        $this->lateFeeAsOfDate = CurrentSchool::getOrFail()->today()->toDateString();
+        $this->refreshLateFeePreview($applyLateFees);
+        $this->showLateFeeModal = true;
+    }
+
+    /**
+     * Recompute overdue late-fee counts when changing head, instalment, or as-of date.
+     */
+    public function updatedLateFeeHeadId(ApplyLateFees $applyLateFees): void
+    {
+        if ($this->showLateFeeModal) {
+            $this->refreshLateFeePreview($applyLateFees);
+        }
+    }
+
+    /**
+     * Recompute overdue late-fee preview when switching target instalment filter.
+     */
+    public function updatedLateFeeInstallmentId(ApplyLateFees $applyLateFees): void
+    {
+        if ($this->showLateFeeModal) {
+            $this->refreshLateFeePreview($applyLateFees);
+        }
+    }
+
+    /**
+     * Recompute overdue late-fee preview when editing the as-of date.
+     */
+    public function updatedLateFeeAsOfDate(ApplyLateFees $applyLateFees): void
+    {
+        if ($this->showLateFeeModal) {
+            $this->refreshLateFeePreview($applyLateFees);
+        }
+    }
+
+    /**
+     * Apply overdue late fees manually for all matching students after confirmation.
+     */
+    public function confirmApplyLateFees(ApplyLateFees $applyLateFees): void
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('create', FeeCharge::class);
+
+        $year = $this->selectedAcademicYear();
+
+        if (! $year instanceof AcademicYear) {
+            Flux::toast(variant: 'danger', text: __('Select an academic year first.'));
+
+            return;
+        }
+
+        $head = $this->lateFeeHeadId !== '' ? FeeHead::query()->findOrFail($this->lateFeeHeadId) : null;
+
+        if (! $head instanceof FeeHead) {
+            throw ValidationException::withMessages([
+                'lateFeeHeadId' => __('Select a fee head for recording late fee charges.'),
+            ]);
+        }
+
+        $installment = $this->lateFeeInstallmentId !== ''
+            ? FeeInstallment::query()->findOrFail($this->lateFeeInstallmentId)
+            : null;
+
+        try {
+            $result = $applyLateFees->handle($actor, $year, $this->lateFeeAsOfDate, $head, $installment);
+        } catch (ValidationException $exception) {
+            $mapped = [];
+
+            foreach ($exception->errors() as $key => $messages) {
+                $targetKey = match ($key) {
+                    'fee_head_id' => 'lateFeeHeadId',
+                    'fee_installment_id' => 'lateFeeInstallmentId',
+                    'as_of_date' => 'lateFeeAsOfDate',
+                    default => $key,
+                };
+                $mapped[$targetKey] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $this->showLateFeeModal = false;
+
+        if ($result->chargesCreated === 0) {
+            Flux::toast(text: __('No new late fees applied.'));
+
+            return;
+        }
+
+        Flux::toast(
+            variant: 'success',
+            text: __('Applied :count late fee charges (:total) for :students students.', [
+                'count' => $result->chargesCreated,
+                'total' => Money::format($result->totalAmountPaise),
+                'students' => $result->studentsAffected,
+            ]),
+        );
+    }
+
+    /**
+     * Preview late-fee totals safely without committing changes.
+     */
+    private function refreshLateFeePreview(ApplyLateFees $applyLateFees): void
+    {
+        $actor = auth()->user();
+        $year = $this->selectedAcademicYear();
+        $head = $this->lateFeeHeadId !== '' ? $this->feeHeads->firstWhere('id', $this->lateFeeHeadId) : null;
+
+        if (! $actor instanceof User || ! $year instanceof AcademicYear || ! $head instanceof FeeHead) {
+            $this->lateFeePreviewCount = 0;
+            $this->lateFeePreviewStudents = 0;
+            $this->lateFeePreviewTotalPaise = 0;
+            $this->lateFeePreviewSkipped = 0;
+
+            return;
+        }
+
+        $installment = $this->lateFeeInstallmentId !== ''
+            ? $this->installments->firstWhere('id', $this->lateFeeInstallmentId)
+            : null;
+
+        try {
+            $result = $applyLateFees->preview($actor, $year, $this->lateFeeAsOfDate, $head, $installment);
+            $this->resetValidation('lateFeeAsOfDate');
+        } catch (ValidationException $exception) {
+            $this->lateFeePreviewCount = 0;
+            $this->lateFeePreviewStudents = 0;
+            $this->lateFeePreviewTotalPaise = 0;
+            $this->lateFeePreviewSkipped = 0;
+
+            $asOfErrors = $exception->errors()['as_of_date'] ?? null;
+
+            if (is_array($asOfErrors) && $asOfErrors !== []) {
+                $this->addError('lateFeeAsOfDate', (string) $asOfErrors[0]);
+            }
+
+            return;
+        }
+
+        $this->lateFeePreviewCount = $result->chargesCreated;
+        $this->lateFeePreviewStudents = $result->studentsAffected;
+        $this->lateFeePreviewTotalPaise = $result->totalAmountPaise;
+        $this->lateFeePreviewSkipped = $result->skippedExistingCount;
     }
 
     /**

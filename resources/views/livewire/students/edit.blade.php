@@ -286,6 +286,39 @@
         @endif
     </flux:card>
 
+    @if ($this->activeEnrollment !== null)
+        <flux:card class="space-y-4 p-6" data-test="mark-student-left-card">
+            <div>
+                <flux:heading size="lg">{{ __('Mark student left') }}</flux:heading>
+                <flux:text class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+                    {{ __('Records a leaving date on :year (:grade - :section) and cancels unpaid future fee instalments once synced.', [
+                        'year' => $this->activeEnrollment->academicYear->name,
+                        'grade' => $this->activeEnrollment->section->grade->name,
+                        'section' => $this->activeEnrollment->section->name,
+                    ]) }}
+                </flux:text>
+            </div>
+
+            <form wire:submit="markStudentLeft" class="flex flex-wrap items-end gap-4">
+                <flux:field class="min-w-48">
+                    <flux:label>{{ __('Leaving date') }}</flux:label>
+                    <flux:input type="date" wire:model="leaveDate" data-test="leave-date-input" />
+                    <flux:error name="leaveDate" />
+                    <flux:error name="academic_year_id" />
+                </flux:field>
+
+                <flux:button
+                    type="submit"
+                    variant="danger"
+                    wire:confirm="{{ __('Mark this student as left from the selected date?') }}"
+                    data-test="mark-student-left-button"
+                >
+                    {{ __('Mark as left') }}
+                </flux:button>
+            </form>
+        </flux:card>
+    @endif
+
     <flux:modal name="detach-primary-guardian-modal" wire:model="showDetachPrimaryModal" class="max-w-md">
         <form wire:submit="confirmDetachPrimary" class="space-y-5">
             <div>
