@@ -24,6 +24,18 @@
             </flux:sidebar.group>
 
             @if (\App\Tenant\CurrentSchool::check())
+            @can('viewAny', \App\Models\AttendanceSession::class)
+            <flux:sidebar.group :heading="__('Attendance')" class="grid" data-test="attendance-sidebar-group">
+                <flux:sidebar.item
+                    icon="clipboard-document-check"
+                    :href="route('attendance.index', ['school' => \App\Tenant\CurrentSchool::idOrFail()])"
+                    :current="request()->routeIs('attendance.*')"
+                    wire:navigate>
+                    {{ __('Attendance') }}
+                </flux:sidebar.item>
+            </flux:sidebar.group>
+            @endcan
+
             @if (
                 auth()->user()?->can('viewAny', \App\Models\AcademicYear::class)
                 || auth()->user()?->can('viewAny', \App\Models\Grade::class)

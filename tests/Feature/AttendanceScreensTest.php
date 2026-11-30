@@ -1,0 +1,456 @@
+<?php
+
+use App\Actions\Attendance\TakeAttendance;
+use App\Actions\Attendance\UpdateWeeklyOffDays;
+use App\Actions\Students\AdmitStudent;
+use App\Enums\AttendanceStatus;
+use App\Enums\Gender;
+use App\Enums\MembershipStatus;
+use App\Enums\SchoolRole;
+use App\Enums\SocialCategory;
+use App\Livewire\Attendance\Index as AttendanceIndex;
+use App\Livewire\Attendance\Mark as AttendanceMark;
+use App\Models\AcademicYear;
+use App\Models\AttendanceRecord;
+use App\Models\AttendanceSession;
+use App\Models\Enrollment;
+use App\Models\Grade;
+use App\Models\Holiday;
+use App\Models\Membership;
+use App\Models\School;
+use App\Models\Section;
+use App\Models\Student;
+use App\Models\User;
+use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Support\Facades\DB;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
+use Livewire\Livewire;
+use Spatie\Permission\PermissionRegistrar;
+
+beforeEach(function (): void {
+    test()->seed(PermissionSeeder::class);
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+});
+
+afterEach(function (): void {
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+    CarbonImmutable::setTestNow();
+    CurrentSchool::forget();
+    setPermissionsTeamId(null);
+});
+
+/**
+ * Provision a school member for attendance screen tests.
+ */
+function createScreenAttendanceMember(School $school, SchoolRole $role, ?string $name = null): User
+{
+    $user = User::factory()->create($name !== null ? ['name' => $name] : []);
+
+    Membership::factory()
+        ->state(['status' => MembershipStatus::Active])
+        ->for($user)
+        ->for($school)
+        ->create();
+
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles', 'permissions');
+    $user->assignRole($role->value);
+    $user->unsetRelation('roles', 'permissions');
+    setPermissionsTeamId(null);
+
+    return $user;
+}
+
+/**
+ * Create a school year, grade, and sections for attendance screen tests.
+ *
+ * @return array{year: AcademicYear, grade: Grade, sectionA: Section, sectionB: Section}
+ */
+function createScreenAttendanceStructure(School $school, ?User $teacherA = null, ?User $teacherB = null): array
+{
+    CurrentSchool::set($school);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    $grade = Grade::factory()->for($school)->create([
+        'name' => 'Class 5',
+        'short_name' => '5',
+        'sort_order' => 5,
+    ]);
+
+    $sectionA = Section::factory()->for($school)->for($year)->for($grade)->create(['name' => 'A']);
+    $sectionB = Section::factory()->for($school)->for($year)->for($grade)->create(['name' => 'B']);
+
+    if ($teacherA instanceof User) {
+        $sectionA->class_teacher_user_id = $teacherA->id;
+        $sectionA->save();
+    }
+
+    if ($teacherB instanceof User) {
+        $sectionB->class_teacher_user_id = $teacherB->id;
+        $sectionB->save();
+    }
+
+    CurrentSchool::forget();
+
+    return compact('year', 'grade', 'sectionA', 'sectionB');
+}
+
+/**
+ * Admit or enroll a student in a section for screen tests.
+ */
+function enrollScreenAttendanceStudent(School $school, AcademicYear $year, Section $section, string $name, int $rollNumber): Enrollment
+{
+    $student = Student::factory()->for($school)->create(['name' => $name]);
+
+    return Enrollment::factory()->create([
+        'school_id' => $school->id,
+        'student_id' => $student->id,
+        'academic_year_id' => $year->id,
+        'section_id' => $section->id,
+        'roll_number' => $rollNumber,
+        'enrolled_on' => '2026-04-01',
+    ]);
+}
+
+test('attendance routes enforce tenant scope, strict Y-m-d date format, sidebar visibility, and role authorization', function () {
+    CarbonImmutable::setTestNow('2026-11-26 09:30:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $otherSchool = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+
+    $owner = createScreenAttendanceMember($school, SchoolRole::Owner, 'School Owner');
+    $teacherA = createScreenAttendanceMember($school, SchoolRole::Teacher, 'Priya Teacher');
+    $teacherB = createScreenAttendanceMember($school, SchoolRole::Teacher, 'Ravi Teacher');
+    $accountant = createScreenAttendanceMember($school, SchoolRole::Accountant);
+    $parent = createScreenAttendanceMember($school, SchoolRole::Parent);
+    $student = createScreenAttendanceMember($school, SchoolRole::Student);
+    $outsider = createScreenAttendanceMember($otherSchool, SchoolRole::Owner);
+
+    $structure = createScreenAttendanceStructure($school, $teacherA, $teacherB);
+    $otherStructure = createScreenAttendanceStructure($otherSchool, $outsider);
+
+    $indexUrl = route('attendance.index', ['school' => $school->id]);
+    $markSectionAUrl = route('attendance.mark', ['school' => $school->id, 'section' => $structure['sectionA']->id, 'date' => '2026-11-26']);
+    $markSectionBUrl = route('attendance.mark', ['school' => $school->id, 'section' => $structure['sectionB']->id, 'date' => '2026-11-26']);
+
+    // Owner and assigned Teacher see Attendance link in sidebar and access their allowed pages.
+    $this->actingAs($owner)->get($indexUrl)
+        ->assertOk()
+        ->assertSee($indexUrl, false)
+        ->assertSee('Class 5')
+        ->assertSee('Priya Teacher')
+        ->assertSee('Ravi Teacher');
+
+    // Teacher sees ONLY their assigned section on Today page (never sectionB), and cannot open sectionB's marking URL.
+    $this->actingAs($teacherA)->get($indexUrl)
+        ->assertOk()
+        ->assertSee($indexUrl, false)
+        ->assertSee('Class 5 – A')
+        ->assertDontSee('Class 5 – B')
+        ->assertSee($markSectionAUrl, false)
+        ->assertDontSee($markSectionBUrl, false);
+
+    $this->actingAs($teacherA)->get($markSectionAUrl)->assertOk();
+    $this->actingAs($teacherA)->get($markSectionBUrl)->assertForbidden();
+
+    // Non-Y-m-d or impossible dates return 404.
+    $this->actingAs($owner)->get("/{$school->id}/attendance/{$structure['sectionA']->id}/today")->assertNotFound();
+    $this->actingAs($owner)->get("/{$school->id}/attendance/{$structure['sectionA']->id}/26-11-2026")->assertNotFound();
+    $this->actingAs($owner)->get("/{$school->id}/attendance/{$structure['sectionA']->id}/2026-02-30")->assertNotFound();
+
+    // Cross-school section ID and outsider return 404.
+    $this->actingAs($owner)->get("/{$school->id}/attendance/{$otherStructure['sectionA']->id}/2026-11-26")->assertNotFound();
+    $this->actingAs($outsider)->get($indexUrl)->assertNotFound();
+    $this->actingAs($outsider)->get($markSectionAUrl)->assertNotFound();
+
+    // Accountant, Parent, and Student are denied on both routes and do not see Attendance sidebar group on dashboard.
+    foreach ([$accountant, $parent, $student] as $deniedUser) {
+        $this->actingAs($deniedUser)->get($indexUrl)->assertForbidden();
+        $this->actingAs($deniedUser)->get($markSectionAUrl)->assertForbidden();
+    }
+
+    $this->actingAs($accountant)->get(route('dashboard', ['school' => $school->id]))
+        ->assertOk()
+        ->assertDontSee('data-test="attendance-sidebar-group"', false);
+});
+
+test('Marking screen defaults new sessions to Present, enforces locked properties, saves with remarks, shows conflicts, and hides sensitive data from snapshot', function () {
+    CarbonImmutable::setTestNow('2026-11-26 09:15:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $teacher = createScreenAttendanceMember($school, SchoolRole::Teacher, 'Priya Teacher');
+    $admin = createScreenAttendanceMember($school, SchoolRole::Admin, 'Ramesh Admin');
+    $structure = createScreenAttendanceStructure($school, $teacher);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    // Admit a student with full guardian + sensitive fields to assert zero leakage into Livewire snapshot/DOM.
+    $admittedStudent = app(AdmitStudent::class)->handle(
+        $admin,
+        [
+            'admission_no' => 'ATT-PRIV-001',
+            'admission_date' => '2026-04-01',
+            'name' => 'Aarav Sharma',
+            'date_of_birth' => '2015-05-10',
+            'gender' => Gender::Male->value,
+            'social_category' => SocialCategory::General->value,
+            'religion' => 'Jainism',
+            'apaar_id' => '998877665544',
+            'pen' => '11223344556',
+            'aadhaar_last4' => '7654',
+            'address_line' => 'Secret Street 42',
+        ],
+        [
+            [
+                'name' => 'Secret Father Name',
+                'mobile' => '9876501234',
+                'relationship' => 'father',
+                'is_primary' => true,
+            ],
+        ],
+        [
+            'academic_year_id' => $structure['year']->id,
+            'section_id' => $structure['sectionA']->id,
+            'roll_number' => 1,
+            'enrolled_on' => '2026-04-01',
+        ],
+        true,
+    );
+
+    $e1 = $admittedStudent->enrollments()->firstOrFail();
+    $e2 = enrollScreenAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Diya Patel', 2);
+
+    $lw = Livewire::actingAs($teacher)->test(AttendanceMark::class, [
+        'section' => $structure['sectionA'],
+        'date' => '2026-11-26',
+    ]);
+
+    // Defaults every student to Present and version 0.
+    $lw->assertOk()
+        ->assertSet('sectionId', $structure['sectionA']->id)
+        ->assertSet('date', '2026-11-26')
+        ->assertSet('version', 0)
+        ->assertSet("statuses.{$e1->id}", 'present')
+        ->assertSet("statuses.{$e2->id}", 'present')
+        ->assertSee('Aarav Sharma')
+        ->assertSee('Diya Patel')
+        ->assertSee('Mark all present')
+        ->assertSee('data-test="save-attendance-button"', false);
+
+    // Privacy check: snapshot.data contains ONLY sectionId, date, version, statuses, remarks and zero guardian/sensitive strings.
+    $snapshotData = $lw->snapshot['data'] ?? [];
+    expect(array_keys($snapshotData))->toBe(['sectionId', 'date', 'version', 'statuses', 'remarks']);
+
+    $serializedSnapshotAndHtml = json_encode($lw->snapshot).$lw->html();
+    expect($serializedSnapshotAndHtml)->not->toContain(
+        'Secret Father Name',
+        '9876501234',
+        '998877665544',
+        '11223344556',
+        '7654',
+        'Jainism',
+        'Secret Street 42',
+    );
+
+    // Locked properties reject client tampering.
+    expect(fn () => $lw->set('sectionId', $structure['sectionB']->id))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+    expect(fn () => $lw->set('date', '2026-11-25'))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+    expect(fn () => $lw->set('version', 99))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    // Teacher marks Diya absent with a remark and saves.
+    $lw->set("statuses.{$e2->id}", AttendanceStatus::Absent->value)
+        ->set("remarks.{$e2->id}", 'Fever reported')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('version', 1)
+        ->assertSee('Saved by Priya Teacher at 9:15 AM');
+
+    expect(AttendanceRecord::query()->where('enrollment_id', $e2->id)->firstOrFail()->status)
+        ->toBe(AttendanceStatus::Absent);
+
+    // Concurrent Admin edits the session to version 2, causing teacher's stale version-1 screen to show conflict banner.
+    CarbonImmutable::setTestNow('2026-11-26 10:10:00 Asia/Kolkata');
+
+    app(TakeAttendance::class)->handle($admin, $structure['sectionA'], '2026-11-26', [
+        $e1->id => AttendanceStatus::Present->value,
+        $e2->id => AttendanceStatus::Late->value,
+    ], 1, [$e2->id => 'Reached late']);
+
+    $lw->set("statuses.{$e1->id}", AttendanceStatus::Absent->value)
+        ->call('save')
+        ->assertHasErrors(['version'])
+        ->assertSee('data-test="version-conflict-banner"', false)
+        ->assertSee('Attendance for this class was updated by Ramesh Admin at 10:10 AM');
+
+    // Reload register syncs latest version 2 cleanly.
+    $lw->call('reloadRegister')
+        ->assertHasNoErrors()
+        ->assertSet('version', 2)
+        ->assertSet("statuses.{$e1->id}", AttendanceStatus::Present->value)
+        ->assertSet("statuses.{$e2->id}", AttendanceStatus::Late->value)
+        ->assertSet("remarks.{$e2->id}", 'Reached late');
+});
+
+test('Marking screen shows read-only view for teachers on past dates and suppresses no-attendance banner when an existing session exists on a weekly off', function () {
+    CarbonImmutable::setTestNow('2026-11-28 11:00:00 Asia/Kolkata'); // Saturday 28 Nov
+
+    $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $teacher = createScreenAttendanceMember($school, SchoolRole::Teacher, 'Priya Teacher');
+    $admin = createScreenAttendanceMember($school, SchoolRole::Admin, 'Ramesh Admin');
+    $structure = createScreenAttendanceStructure($school, $teacher);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $e1 = enrollScreenAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Aarav Sharma', 1);
+
+    // Take Saturday 2026-11-21 attendance BEFORE Saturday becomes a weekly off.
+    $saturdayExisting = '2026-11-21';
+    $takeAttendance = app(TakeAttendance::class);
+    $takeAttendance->handle($admin, $structure['sectionA'], $saturdayExisting, [
+        $e1->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    app(UpdateWeeklyOffDays::class)->handle($admin, [6, 7]);
+    $school->refresh();
+    CurrentSchool::set($school);
+
+    // 1. Existing Saturday session: NO "no attendance" banner for Admin OR Teacher; Admin can edit, Teacher gets read-only.
+    Livewire::actingAs($admin)->test(AttendanceMark::class, [
+        'section' => $structure['sectionA'],
+        'date' => $saturdayExisting,
+    ])
+        ->assertDontSee('data-test="mark-non-working-banner"', false)
+        ->assertSee('data-test="save-attendance-button"', false)
+        ->set("statuses.{$e1->id}", AttendanceStatus::Late->value)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('version', 2);
+
+    // 2. Teacher on a past working date (Friday 2026-11-27) sees read-only view and cannot save.
+    Livewire::actingAs($teacher)->test(AttendanceMark::class, [
+        'section' => $structure['sectionA'],
+        'date' => '2026-11-27',
+    ])
+        ->assertSee('data-test="mark-readonly-notice"', false)
+        ->assertDontSee('data-test="save-attendance-button"', false)
+        ->assertDontSee('data-test="mark-all-present"', false)
+        ->call('save')
+        ->assertForbidden();
+
+    // 3. Unmarked Sunday (2026-11-22) or Holiday shows "no attendance" banner both on Marking and Today screens.
+    Holiday::factory()->for($school)->for($structure['year'])->create([
+        'date' => '2026-11-25',
+        'name' => 'Annual Day',
+    ]);
+
+    Livewire::actingAs($admin)->test(AttendanceMark::class, [
+        'section' => $structure['sectionA'],
+        'date' => '2026-11-22',
+    ])
+        ->assertSee('data-test="mark-non-working-banner"', false)
+        ->assertSee('Sunday: no attendance')
+        ->assertDontSee('data-test="save-attendance-button"', false);
+
+    Livewire::actingAs($admin)->test(AttendanceIndex::class, ['date' => '2026-11-22'])
+        ->assertSee('Sunday: no attendance');
+
+    Livewire::actingAs($admin)->test(AttendanceIndex::class, ['date' => '2026-11-25'])
+        ->assertSee('Annual Day: no attendance');
+});
+
+test('Admin overview supports filtering to Not marked and uses the same query budget for 5 sections and 40 sections', function () {
+    CarbonImmutable::setTestNow('2026-11-26 10:00:00 Asia/Kolkata');
+
+    // School with 5 sections
+    $smallSchool = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $smallAdmin = createScreenAttendanceMember($smallSchool, SchoolRole::Admin);
+    CurrentSchool::set($smallSchool);
+    $smallYear = AcademicYear::factory()->for($smallSchool)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $smallGrade = Grade::factory()->for($smallSchool)->create(['name' => 'Class 1', 'sort_order' => 1]);
+    $smallSections = [];
+    foreach (range(1, 5) as $i) {
+        $section = Section::factory()->for($smallSchool)->for($smallYear)->for($smallGrade)->create(['name' => "S{$i}"]);
+        enrollScreenAttendanceStudent($smallSchool, $smallYear, $section, "Small Child {$i}", 1);
+        $smallSections[] = $section;
+    }
+
+    // Mark first section in small school
+    setPermissionsTeamId($smallSchool->id);
+    $smallFirstEnrollment = Enrollment::query()->where('section_id', $smallSections[0]->id)->firstOrFail();
+    app(TakeAttendance::class)->handle($smallAdmin, $smallSections[0], '2026-11-26', [
+        $smallFirstEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // School with 40 sections
+    $largeSchool = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+    $largeAdmin = createScreenAttendanceMember($largeSchool, SchoolRole::Admin);
+    CurrentSchool::set($largeSchool);
+    $largeYear = AcademicYear::factory()->for($largeSchool)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $largeGrade = Grade::factory()->for($largeSchool)->create(['name' => 'Class 1', 'sort_order' => 1]);
+    $largeSections = [];
+    foreach (range(1, 40) as $i) {
+        $section = Section::factory()->for($largeSchool)->for($largeYear)->for($largeGrade)->create(['name' => "L{$i}"]);
+        enrollScreenAttendanceStudent($largeSchool, $largeYear, $section, "Large Child {$i}", 1);
+        $largeSections[] = $section;
+    }
+
+    // Mark first section in large school
+    setPermissionsTeamId($largeSchool->id);
+    $largeFirstEnrollment = Enrollment::query()->where('section_id', $largeSections[0]->id)->firstOrFail();
+    app(TakeAttendance::class)->handle($largeAdmin, $largeSections[0], '2026-11-26', [
+        $largeFirstEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // Warm Spatie permission cache and compare exact overview query budgets (5 sections vs 40 sections).
+    CurrentSchool::set($smallSchool);
+    setPermissionsTeamId($smallSchool->id);
+    $smallAdmin->can('viewAny', AttendanceSession::class);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $smallLw = Livewire::actingAs($smallAdmin)->test(AttendanceIndex::class);
+    $smallQueryCount = count(DB::getQueryLog());
+    DB::disableQueryLog();
+
+    $smallLw->assertSee('1 / 5')
+        ->assertSee('100.0%')
+        ->assertSee('S1')
+        ->assertSee('S2')
+        ->set('onlyUnmarked', true)
+        ->assertDontSee('status-marked-'.$smallSections[0]->id, false)
+        ->assertSee('status-unmarked-'.$smallSections[1]->id, false);
+
+    CurrentSchool::set($largeSchool);
+    setPermissionsTeamId($largeSchool->id);
+    $largeAdmin->can('viewAny', AttendanceSession::class);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    Livewire::actingAs($largeAdmin)->test(AttendanceIndex::class)
+        ->assertSee('1 / 40');
+    $largeQueryCount = count(DB::getQueryLog());
+    DB::disableQueryLog();
+
+    expect($largeQueryCount)->toBe($smallQueryCount);
+});

@@ -35,6 +35,14 @@ class AttendanceSessionPolicy
     }
 
     /**
+     * Determine whether the user holds full attendance management rights (all sections and past dates).
+     */
+    public function manage(User $user): bool
+    {
+        return $this->canForCurrentSchool($user, SchoolPermission::AttendanceManage);
+    }
+
+    /**
      * Determine whether the user can mark or edit attendance for a section on the given date.
      *
      * Weekly off days and holidays block creating new sessions; existing sessions remain editable by Owner/Admin.

@@ -2,6 +2,8 @@
 
 use App\Http\Controllers\ShowInvitationController;
 use App\Http\Middleware\SetCurrentSchool;
+use App\Livewire\Attendance\Index as AttendanceIndex;
+use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Livewire\Dashboard;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Schools\Index as SchoolsIndex;
@@ -19,6 +21,7 @@ use App\Livewire\Students\Import as StudentsImport;
 use App\Livewire\Students\Index as StudentsIndex;
 use App\Livewire\Students\Show as StudentsShow;
 use App\Models\AcademicYear;
+use App\Models\AttendanceSession;
 use App\Models\Grade;
 use App\Models\Holiday;
 use App\Models\Membership;
@@ -52,6 +55,15 @@ Route::prefix('{school}')
     ->middleware(['auth', 'verified', SetCurrentSchool::class])
     ->group(function () {
         Route::livewire('dashboard', Dashboard::class)->name('dashboard');
+
+        Route::livewire('attendance', AttendanceIndex::class)
+            ->can('viewAny', AttendanceSession::class)
+            ->name('attendance.index');
+
+        Route::livewire('attendance/{section}/{date}', AttendanceMark::class)
+            ->whereUlid('section')
+            ->where('date', '\d{4}-\d{2}-\d{2}')
+            ->name('attendance.mark');
 
         Route::livewire('setup/academic-years', SetupAcademicYears::class)
             ->can('viewAny', AcademicYear::class)
