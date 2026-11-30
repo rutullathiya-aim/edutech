@@ -21,6 +21,7 @@ use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Enums\SocialCategory;
 use App\Enums\StudentStatus;
+use App\Events\AttendanceTaken;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Enrollment;
@@ -36,6 +37,7 @@ use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Event;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
 use RuntimeException;
@@ -104,6 +106,11 @@ class DemoSeeder extends Seeder
      * @var list<int>
      */
     private const array LEFT_STUDENT_INDICES = [11, 46];
+
+    /**
+     * Realistic 2026 Diwali calendar date used when inside Sunrise's recent seeding window.
+     */
+    private const string DEMO_DIWALI_DATE = '2026-11-08';
 
     /**
      * Number of recent working days of demo attendance to seed for Sunrise Public School.
@@ -476,110 +483,115 @@ class DemoSeeder extends Seeder
         try {
             $activityLogStatus->disable();
 
-            $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+            Event::fakeFor(function () use ($sunrise, $actor): void {
+                $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
 
-            if ($year->isClosed()) {
-                return;
-            }
-
-            $today = $sunrise->today();
-            $yesterday = $today->subDay()->startOfDay();
-            $yearStart = $year->starts_on->startOfDay();
-            $yearEnd = $year->ends_on->startOfDay();
-            $anchorEnd = $yesterday->greaterThan($yearEnd) ? $yearEnd : $yesterday;
-
-            if ($anchorEnd->lessThan($yearStart)) {
-                return;
-            }
-
-            $this->ensureDemoHoliday($sunrise, $actor, $year, $yearStart, $anchorEnd);
-
-            $workingDates = $this->collectRecentWorkingDates($sunrise, $year, $yearStart, $anchorEnd);
-
-            if ($workingDates === []) {
-                return;
-            }
-
-            $sections = Section::query()
-                ->join('grades', 'grades.id', '=', 'sections.grade_id')
-                ->where('sections.academic_year_id', $year->id)
-                ->select('sections.*')
-                ->orderBy('grades.sort_order')
-                ->orderBy('sections.name')
-                ->get();
-
-            if ($sections->isEmpty()) {
-                return;
-            }
-
-            $existingSessionKeys = AttendanceSession::query()
-                ->where('academic_year_id', $year->id)
-                ->whereIn('date', $workingDates)
-                ->get(['section_id', 'date'])
-                ->mapWithKeys(static fn (AttendanceSession $session): array => [
-                    $session->section_id.'|'.$session->date->toDateString() => true,
-                ])
-                ->all();
-
-            // Keep the most recent past working day unmarked for Class 1-B so "Not marked only" has a past gap.
-            $gapDateStr = $workingDates[count($workingDates) - 1];
-            $gapSection = $sections->get(1) ?? $sections->first();
-            $gapSectionId = $gapSection->id;
-
-            $lowAttendanceEnrollmentId = Enrollment::query()
-                ->where('academic_year_id', $year->id)
-                ->whereHas('student', static function ($query): void {
-                    $query->where('admission_no', 'SPS-2026-001');
-                })
-                ->value('id');
-
-            $resolveRegister = app(ResolveRegister::class);
-            $takeAttendance = app(TakeAttendance::class);
-            $randomizer = new Randomizer(new Mt19937(self::DEMO_ATTENDANCE_SEED));
-
-            foreach ($workingDates as $dayIndex => $dateStr) {
-                foreach ($sections as $section) {
-                    if ($section->id === $gapSectionId && $dateStr === $gapDateStr) {
-                        continue;
-                    }
-
-                    if (isset($existingSessionKeys[$section->id.'|'.$dateStr])) {
-                        continue;
-                    }
-
-                    $register = $resolveRegister->handle($section, $dateStr);
-
-                    if ($register->rows->isEmpty()) {
-                        continue;
-                    }
-
-                    $statuses = [];
-                    $remarks = [];
-
-                    foreach ($register->rows as $row) {
-                        [$status, $remark] = $this->pickDemoAttendanceStatus(
-                            $randomizer,
-                            $dayIndex,
-                            is_string($lowAttendanceEnrollmentId) && $row->enrollmentId === $lowAttendanceEnrollmentId,
-                        );
-
-                        $statuses[$row->enrollmentId] = $status->value;
-
-                        if ($remark !== null) {
-                            $remarks[$row->enrollmentId] = $remark;
-                        }
-                    }
-
-                    $takeAttendance->handle(
-                        actor: $actor,
-                        section: $section,
-                        date: $dateStr,
-                        statuses: $statuses,
-                        expectedVersion: 0,
-                        remarks: $remarks,
-                    );
+                if ($year->isClosed()) {
+                    return;
                 }
-            }
+
+                $today = $sunrise->today();
+                $yesterday = $today->subDay()->startOfDay();
+                $yearStart = $year->starts_on->startOfDay();
+                $yearEnd = $year->ends_on->startOfDay();
+                $anchorEnd = $yesterday->greaterThan($yearEnd) ? $yearEnd : $yesterday;
+
+                if ($anchorEnd->lessThan($yearStart)) {
+                    return;
+                }
+
+                $this->ensureDemoHoliday($sunrise, $actor, $year, $yearStart, $anchorEnd);
+
+                $workingDates = $this->collectRecentWorkingDates($sunrise, $year, $yearStart, $anchorEnd);
+
+                if ($workingDates === []) {
+                    return;
+                }
+
+                $sections = Section::query()
+                    ->join('grades', 'grades.id', '=', 'sections.grade_id')
+                    ->where('sections.academic_year_id', $year->id)
+                    ->select('sections.*')
+                    ->with('grade:id,name')
+                    ->orderBy('grades.sort_order')
+                    ->orderBy('sections.name')
+                    ->get();
+
+                if ($sections->isEmpty()) {
+                    return;
+                }
+
+                $existingSessionKeys = AttendanceSession::query()
+                    ->where('academic_year_id', $year->id)
+                    ->whereIn('date', $workingDates)
+                    ->get(['section_id', 'date'])
+                    ->mapWithKeys(static fn (AttendanceSession $session): array => [
+                        $session->section_id.'|'.$session->date->toDateString() => true,
+                    ])
+                    ->all();
+
+                // Keep the most recent past working day unmarked for Class 1 - B so "Not marked only" has a past gap.
+                $gapDateStr = $workingDates[count($workingDates) - 1];
+                $gapSection = $sections->first(
+                    static fn (Section $section): bool => $section->grade->name === 'Class 1' && $section->name === 'B',
+                ) ?? $sections->first();
+                $gapSectionId = $gapSection->id;
+
+                $lowAttendanceEnrollmentId = Enrollment::query()
+                    ->where('academic_year_id', $year->id)
+                    ->whereHas('student', static function ($query): void {
+                        $query->where('admission_no', 'SPS-2026-001');
+                    })
+                    ->value('id');
+
+                $resolveRegister = app(ResolveRegister::class);
+                $takeAttendance = app(TakeAttendance::class);
+                $randomizer = new Randomizer(new Mt19937(self::DEMO_ATTENDANCE_SEED));
+
+                foreach ($workingDates as $dayIndex => $dateStr) {
+                    foreach ($sections as $section) {
+                        if ($section->id === $gapSectionId && $dateStr === $gapDateStr) {
+                            continue;
+                        }
+
+                        if (isset($existingSessionKeys[$section->id.'|'.$dateStr])) {
+                            continue;
+                        }
+
+                        $register = $resolveRegister->handle($section, $dateStr);
+
+                        if ($register->rows->isEmpty()) {
+                            continue;
+                        }
+
+                        $statuses = [];
+                        $remarks = [];
+
+                        foreach ($register->rows as $row) {
+                            [$status, $remark] = $this->pickDemoAttendanceStatus(
+                                $randomizer,
+                                $dayIndex,
+                                is_string($lowAttendanceEnrollmentId) && $row->enrollmentId === $lowAttendanceEnrollmentId,
+                            );
+
+                            $statuses[$row->enrollmentId] = $status->value;
+
+                            if ($remark !== null) {
+                                $remarks[$row->enrollmentId] = $remark;
+                            }
+                        }
+
+                        $takeAttendance->handle(
+                            actor: $actor,
+                            section: $section,
+                            date: $dateStr,
+                            statuses: $statuses,
+                            expectedVersion: 0,
+                            remarks: $remarks,
+                        );
+                    }
+                }
+            }, [AttendanceTaken::class]);
         } finally {
             if (! $wasDisabled) {
                 $activityLogStatus->enable();
@@ -604,13 +616,31 @@ class DemoSeeder extends Seeder
             return;
         }
 
+        $addHoliday = app(AddHoliday::class);
+        $timezone = $sunrise->timezone !== '' ? $sunrise->timezone : 'Asia/Kolkata';
+        $diwaliDate = CarbonImmutable::createFromFormat('!Y-m-d', self::DEMO_DIWALI_DATE, $timezone);
+        $windowStart = $anchorEnd->subDays(35);
+
+        if ($windowStart->lessThan($yearStart)) {
+            $windowStart = $yearStart;
+        }
+
+        if (
+            $diwaliDate instanceof CarbonImmutable
+            && $diwaliDate->greaterThanOrEqualTo($windowStart)
+            && $diwaliDate->lessThanOrEqualTo($anchorEnd)
+            && AttendanceSession::query()->where('date', self::DEMO_DIWALI_DATE)->doesntExist()
+        ) {
+            $addHoliday->handle($actor, $year, self::DEMO_DIWALI_DATE, 'Diwali');
+
+            return;
+        }
+
         $candidate = $anchorEnd->subDays(9);
 
         if ($candidate->lessThan($yearStart)) {
             $candidate = $anchorEnd;
         }
-
-        $addHoliday = app(AddHoliday::class);
 
         while ($candidate->greaterThanOrEqualTo($yearStart)) {
             $candidateStr = $candidate->toDateString();
