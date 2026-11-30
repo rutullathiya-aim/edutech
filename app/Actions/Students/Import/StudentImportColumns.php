@@ -297,6 +297,12 @@ class StudentImportColumns
      */
     public static function tempDirectory(): string
     {
+        $configured = config('schools.temp_path');
+
+        if (is_string($configured) && trim($configured) !== '') {
+            return rtrim(trim($configured), '\\/');
+        }
+
         return storage_path('app/private/tmp');
     }
 

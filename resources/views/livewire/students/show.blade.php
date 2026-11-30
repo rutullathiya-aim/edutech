@@ -430,11 +430,23 @@
                         @endif
                     </div>
 
-                    @if ($isYearClosed)
-                        <flux:badge color="amber" size="sm" data-test="fee-closed-year-badge">
-                            {{ __('Closed academic year (read-only)') }}
-                        </flux:badge>
-                    @endif
+                    <div class="flex flex-wrap items-center gap-2">
+                        @if ($isYearClosed)
+                            <flux:badge color="amber" size="sm" data-test="fee-closed-year-badge">
+                                {{ __('Closed academic year (read-only)') }}
+                            </flux:badge>
+                        @elseif ($this->canManageFees)
+                            <flux:button
+                                size="sm"
+                                variant="outline"
+                                icon="arrow-path"
+                                wire:click="syncStudentCharges"
+                                data-test="sync-student-charges-button"
+                            >
+                                {{ __("Sync this student's charges") }}
+                            </flux:button>
+                        @endif
+                    </div>
                 </div>
 
                 @if ($skippedPaidChargesNotice !== [])
@@ -442,10 +454,10 @@
                         variant="warning"
                         icon="exclamation-triangle"
                         :heading="__('Some paid charges were skipped')"
-                        data-test="reapply-skipped-paid-notice"
+                        data-test="sync-skipped-paid-notice"
                     >
                         <x-slot name="text">
-                            {{ __('Concessions were not changed on :count already-paid charge(s):', ['count' => count($skippedPaidChargesNotice)]) }}
+                            {{ __('Charges with payments recorded were left untouched (:count):', ['count' => count($skippedPaidChargesNotice)]) }}
                             {{ collect($skippedPaidChargesNotice)->map(static fn (array $item): string => $item['fee_head_name'].($item['installment_name'] !== null ? ' ('.$item['installment_name'].')' : ''))->implode(', ') }}.
                         </x-slot>
                     </flux:callout>
@@ -546,26 +558,15 @@
                             <flux:heading size="lg">{{ __('Concessions') }}</flux:heading>
 
                             @if ($this->canManageFees && ! $isYearClosed)
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <flux:button
-                                        size="sm"
-                                        variant="outline"
-                                        wire:click="reapplyStudentConcessions"
-                                        data-test="reapply-concessions-button"
-                                    >
-                                        {{ __('Reapply concessions') }}
-                                    </flux:button>
-
-                                    <flux:button
-                                        size="sm"
-                                        variant="primary"
-                                        icon="plus"
-                                        wire:click="openAssignConcessionModal"
-                                        data-test="assign-concession-button"
-                                    >
-                                        {{ __('Assign') }}
-                                    </flux:button>
-                                </div>
+                                <flux:button
+                                    size="sm"
+                                    variant="primary"
+                                    icon="plus"
+                                    wire:click="openAssignConcessionModal"
+                                    data-test="assign-concession-button"
+                                >
+                                    {{ __('Assign') }}
+                                </flux:button>
                             @endif
                         </div>
 
@@ -712,16 +713,20 @@
         </flux:modal>
 
         <flux:modal wire:model.self="showOptionalHeadModal" class="max-w-md">
+            @php
+                $optionalPreview = $this->optionalHeadPreviewSummary();
+            @endphp
+
             <form wire:submit="saveOptionalHead" class="space-y-5">
                 <div>
                     <flux:heading size="lg">{{ __('Optional fee head') }}</flux:heading>
-                    <flux:subheading>{{ __('Opt student into an optional head or set a student-specific instalment override.') }}</flux:subheading>
+                    <flux:subheading>{{ __('Opt student into an optional head or set a per-instalment override amount.') }}</flux:subheading>
                 </div>
 
                 <div class="space-y-4">
                     <flux:field>
                         <flux:label>{{ __('Fee head') }}</flux:label>
-                        <flux:select wire:model="optionalFeeHeadId" data-test="optional-head-select">
+                        <flux:select wire:model.live="optionalFeeHeadId" data-test="optional-head-select">
                             <flux:select.option value="">{{ __('Select optional fee head...') }}</flux:select.option>
                             @foreach ($this->activeOptionalFeeHeads as $optionalHeadOption)
                                 <flux:select.option :value="$optionalHeadOption->id">
@@ -733,16 +738,36 @@
                     </flux:field>
 
                     <flux:field>
-                        <flux:label>{{ __('Per-instalment override (₹, optional)') }}</flux:label>
+                        <flux:label>{{ __('Amount per instalment (₹)') }}</flux:label>
                         <flux:input
                             type="text"
                             inputmode="decimal"
-                            wire:model="optionalOverrideInput"
+                            wire:model.live.debounce.250ms="optionalOverrideInput"
                             :placeholder="__('Leave blank for grade fee structure amount')"
                             data-test="optional-override-input"
                         />
+                        <flux:description>{{ __('Charged once per applicable instalment. Leave blank to use the grade structure rate.') }}</flux:description>
                         <flux:error name="optionalOverrideInput" />
                     </flux:field>
+
+                    @if ($optionalPreview['installment_count'] > 0 && ! $optionalPreview['parse_error'])
+                        <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-300" data-test="optional-override-yearly-preview">
+                            @if ($optionalPreview['is_override'] && $optionalPreview['per_installment_paise'] !== null && $optionalPreview['yearly_total_paise'] !== null)
+                                {{ __(':amount per instalment × :count :unit = :yearly yearly total', [
+                                    'amount' => \App\Support\Money::format($optionalPreview['per_installment_paise']),
+                                    'count' => $optionalPreview['installment_count'],
+                                    'unit' => $optionalPreview['installment_count'] === 1 ? __('instalment') : __('instalments'),
+                                    'yearly' => \App\Support\Money::format($optionalPreview['yearly_total_paise']),
+                                ]) }}
+                            @elseif ($optionalPreview['yearly_total_paise'] !== null)
+                                {{ __('Grade default: :yearly yearly total across :count :unit.', [
+                                    'yearly' => \App\Support\Money::format($optionalPreview['yearly_total_paise']),
+                                    'count' => $optionalPreview['installment_count'],
+                                    'unit' => $optionalPreview['installment_count'] === 1 ? __('instalment') : __('instalments'),
+                                ]) }}
+                            @endif
+                        </div>
+                    @endif
                 </div>
 
                 <div class="flex justify-end gap-2 pt-2">

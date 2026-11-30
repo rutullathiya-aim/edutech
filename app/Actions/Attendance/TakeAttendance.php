@@ -163,7 +163,7 @@ class TakeAttendance
                     }
 
                     $recordPayload = [
-                        'id' => (string) Str::ulid(),
+                        'id' => strtolower((string) Str::ulid()),
                         'school_id' => $school->id,
                         'attendance_session_id' => $lockedSession instanceof AttendanceSession ? $lockedSession->id : '',
                         'enrollment_id' => $row->enrollmentId,

@@ -15,6 +15,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * Assignment opting an enrollment into an optional fee head (with optional per-instalment amount override).
  *
+ * Scoped to its academic year through the immutable Enrollment.academic_year_id via (school_id, enrollment_id).
+ *
  * @property string $id
  * @property string $school_id
  * @property string $enrollment_id

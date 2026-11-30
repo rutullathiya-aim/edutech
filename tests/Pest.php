@@ -3,6 +3,33 @@
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
+$pestTempPath = dirname(__DIR__).DIRECTORY_SEPARATOR.'storage'.DIRECTORY_SEPARATOR.'framework'.DIRECTORY_SEPARATOR.'testing'.DIRECTORY_SEPARATOR.'tmp-'.getmypid().'-'.bin2hex(random_bytes(4));
+
+$_ENV['SCHOOL_TEMP_PATH'] = $pestTempPath;
+$_SERVER['SCHOOL_TEMP_PATH'] = $pestTempPath;
+putenv("SCHOOL_TEMP_PATH={$pestTempPath}");
+
+register_shutdown_function(static function () use ($pestTempPath): void {
+    if (! is_dir($pestTempPath)) {
+        return;
+    }
+
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($pestTempPath, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+
+    foreach ($iterator as $item) {
+        if ($item->isDir()) {
+            @rmdir($item->getPathname());
+        } else {
+            @unlink($item->getPathname());
+        }
+    }
+
+    @rmdir($pestTempPath);
+});
+
 /*
 |--------------------------------------------------------------------------
 | Test Case

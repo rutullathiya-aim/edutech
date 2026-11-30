@@ -15,6 +15,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * Approved discount assignment linking a ConcessionType onto one academic-year enrollment.
  *
+ * Scoped to its academic year through the immutable Enrollment.academic_year_id via (school_id, enrollment_id).
+ *
  * @property string $id
  * @property string $school_id
  * @property string $enrollment_id

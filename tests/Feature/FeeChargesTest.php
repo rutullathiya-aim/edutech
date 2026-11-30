@@ -5,6 +5,7 @@ use App\Actions\Fees\AssignEnrollmentOptionalHead;
 use App\Actions\Fees\GenerateFeeCharges;
 use App\Actions\Fees\ReapplyConcessions;
 use App\Actions\Fees\RemoveEnrollmentConcession;
+use App\Actions\Fees\RemoveEnrollmentOptionalHead;
 use App\Actions\Fees\SaveConcessionType;
 use App\Actions\Fees\SaveFeeStructure;
 use App\Actions\Fees\SetConcessionTypeActive;
@@ -36,6 +37,8 @@ use App\Tenant\CurrentSchool;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Spatie\Permission\PermissionRegistrar;
@@ -233,14 +236,20 @@ test('GenerateFeeCharges is idempotent, generates only newly enrolled students o
 
     $auditAfterFirst = Activity::query()->where('log_name', 'fee_charge')->latest('id')->first();
     expect($auditAfterFirst)->not->toBeNull()
-        ->and($auditAfterFirst->event)->toBe('fee_charges_generated')
-        ->and($auditAfterFirst->description)->toBe('4 charges, ₹40,000.00, for 1 student');
+        ->and($auditAfterFirst->event)->toBe('fee_charges_synced')
+        ->and($auditAfterFirst->properties['charges_created'])->toBe(4)
+        ->and($auditAfterFirst->properties['charges_updated'])->toBe(0)
+        ->and($auditAfterFirst->properties['charges_reinstated'])->toBe(0)
+        ->and($auditAfterFirst->properties['charges_cancelled'])->toBe(0)
+        ->and($auditAfterFirst->properties['charges_skipped_paid'])->toBe(0)
+        ->and($auditAfterFirst->description)->toBe('4 created, 0 updated, 0 reinstated, 0 cancelled, 0 skipped (paid), ₹40,000.00, for 1 student');
 
     // Second run writes zero charges and zero additional audit entries.
     $totalAuditsBefore = Activity::query()->count();
     $second = $generate->handle($admin, $year);
 
-    expect($second->chargesCreated)->toBe(0)
+    expect($second->hasChanges())->toBeFalse()
+        ->and($second->chargesCreated)->toBe(0)
         ->and($second->studentsAffected)->toBe(0)
         ->and(FeeCharge::query()->count())->toBe(4)
         ->and(Activity::query()->count())->toBe($totalAuditsBefore);
@@ -256,7 +265,114 @@ test('GenerateFeeCharges is idempotent, generates only newly enrolled students o
         ->and(FeeCharge::query()->count())->toBe(9);
 
     $auditAfterThird = Activity::query()->where('log_name', 'fee_charge')->latest('id')->first();
-    expect($auditAfterThird->description)->toBe('5 charges, ₹45,000.00, for 1 student');
+    expect($auditAfterThird->description)->toBe('5 created, 0 updated, 0 reinstated, 0 cancelled, 0 skipped (paid), ₹45,000.00, for 1 student');
+});
+
+test('GenerateFeeCharges syncs edited amounts, cancels removed lines or optional heads, reinstates re-added charges, and never touches paid charges', function () {
+    $fx = createFeeBillingFixture();
+    ['school' => $school, 'admin' => $admin, 'year' => $year, 'grade' => $grade, 'section' => $section, 'q1' => $q1, 'q2' => $q2, 'q3' => $q3, 'q4' => $q4, 'tuition' => $tuition, 'bus' => $bus] = $fx;
+
+    $student = Student::factory()->for($school)->create(['admission_date' => '2025-04-01']);
+    $enrollment = Enrollment::factory()->for($school)->for($student)->for($section)->for($year)->create([
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    $optBus = app(AssignEnrollmentOptionalHead::class)->handle($admin, $enrollment, $bus, 150_000);
+    $sibling = app(SaveConcessionType::class)->handle($admin, 'Sibling 10%', ConcessionKind::Percent, 1_000, [$tuition->id]);
+    app(AssignEnrollmentConcession::class)->handle($admin, $enrollment, $sibling, 'Sibling discount');
+
+    $generate = app(GenerateFeeCharges::class);
+    $generate->handle($admin, $year);
+
+    // Editing unpaid structure amounts and optional overrides syncs existing unpaid charges.
+    app(SaveFeeStructure::class)->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q4->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 150_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 150_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 150_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q4->id, 'amount_paise' => 150_000],
+    ]);
+    app(AssignEnrollmentOptionalHead::class)->handle($admin, $enrollment, $bus, 200_000);
+
+    // Deactivating the already-assigned concession still preserves its discount on sync.
+    app(SetConcessionTypeActive::class)->handle($admin, $sibling, false);
+
+    $previewUpdate = $generate->preview($admin, $year);
+    $syncUpdate = $generate->handle($admin, $year);
+
+    expect($previewUpdate->chargesUpdated)->toBe(8)
+        ->and($syncUpdate->chargesUpdated)->toBe(8)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $tuition->id)->firstOrFail()->amount_paise)->toBe(1_200_000)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $tuition->id)->firstOrFail()->concession_paise)->toBe(120_000)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->firstOrFail()->amount_paise)->toBe(200_000);
+
+    // Removing optional head cancels all unpaid Bus charges cleanly, leaving Tuition untouched.
+    app(RemoveEnrollmentOptionalHead::class)->handle($admin, $optBus);
+    $syncRemoveBus = $generate->handle($admin, $year, enrollment: $enrollment);
+
+    expect($syncRemoveBus->chargesCancelled)->toBe(4)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->whereNotNull('cancelled_at')->count())->toBe(4);
+
+    $cancelledBus = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->firstOrFail();
+    expect($cancelledBus->cancelled_by)->toBe($admin->id)
+        ->and($cancelledBus->cancel_reason)->toBe('Fee structure changed')
+        ->and($cancelledBus->owedPaise())->toBe(0);
+
+    // Removing Q4 Tuition from grade structure cancels Q4 Tuition; re-adding Q4 Tuition & Bus reinstates them cleanly.
+    app(SaveFeeStructure::class)->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 1_200_000],
+    ]);
+
+    $syncRemoveQ4 = $generate->handle($admin, $year, grade: $grade);
+    expect($syncRemoveQ4->chargesCancelled)->toBe(1)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $tuition->id)->where('fee_installment_id', $q4->id)->firstOrFail()->isCancelled())->toBeTrue();
+
+    // Re-add Q4 Tuition (with new amount) and re-opt Bus -> cancelled rows are reinstated cleanly.
+    app(SaveFeeStructure::class)->handle($admin, $year, $grade, [
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 1_200_000],
+        ['fee_head_id' => $tuition->id, 'fee_installment_id' => $q4->id, 'amount_paise' => 1_300_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 150_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 150_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q3->id, 'amount_paise' => 150_000],
+        ['fee_head_id' => $bus->id, 'fee_installment_id' => $q4->id, 'amount_paise' => 150_000],
+    ]);
+    $optBus2 = app(AssignEnrollmentOptionalHead::class)->handle($admin, $enrollment, $bus, 210_000);
+
+    $syncReinstate = $generate->handle($admin, $year);
+    expect($syncReinstate->chargesReinstated)->toBe(5)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $tuition->id)->where('fee_installment_id', $q4->id)->firstOrFail()->isCancelled())->toBeFalse()
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $tuition->id)->where('fee_installment_id', $q4->id)->firstOrFail()->amount_paise)->toBe(1_300_000)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->firstOrFail()->amount_paise)->toBe(210_000);
+
+    // Mark Q1 Bus as paid, then remove Bus: paid Q1 Bus stays intact and is reported in skippedPaidCharges; Q2-Q4 Bus are cancelled.
+    $q1Bus = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->where('fee_installment_id', $q1->id)->firstOrFail();
+    $q1Bus->update(['paid_paise' => 100_000]);
+
+    app(RemoveEnrollmentOptionalHead::class)->handle($admin, $optBus2);
+    $syncWithPaid = $generate->handle($admin, $year, enrollment: $enrollment);
+
+    expect($syncWithPaid->chargesCancelled)->toBe(3)
+        ->and($syncWithPaid->chargesSkippedPaid)->toBe(1)
+        ->and($syncWithPaid->skippedPaidCharges[0]['fee_charge_id'])->toBe($q1Bus->id)
+        ->and($q1Bus->fresh()->isCancelled())->toBeFalse()
+        ->and($q1Bus->fresh()->paid_paise)->toBe(100_000);
+
+    // Running sync twice does nothing and writes zero additional audit entries.
+    $auditsBeforeNoOp = Activity::query()->count();
+    $noOp = $generate->handle($admin, $year, enrollment: $enrollment);
+    expect($noOp->chargesCreated)->toBe(0)
+        ->and($noOp->chargesUpdated)->toBe(0)
+        ->and($noOp->chargesReinstated)->toBe(0)
+        ->and($noOp->chargesCancelled)->toBe(0)
+        ->and($noOp->chargesSkippedPaid)->toBe(1)
+        ->and(Activity::query()->count())->toBe($auditsBeforeNoOp);
 });
 
 test('Concessions compute RTE 100%, Sibling 10% half-up rupee rounding, and fixed capped discounts without floats', function () {
@@ -322,6 +438,12 @@ test('Concessions compute RTE 100%, Sibling 10% half-up rupee rounding, and fixe
         ->toThrow(ValidationException::class)
         ->and(fn () => $assignConcession->handle($admin, $enrC, $sibling, 'Late request'))
         ->toThrow(ValidationException::class);
+
+    // Deactivating a concession still allows already-assigned students (Student B) to keep their concession when syncing.
+    $chargesBeforeSync = (int) FeeCharge::query()->where('enrollment_id', $enrB->id)->where('fee_head_id', $tuition->id)->sum('concession_paise');
+    app(GenerateFeeCharges::class)->handle($admin, $year, enrollment: $enrB);
+    expect((int) FeeCharge::query()->where('enrollment_id', $enrB->id)->where('fee_head_id', $tuition->id)->sum('concession_paise'))
+        ->toBe($chargesBeforeSync);
 });
 
 test('ReapplyConcessions updates unpaid charges and preserves charges with paid_paise > 0', function () {
@@ -446,12 +568,12 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
         ->assertSee('data-test="student-receipts-placeholder"', false)
         ->assertSee('₹40,000.00')
         ->assertDontSee('data-test="assign-concession-button"', false)
-        ->assertDontSee('data-test="reapply-concessions-button"', false)
+        ->assertDontSee('data-test="sync-student-charges-button"', false)
         ->assertDontSee('data-test="assign-optional-head-button"', false)
         ->call('openAssignConcessionModal')
         ->assertForbidden();
 
-    // 4) Owner can assign concession & optional head via Students\Show and reapply concessions.
+    // 4) Owner sees yearly preview when setting optional override, assigns concession & optional head, and syncs charges.
     $showOwner = Livewire::actingAs($owner)
         ->test(StudentShow::class, ['student' => $student])
         ->call('setTab', 'fees')
@@ -463,19 +585,49 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
         ->call('openOptionalHeadModal')
         ->set('optionalFeeHeadId', $bus->id)
         ->set('optionalOverrideInput', '1,800')
+        ->assertSee('₹1,800.00 per instalment × 4 instalments = ₹7,200.00 yearly total')
         ->call('saveOptionalHead')
         ->assertHasNoErrors()
-        ->call('reapplyStudentConcessions')
-        ->assertSee('₹36,000.00');
+        ->call('syncStudentCharges')
+        ->assertSee('₹43,200.00');
 
     expect(EnrollmentConcession::query()->where('enrollment_id', $enrollment->id)->count())->toBe(1)
         ->and(EnrollmentOptionalHead::query()->where('enrollment_id', $enrollment->id)->firstOrFail()->amount_paise)->toBe(180_000)
-        ->and((int) FeeCharge::query()->where('enrollment_id', $enrollment->id)->sum('concession_paise'))->toBe(400_000);
+        ->and((int) FeeCharge::query()->where('enrollment_id', $enrollment->id)->sum('concession_paise'))->toBe(400_000)
+        ->and((int) FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->sum('amount_paise'))->toBe(720_000);
 
-    // Optional head removal action works cleanly.
+    // Removing optional head + syncing cancels the unpaid Bus charges cleanly on the ledger.
     $optAssignment = EnrollmentOptionalHead::query()->where('enrollment_id', $enrollment->id)->firstOrFail();
-    $showOwner->call('removeOptionalHead', $optAssignment->id)->assertHasNoErrors();
-    expect(EnrollmentOptionalHead::query()->where('enrollment_id', $enrollment->id)->count())->toBe(0);
+    $showOwner->call('removeOptionalHead', $optAssignment->id)
+        ->assertHasNoErrors()
+        ->call('syncStudentCharges')
+        ->assertSee('₹36,000.00');
+    expect(EnrollmentOptionalHead::query()->where('enrollment_id', $enrollment->id)->count())->toBe(0)
+        ->and(FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_head_id', $bus->id)->whereNull('cancelled_at')->count())->toBe(0);
+
+    // 5) Composite FK prevents inserting a FeeCharge whose academic_year_id differs from its enrollment's academic_year_id.
+    $otherYearInSameSchool = AcademicYear::factory()->for($school)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+
+    expect(fn () => DB::table('fee_charges')->insert([
+        'id' => '01m8nytestcrossyear00000001',
+        'school_id' => $school->id,
+        'academic_year_id' => $otherYearInSameSchool->id,
+        'enrollment_id' => $enrollment->id,
+        'fee_head_id' => $tuition->id,
+        'fee_installment_id' => null,
+        'kind' => FeeChargeKind::Manual->value,
+        'amount_paise' => 100_000,
+        'concession_paise' => 0,
+        'paid_paise' => 0,
+        'due_date' => '2027-05-01',
+        'created_by' => $admin->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]))->toThrow(QueryException::class);
 
     // 5) Disabled staff and cross-school records are blocked.
     expect(fn () => app(GenerateFeeCharges::class)->handle($disabledAdmin, $year))

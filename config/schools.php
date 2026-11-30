@@ -26,4 +26,16 @@ return [
 
     'terms_version' => env('SCHOOL_TERMS_VERSION', '2026-11-01'),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Spreadsheet Temporary Directory
+    |--------------------------------------------------------------------------
+    |
+    | Directory used for temporary XLSX generation, parsing, and exports.
+    | Defaults to storage/app/private/tmp when null or empty.
+    |
+    */
+
+    'temp_path' => env('SCHOOL_TEMP_PATH'),
+
 ];

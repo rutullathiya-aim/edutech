@@ -118,6 +118,16 @@ class Setup extends Component
 
     public int $previewChargesCount = 0;
 
+    public int $previewCreatedCount = 0;
+
+    public int $previewUpdatedCount = 0;
+
+    public int $previewReinstatedCount = 0;
+
+    public int $previewCancelledCount = 0;
+
+    public int $previewSkippedPaidCount = 0;
+
     public int $previewStudentsCount = 0;
 
     public int $previewGrossPaise = 0;
@@ -980,17 +990,21 @@ class Setup extends Component
         $this->showGenerateModal = false;
         unset($this->installments, $this->feeHeads);
 
-        if ($result->chargesCreated === 0) {
-            Flux::toast(text: __('No new charges to generate — all eligible charges already exist.'));
+        if (! $result->hasChanges()) {
+            Flux::toast(
+                variant: $result->chargesSkippedPaid > 0 ? 'warning' : null,
+                text: $result->chargesSkippedPaid > 0
+                    ? __('No unpaid charges changed; :count paid charge(s) were left untouched.', ['count' => $result->chargesSkippedPaid])
+                    : __('Fee charges are already in sync — no changes needed.'),
+            );
 
             return;
         }
 
         Flux::toast(
             variant: 'success',
-            text: __('Generated :count charges (:net) for :students students.', [
-                'count' => $result->chargesCreated,
-                'net' => Money::format($result->netAmountPaise),
+            text: __('Synced charges (:summary) for :students students.', [
+                'summary' => $result->summaryText(includeSkippedPaid: true),
                 'students' => $result->studentsAffected,
             ]),
         );
@@ -1016,7 +1030,12 @@ class Setup extends Component
         $grade = $this->generateScope === 'grade' ? $this->selectedGrade() : null;
         $result = $generateFeeCharges->preview($actor, $year, $grade);
 
-        $this->previewChargesCount = $result->chargesCreated;
+        $this->previewCreatedCount = $result->chargesCreated;
+        $this->previewUpdatedCount = $result->chargesUpdated;
+        $this->previewReinstatedCount = $result->chargesReinstated;
+        $this->previewCancelledCount = $result->chargesCancelled;
+        $this->previewSkippedPaidCount = $result->chargesSkippedPaid;
+        $this->previewChargesCount = $result->chargesCreated + $result->chargesUpdated + $result->chargesReinstated + $result->chargesCancelled;
         $this->previewStudentsCount = $result->studentsAffected;
         $this->previewGrossPaise = $result->grossAmountPaise;
         $this->previewConcessionPaise = $result->concessionAmountPaise;

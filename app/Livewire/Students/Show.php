@@ -4,7 +4,7 @@ namespace App\Livewire\Students;
 
 use App\Actions\Fees\AssignEnrollmentConcession;
 use App\Actions\Fees\AssignEnrollmentOptionalHead;
-use App\Actions\Fees\ReapplyConcessions;
+use App\Actions\Fees\GenerateFeeCharges;
 use App\Actions\Fees\RemoveEnrollmentConcession;
 use App\Actions\Fees\RemoveEnrollmentOptionalHead;
 use App\Enums\AttendanceStatus;
@@ -18,10 +18,13 @@ use App\Models\EnrollmentConcession;
 use App\Models\EnrollmentOptionalHead;
 use App\Models\FeeCharge;
 use App\Models\FeeHead;
+use App\Models\FeeInstallment;
+use App\Models\FeeStructureLine;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use App\Support\Money;
+use Carbon\CarbonImmutable;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
@@ -83,16 +86,18 @@ class Show extends Component
     public string $optionalOverrideInput = '';
 
     /**
-     * Paid charges left untouched during the most recent Reapply concessions run.
+     * Paid charges left untouched during the most recent Sync charges run.
      *
      * @var list<array{
      *     fee_charge_id: string,
+     *     enrollment_id: string,
      *     fee_head_name: string,
      *     installment_name: string|null,
      *     amount_paise: int,
      *     paid_paise: int,
      *     current_concession_paise: int,
-     *     computed_concession_paise: int,
+     *     planned_amount_paise: int|null,
+     *     planned_concession_paise: int|null,
      * }>
      */
     public array $skippedPaidChargesNotice = [];
@@ -571,9 +576,121 @@ class Show extends Component
     }
 
     /**
-     * Recalculate concessions across unpaid structure charges on the selected enrollment.
+     * Compute instalment count and live yearly total preview for the optional head modal.
+     *
+     * @return array{
+     *     installment_count: int,
+     *     per_installment_paise: int|null,
+     *     yearly_total_paise: int|null,
+     *     is_override: bool,
+     *     parse_error: bool,
+     * }
      */
-    public function reapplyStudentConcessions(ReapplyConcessions $reapplyConcessions): void
+    public function optionalHeadPreviewSummary(): array
+    {
+        $enrollment = $this->resolveSelectedFeeEnrollment();
+
+        if (! $enrollment instanceof Enrollment) {
+            return [
+                'installment_count' => 0,
+                'per_installment_paise' => null,
+                'yearly_total_paise' => null,
+                'is_override' => false,
+                'parse_error' => false,
+            ];
+        }
+
+        /** @var Collection<int, FeeInstallment> $yearInstallments */
+        $yearInstallments = FeeInstallment::query()
+            ->where('academic_year_id', $enrollment->academic_year_id)
+            ->ordered()
+            ->get();
+
+        $enrolledOn = $enrollment->enrolled_on->startOfDay();
+        $leftOn = $enrollment->left_on?->startOfDay();
+
+        /** @var list<FeeInstallment> $eligibleInstallments */
+        $eligibleInstallments = [];
+
+        foreach ($yearInstallments as $installment) {
+            $periodEnd = $installment->periodEndDate($yearInstallments, $enrollment->academicYear);
+
+            if (! $periodEnd->greaterThan($enrolledOn)) {
+                continue;
+            }
+
+            if ($leftOn instanceof CarbonImmutable && $installment->due_date->startOfDay()->greaterThan($leftOn)) {
+                continue;
+            }
+
+            $eligibleInstallments[] = $installment;
+        }
+
+        $structureTotalPaise = null;
+
+        if ($this->optionalFeeHeadId !== '') {
+            $structureAmountsByInst = FeeStructureLine::query()
+                ->where('academic_year_id', $enrollment->academic_year_id)
+                ->where('grade_id', $enrollment->section->grade_id)
+                ->where('fee_head_id', $this->optionalFeeHeadId)
+                ->pluck('amount_paise', 'fee_installment_id');
+
+            if ($structureAmountsByInst->isNotEmpty()) {
+                $matched = [];
+                $structureSum = 0;
+
+                foreach ($eligibleInstallments as $installment) {
+                    $lineAmount = $structureAmountsByInst->get($installment->id);
+
+                    if ($lineAmount !== null && $lineAmount > 0) {
+                        $matched[] = $installment;
+                        $structureSum += (int) $lineAmount;
+                    }
+                }
+
+                $eligibleInstallments = $matched;
+                $structureTotalPaise = $structureSum;
+            }
+        }
+
+        $count = count($eligibleInstallments);
+        $rawOverride = trim($this->optionalOverrideInput);
+
+        if ($rawOverride === '') {
+            return [
+                'installment_count' => $count,
+                'per_installment_paise' => null,
+                'yearly_total_paise' => $structureTotalPaise,
+                'is_override' => false,
+                'parse_error' => false,
+            ];
+        }
+
+        try {
+            $perInstallmentPaise = Money::toPaise($rawOverride);
+        } catch (InvalidArgumentException) {
+            return [
+                'installment_count' => $count,
+                'per_installment_paise' => null,
+                'yearly_total_paise' => null,
+                'is_override' => true,
+                'parse_error' => true,
+            ];
+        }
+
+        return [
+            'installment_count' => $count,
+            'per_installment_paise' => $perInstallmentPaise,
+            'yearly_total_paise' => $perInstallmentPaise * $count,
+            'is_override' => true,
+            'parse_error' => false,
+        ];
+    }
+
+    /**
+     * Sync structure charges (creating missing, updating unpaid, cancelling removed) for the selected enrollment.
+     */
+    public function syncStudentCharges(GenerateFeeCharges $generateFeeCharges): void
     {
         $actor = auth()->user();
 
@@ -591,27 +708,24 @@ class Show extends Component
             return;
         }
 
-        $result = $reapplyConcessions->handle($actor, $enrollment);
+        $result = $generateFeeCharges->handle($actor, $enrollment->academicYear, enrollment: $enrollment);
         $this->skippedPaidChargesNotice = $result->skippedPaidCharges;
         unset($this->feeLedger);
 
-        if ($result->chargesSkippedPaid > 0 && $result->chargesUpdated === 0) {
-            Flux::toast(variant: 'warning', text: __('No unpaid charges updated; :count paid charges were left untouched.', [
-                'count' => $result->chargesSkippedPaid,
-            ]));
-
-            return;
-        }
-
-        if ($result->chargesUpdated === 0) {
-            Flux::toast(text: __('All unpaid charges already match current concessions.'));
+        if (! $result->hasChanges()) {
+            Flux::toast(
+                variant: $result->chargesSkippedPaid > 0 ? 'warning' : null,
+                text: $result->chargesSkippedPaid > 0
+                    ? __('No unpaid charges updated; :count paid charge(s) were left untouched.', ['count' => $result->chargesSkippedPaid])
+                    : __('All charges already match current fee structure, optional heads, and concessions.'),
+            );
 
             return;
         }
 
         Flux::toast(
             variant: 'success',
-            text: __('Updated concessions on :count unpaid charges.', ['count' => $result->chargesUpdated]),
+            text: __('Student charges synced (:summary).', ['summary' => $result->summaryText(includeSkippedPaid: false)]),
         );
     }
 

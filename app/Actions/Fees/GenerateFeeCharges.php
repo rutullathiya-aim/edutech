@@ -31,37 +31,45 @@ class GenerateFeeCharges
     use AuthorizesLockedFeeActions;
 
     /**
-     * Calculate how many charges and totals would be created without writing to the database.
+     * Calculate pending creates, updates, reinstatements, cancellations, and skipped paid charges without writing.
      */
-    public function preview(User $actor, AcademicYear $academicYear, ?Grade $grade = null): GenerateFeeChargesResult
-    {
+    public function preview(
+        User $actor,
+        AcademicYear $academicYear,
+        ?Grade $grade = null,
+        ?Enrollment $enrollment = null,
+    ): GenerateFeeChargesResult {
         $school = CurrentSchool::getOrFail();
 
-        $this->assertTenantParents($school->id, $academicYear, $grade);
+        $this->assertTenantParents($school->id, $academicYear, $grade, $enrollment);
         Gate::forUser($actor)->authorize('create', FeeCharge::class);
 
         if ($academicYear->isClosed()) {
             throw ValidationException::withMessages([
-                'academic_year_id' => __('Cannot generate fee charges for a closed academic year.'),
+                'academic_year_id' => __('Cannot sync fee charges for a closed academic year.'),
             ]);
         }
 
-        $planned = $this->planPendingCharges($school->id, $academicYear, $grade, $actor->id, lock: false);
+        $planned = $this->planSync($school->id, $academicYear, $grade, $enrollment, $actor->id, lock: false);
 
         return $planned['result'];
     }
 
     /**
-     * Generate missing student structure fee charges idempotently inside a year-first locked transaction.
+     * Sync student structure fee charges for an academic year (optionally scoped to one grade or enrollment).
      */
-    public function handle(User $actor, AcademicYear $academicYear, ?Grade $grade = null): GenerateFeeChargesResult
-    {
+    public function handle(
+        User $actor,
+        AcademicYear $academicYear,
+        ?Grade $grade = null,
+        ?Enrollment $enrollment = null,
+    ): GenerateFeeChargesResult {
         $school = CurrentSchool::getOrFail();
 
-        $this->assertTenantParents($school->id, $academicYear, $grade);
+        $this->assertTenantParents($school->id, $academicYear, $grade, $enrollment);
         Gate::forUser($actor)->authorize('create', FeeCharge::class);
 
-        return DB::transaction(function () use ($actor, $school, $academicYear, $grade): GenerateFeeChargesResult {
+        return DB::transaction(function () use ($actor, $school, $academicYear, $grade, $enrollment): GenerateFeeChargesResult {
             $lockedYear = AcademicYear::query()
                 ->where('school_id', $school->id)
                 ->whereKey($academicYear->id)
@@ -72,47 +80,108 @@ class GenerateFeeCharges
                 ? Grade::query()->where('school_id', $school->id)->whereKey($grade->id)->lockForUpdate()->firstOrFail()
                 : null;
 
+            $lockedEnrollment = $enrollment instanceof Enrollment
+                ? Enrollment::query()
+                    ->where('academic_year_id', $lockedYear->id)
+                    ->whereKey($enrollment->id)
+                    ->with('section')
+                    ->lockForUpdate()
+                    ->firstOrFail()
+                : null;
+
+            if ($lockedEnrollment instanceof Enrollment && $lockedGrade instanceof Grade && $lockedEnrollment->section->grade_id !== $lockedGrade->id) {
+                throw ValidationException::withMessages([
+                    'enrollment_id' => __('Selected enrollment does not belong to the chosen grade.'),
+                ]);
+            }
+
             $this->authorizeLockedActor($actor, $school->id, 'create', FeeCharge::class);
 
             if ($lockedYear->isClosed()) {
                 throw ValidationException::withMessages([
-                    'academic_year_id' => __('Cannot generate fee charges for a closed academic year.'),
+                    'academic_year_id' => __('Cannot sync fee charges for a closed academic year.'),
                 ]);
             }
 
-            $planned = $this->planPendingCharges($school->id, $lockedYear, $lockedGrade, $actor->id, lock: true);
+            $plan = $this->planSync($school->id, $lockedYear, $lockedGrade, $lockedEnrollment, $actor->id, lock: true);
 
-            /** @var list<array<string, int|string|null>> $rows */
-            $rows = $planned['rows'];
-            $result = $planned['result'];
+            /** @var list<array<string, int|string|null>> $insertRows */
+            $insertRows = $plan['insertRows'];
 
-            if ($rows === []) {
+            /** @var list<array{charge: FeeCharge, amount_paise: int, concession_paise: int, due_date: CarbonImmutable}> $updates */
+            $updates = $plan['updates'];
+
+            /** @var list<array{charge: FeeCharge, amount_paise: int, concession_paise: int, due_date: CarbonImmutable}> $reinstates */
+            $reinstates = $plan['reinstates'];
+
+            /** @var list<FeeCharge> $cancels */
+            $cancels = $plan['cancels'];
+
+            $result = $plan['result'];
+
+            if (! $result->hasChanges()) {
                 return $result;
             }
 
-            foreach (array_chunk($rows, 50) as $chunk) {
+            foreach (array_chunk($insertRows, 50) as $chunk) {
                 DB::table('fee_charges')->insert($chunk);
+            }
+
+            foreach ($updates as $item) {
+                $charge = $item['charge'];
+                $charge->amount_paise = $item['amount_paise'];
+                $charge->concession_paise = $item['concession_paise'];
+                $charge->due_date = $item['due_date'];
+                $charge->save();
+            }
+
+            foreach ($reinstates as $item) {
+                $charge = $item['charge'];
+                $charge->cancelled_at = null;
+                $charge->cancelled_by = null;
+                $charge->cancel_reason = null;
+                $charge->amount_paise = $item['amount_paise'];
+                $charge->concession_paise = $item['concession_paise'];
+                $charge->due_date = $item['due_date'];
+                $charge->save();
+            }
+
+            $cancelledAt = now();
+
+            foreach ($cancels as $charge) {
+                $charge->cancelled_at = $cancelledAt;
+                $charge->cancelled_by = $actor->id;
+                $charge->cancel_reason = 'Fee structure changed';
+                $charge->save();
             }
 
             activity('fee_charge')
                 ->causedBy($actor)
-                ->performedOn($lockedYear)
-                ->event('fee_charges_generated')
+                ->performedOn($lockedEnrollment ?? $lockedYear)
+                ->event('fee_charges_synced')
                 ->withProperties([
                     'academic_year_id' => $lockedYear->id,
                     'academic_year_name' => $lockedYear->name,
                     'grade_id' => $lockedGrade?->id,
                     'grade_name' => $lockedGrade?->name,
+                    'enrollment_id' => $lockedEnrollment?->id,
                     'charges_created' => $result->chargesCreated,
+                    'charges_updated' => $result->chargesUpdated,
+                    'charges_reinstated' => $result->chargesReinstated,
+                    'charges_cancelled' => $result->chargesCancelled,
+                    'charges_skipped_paid' => $result->chargesSkippedPaid,
                     'students_affected' => $result->studentsAffected,
                     'gross_amount_paise' => $result->grossAmountPaise,
                     'concession_amount_paise' => $result->concessionAmountPaise,
                     'net_amount_paise' => $result->netAmountPaise,
                 ])
                 ->log(sprintf(
-                    '%d %s, %s, for %d %s',
+                    '%d created, %d updated, %d reinstated, %d cancelled, %d skipped (paid), %s, for %d %s',
                     $result->chargesCreated,
-                    $result->chargesCreated === 1 ? 'charge' : 'charges',
+                    $result->chargesUpdated,
+                    $result->chargesReinstated,
+                    $result->chargesCancelled,
+                    $result->chargesSkippedPaid,
                     Money::format($result->netAmountPaise),
                     $result->studentsAffected,
                     $result->studentsAffected === 1 ? 'student' : 'students',
@@ -123,10 +192,14 @@ class GenerateFeeCharges
     }
 
     /**
-     * Validate that the academic year and optional grade belong to the active school.
+     * Validate that parent records belong to the active school and target year.
      */
-    private function assertTenantParents(string $schoolId, AcademicYear $academicYear, ?Grade $grade): void
-    {
+    private function assertTenantParents(
+        string $schoolId,
+        AcademicYear $academicYear,
+        ?Grade $grade,
+        ?Enrollment $enrollment,
+    ): void {
         if ($academicYear->school_id !== $schoolId) {
             throw (new ModelNotFoundException)->setModel(AcademicYear::class, [$academicYear->id]);
         }
@@ -134,20 +207,90 @@ class GenerateFeeCharges
         if ($grade instanceof Grade && $grade->school_id !== $schoolId) {
             throw (new ModelNotFoundException)->setModel(Grade::class, [$grade->id]);
         }
+
+        if ($enrollment instanceof Enrollment) {
+            if ($enrollment->school_id !== $schoolId) {
+                throw (new ModelNotFoundException)->setModel(Enrollment::class, [$enrollment->id]);
+            }
+
+            if ($enrollment->academic_year_id !== $academicYear->id) {
+                throw ValidationException::withMessages([
+                    'enrollment_id' => __('Selected enrollment does not belong to this academic year.'),
+                ]);
+            }
+        }
     }
 
     /**
-     * Compute pending batch insert rows and aggregate summary metrics for preview or execution.
+     * Compute pending creates, updates, reinstatements, cancellations, and skipped paid charges for preview or sync.
      *
-     * @return array{rows: list<array<string, int|string|null>>, result: GenerateFeeChargesResult}
+     * @return array{
+     *     insertRows: list<array<string, int|string|null>>,
+     *     updates: list<array{charge: FeeCharge, amount_paise: int, concession_paise: int, due_date: CarbonImmutable}>,
+     *     reinstates: list<array{charge: FeeCharge, amount_paise: int, concession_paise: int, due_date: CarbonImmutable}>,
+     *     cancels: list<FeeCharge>,
+     *     result: GenerateFeeChargesResult,
+     * }
      */
-    private function planPendingCharges(
+    private function planSync(
         string $schoolId,
         AcademicYear $academicYear,
         ?Grade $grade,
+        ?Enrollment $enrollmentFilter,
         string $actorId,
         bool $lock,
     ): array {
+        $enrollmentsQuery = Enrollment::query()
+            ->where('academic_year_id', $academicYear->id)
+            ->when($enrollmentFilter instanceof Enrollment, static function ($query) use ($enrollmentFilter): void {
+                $query->whereKey($enrollmentFilter->id);
+            })
+            ->when($grade instanceof Grade, static function ($query) use ($grade): void {
+                $query->whereHas('section', static function ($sectionQuery) use ($grade): void {
+                    $sectionQuery->where('grade_id', $grade->id);
+                });
+            })
+            ->with([
+                'student',
+                'section',
+                'concessions.concessionType',
+                'optionalHeads.feeHead',
+            ]);
+
+        if ($lock) {
+            $enrollmentsQuery->lockForUpdate();
+        }
+
+        /** @var Collection<int, Enrollment> $enrollments */
+        $enrollments = $enrollmentsQuery->get();
+
+        if ($enrollments->isEmpty()) {
+            return [
+                'insertRows' => [],
+                'updates' => [],
+                'reinstates' => [],
+                'cancels' => [],
+                'result' => new GenerateFeeChargesResult(
+                    chargesCreated: 0,
+                    chargesUpdated: 0,
+                    chargesReinstated: 0,
+                    chargesCancelled: 0,
+                    chargesSkippedPaid: 0,
+                    studentsAffected: 0,
+                    grossAmountPaise: 0,
+                    concessionAmountPaise: 0,
+                    netAmountPaise: 0,
+                ),
+            ];
+        }
+
+        $enrollmentIds = $enrollments->pluck('id')->all();
+        $targetGradeIds = $enrollments
+            ->map(static fn (Enrollment $row): string => $row->section->grade_id)
+            ->unique()
+            ->values()
+            ->all();
+
         $installmentsQuery = FeeInstallment::query()
             ->where('academic_year_id', $academicYear->id)
             ->ordered();
@@ -161,9 +304,7 @@ class GenerateFeeCharges
 
         $structureQuery = FeeStructureLine::query()
             ->where('academic_year_id', $academicYear->id)
-            ->when($grade instanceof Grade, static function ($query) use ($grade): void {
-                $query->where('grade_id', $grade->id);
-            })
+            ->whereIn('grade_id', $targetGradeIds)
             ->with('feeHead');
 
         if ($lock) {
@@ -184,58 +325,33 @@ class GenerateFeeCharges
             $headsConfiguredInGrade[$line->grade_id][$line->fee_head_id] = true;
         }
 
-        $enrollmentsQuery = Enrollment::query()
-            ->where('academic_year_id', $academicYear->id)
-            ->when($grade instanceof Grade, static function ($query) use ($grade): void {
-                $query->whereHas('section', static function ($sectionQuery) use ($grade): void {
-                    $sectionQuery->where('grade_id', $grade->id);
-                });
-            })
-            ->with([
-                'student',
-                'section',
-                'concessions.concessionType',
-                'optionalHeads.feeHead',
-            ]);
-
-        if ($lock) {
-            $enrollmentsQuery->lockForUpdate();
-        }
-
-        /** @var Collection<int, Enrollment> $enrollments */
-        $enrollments = $enrollmentsQuery->get();
-
-        $existingKeysQuery = FeeCharge::query()
+        $existingChargesQuery = FeeCharge::query()
             ->where('academic_year_id', $academicYear->id)
             ->where('kind', FeeChargeKind::Structure)
-            ->select(['enrollment_id', 'fee_head_id', 'fee_installment_id']);
+            ->when(
+                $grade instanceof Grade || $enrollmentFilter instanceof Enrollment,
+                static function ($query) use ($enrollmentIds): void {
+                    $query->whereIn('enrollment_id', $enrollmentIds);
+                },
+            )
+            ->with(['feeHead:id,school_id,name', 'installment:id,school_id,name']);
 
         if ($lock) {
-            $existingKeysQuery->lockForUpdate();
+            $existingChargesQuery->lockForUpdate();
         }
 
-        /** @var array<string, bool> $existingKeys */
-        $existingKeys = [];
+        /** @var Collection<int, FeeCharge> $existingCharges */
+        $existingCharges = $existingChargesQuery->get();
 
-        foreach ($existingKeysQuery->get() as $existingCharge) {
+        /** @var array<string, FeeCharge> $existingByKey */
+        $existingByKey = [];
+
+        foreach ($existingCharges as $existingCharge) {
             if ($existingCharge->fee_installment_id === null) {
                 continue;
             }
 
-            $existingKeys["{$existingCharge->enrollment_id}|{$existingCharge->fee_head_id}|{$existingCharge->fee_installment_id}"] = true;
-        }
-
-        if ($installments->isEmpty() || $enrollments->isEmpty()) {
-            return [
-                'rows' => [],
-                'result' => new GenerateFeeChargesResult(
-                    chargesCreated: 0,
-                    studentsAffected: 0,
-                    grossAmountPaise: 0,
-                    concessionAmountPaise: 0,
-                    netAmountPaise: 0,
-                ),
-            ];
+            $existingByKey["{$existingCharge->enrollment_id}|{$existingCharge->fee_head_id}|{$existingCharge->fee_installment_id}"] = $existingCharge;
         }
 
         /** @var array<string, CarbonImmutable> $periodEndsByInstallment */
@@ -247,16 +363,19 @@ class GenerateFeeCharges
 
         $yearStart = $academicYear->starts_on->startOfDay();
         $yearEnd = $academicYear->ends_on->startOfDay();
-        $timestamp = now()->format('Y-m-d H:i:s');
 
-        /** @var list<array<string, int|string|null>> $rows */
-        $rows = [];
-
-        /** @var array<string, bool> $affectedEnrollmentIds */
-        $affectedEnrollmentIds = [];
-        $grossTotal = 0;
-        $concessionTotal = 0;
-        $netTotal = 0;
+        /** @var array<string, array{
+         *     enrollment_id: string,
+         *     fee_head_id: string,
+         *     fee_installment_id: string,
+         *     amount_paise: int,
+         *     concession_paise: int,
+         *     due_date: CarbonImmutable,
+         *     fee_head_name: string,
+         *     installment_name: string,
+         * }> $plannedByKey
+         */
+        $plannedByKey = [];
 
         foreach ($enrollments as $enrollment) {
             $gradeId = $enrollment->section->grade_id;
@@ -354,54 +473,188 @@ class GenerateFeeCharges
 
                 foreach ($candidateCharges as $headId => $candidate) {
                     $key = "{$enrollment->id}|{$headId}|{$installment->id}";
-
-                    if (isset($existingKeys[$key])) {
-                        continue;
-                    }
-
-                    $existingKeys[$key] = true;
-
                     $amountPaise = $candidate['amount_paise'];
                     $concessionPaise = ConcessionType::totalDiscountForCharge($studentConcessions, $amountPaise, $headId);
-                    $netPaise = $amountPaise - $concessionPaise;
 
-                    $rows[] = [
-                        'id' => strtolower((string) Str::ulid()),
-                        'school_id' => $schoolId,
-                        'academic_year_id' => $academicYear->id,
+                    $plannedByKey[$key] = [
                         'enrollment_id' => $enrollment->id,
                         'fee_head_id' => $headId,
                         'fee_installment_id' => $installment->id,
-                        'kind' => FeeChargeKind::Structure->value,
                         'amount_paise' => $amountPaise,
                         'concession_paise' => $concessionPaise,
-                        'paid_paise' => 0,
-                        'due_date' => $installmentDueDate->toDateString(),
-                        'description' => null,
-                        'cancelled_at' => null,
-                        'cancelled_by' => null,
-                        'cancel_reason' => null,
-                        'created_by' => $actorId,
-                        'created_at' => $timestamp,
-                        'updated_at' => $timestamp,
+                        'due_date' => $installmentDueDate,
+                        'fee_head_name' => $candidate['head']->name,
+                        'installment_name' => $installment->name,
                     ];
-
-                    $affectedEnrollmentIds[$enrollment->id] = true;
-                    $grossTotal += $amountPaise;
-                    $concessionTotal += $concessionPaise;
-                    $netTotal += $netPaise;
                 }
             }
         }
 
+        $timestamp = now()->format('Y-m-d H:i:s');
+
+        /** @var list<array<string, int|string|null>> $insertRows */
+        $insertRows = [];
+
+        /** @var list<array{charge: FeeCharge, amount_paise: int, concession_paise: int, due_date: CarbonImmutable}> $updates */
+        $updates = [];
+
+        /** @var list<array{charge: FeeCharge, amount_paise: int, concession_paise: int, due_date: CarbonImmutable}> $reinstates */
+        $reinstates = [];
+
+        /** @var list<FeeCharge> $cancels */
+        $cancels = [];
+
+        /** @var list<array{
+         *     fee_charge_id: string,
+         *     enrollment_id: string,
+         *     fee_head_name: string,
+         *     installment_name: string|null,
+         *     amount_paise: int,
+         *     paid_paise: int,
+         *     current_concession_paise: int,
+         *     planned_amount_paise: int|null,
+         *     planned_concession_paise: int|null,
+         * }> $skippedPaidCharges
+         */
+        $skippedPaidCharges = [];
+
+        /** @var array<string, bool> $affectedEnrollmentIds */
+        $affectedEnrollmentIds = [];
+        $grossTotal = 0;
+        $concessionTotal = 0;
+        $netTotal = 0;
+
+        foreach ($plannedByKey as $key => $planned) {
+            $existing = $existingByKey[$key] ?? null;
+
+            if (! $existing instanceof FeeCharge) {
+                $insertRows[] = [
+                    'id' => strtolower((string) Str::ulid()),
+                    'school_id' => $schoolId,
+                    'academic_year_id' => $academicYear->id,
+                    'enrollment_id' => $planned['enrollment_id'],
+                    'fee_head_id' => $planned['fee_head_id'],
+                    'fee_installment_id' => $planned['fee_installment_id'],
+                    'kind' => FeeChargeKind::Structure->value,
+                    'amount_paise' => $planned['amount_paise'],
+                    'concession_paise' => $planned['concession_paise'],
+                    'paid_paise' => 0,
+                    'due_date' => $planned['due_date']->toDateString(),
+                    'description' => null,
+                    'cancelled_at' => null,
+                    'cancelled_by' => null,
+                    'cancel_reason' => null,
+                    'created_by' => $actorId,
+                    'created_at' => $timestamp,
+                    'updated_at' => $timestamp,
+                ];
+
+                $affectedEnrollmentIds[$planned['enrollment_id']] = true;
+                $grossTotal += $planned['amount_paise'];
+                $concessionTotal += $planned['concession_paise'];
+                $netTotal += $planned['amount_paise'] - $planned['concession_paise'];
+
+                continue;
+            }
+
+            if ($existing->paid_paise > 0) {
+                if (
+                    $existing->isCancelled()
+                    || $existing->amount_paise !== $planned['amount_paise']
+                    || $existing->concession_paise !== $planned['concession_paise']
+                ) {
+                    $skippedPaidCharges[] = [
+                        'fee_charge_id' => $existing->id,
+                        'enrollment_id' => $existing->enrollment_id,
+                        'fee_head_name' => $planned['fee_head_name'],
+                        'installment_name' => $planned['installment_name'],
+                        'amount_paise' => $existing->amount_paise,
+                        'paid_paise' => $existing->paid_paise,
+                        'current_concession_paise' => $existing->concession_paise,
+                        'planned_amount_paise' => $planned['amount_paise'],
+                        'planned_concession_paise' => $planned['concession_paise'],
+                    ];
+                }
+
+                continue;
+            }
+
+            if ($existing->isCancelled()) {
+                $reinstates[] = [
+                    'charge' => $existing,
+                    'amount_paise' => $planned['amount_paise'],
+                    'concession_paise' => $planned['concession_paise'],
+                    'due_date' => $planned['due_date'],
+                ];
+
+                $affectedEnrollmentIds[$planned['enrollment_id']] = true;
+                $grossTotal += $planned['amount_paise'];
+                $concessionTotal += $planned['concession_paise'];
+                $netTotal += $planned['amount_paise'] - $planned['concession_paise'];
+
+                continue;
+            }
+
+            if (
+                $existing->amount_paise !== $planned['amount_paise']
+                || $existing->concession_paise !== $planned['concession_paise']
+                || $existing->due_date->toDateString() !== $planned['due_date']->toDateString()
+            ) {
+                $updates[] = [
+                    'charge' => $existing,
+                    'amount_paise' => $planned['amount_paise'],
+                    'concession_paise' => $planned['concession_paise'],
+                    'due_date' => $planned['due_date'],
+                ];
+
+                $affectedEnrollmentIds[$planned['enrollment_id']] = true;
+                $grossTotal += $planned['amount_paise'];
+                $concessionTotal += $planned['concession_paise'];
+                $netTotal += $planned['amount_paise'] - $planned['concession_paise'];
+            }
+        }
+
+        foreach ($existingByKey as $key => $existing) {
+            if (isset($plannedByKey[$key]) || $existing->isCancelled()) {
+                continue;
+            }
+
+            if ($existing->paid_paise > 0) {
+                $skippedPaidCharges[] = [
+                    'fee_charge_id' => $existing->id,
+                    'enrollment_id' => $existing->enrollment_id,
+                    'fee_head_name' => $existing->feeHead->name,
+                    'installment_name' => $existing->installment?->name,
+                    'amount_paise' => $existing->amount_paise,
+                    'paid_paise' => $existing->paid_paise,
+                    'current_concession_paise' => $existing->concession_paise,
+                    'planned_amount_paise' => null,
+                    'planned_concession_paise' => null,
+                ];
+
+                continue;
+            }
+
+            $cancels[] = $existing;
+            $affectedEnrollmentIds[$existing->enrollment_id] = true;
+        }
+
         return [
-            'rows' => $rows,
+            'insertRows' => $insertRows,
+            'updates' => $updates,
+            'reinstates' => $reinstates,
+            'cancels' => $cancels,
             'result' => new GenerateFeeChargesResult(
-                chargesCreated: count($rows),
+                chargesCreated: count($insertRows),
+                chargesUpdated: count($updates),
+                chargesReinstated: count($reinstates),
+                chargesCancelled: count($cancels),
+                chargesSkippedPaid: count($skippedPaidCharges),
                 studentsAffected: count($affectedEnrollmentIds),
                 grossAmountPaise: $grossTotal,
                 concessionAmountPaise: $concessionTotal,
                 netAmountPaise: $netTotal,
+                skippedPaidCharges: $skippedPaidCharges,
             ),
         ];
     }

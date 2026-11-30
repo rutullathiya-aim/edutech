@@ -122,7 +122,7 @@ class ImportStudents
                 $canViewSensitive = $actor->can('viewSensitive', Student::class);
 
                 foreach ($validation->preparedRows as $preparedRow) {
-                    $studentId = (string) Str::ulid();
+                    $studentId = strtolower((string) Str::ulid());
                     $student = $preparedRow['student'];
 
                     $studentInserts[] = [
@@ -166,7 +166,7 @@ class ImportStudents
                         );
 
                         $linkInserts[] = [
-                            'id' => (string) Str::ulid(),
+                            'id' => strtolower((string) Str::ulid()),
                             'school_id' => $school->id,
                             'student_id' => $studentId,
                             'guardian_id' => $guardianId,
@@ -178,7 +178,7 @@ class ImportStudents
                     }
 
                     $enrollmentInserts[] = [
-                        'id' => (string) Str::ulid(),
+                        'id' => strtolower((string) Str::ulid()),
                         'school_id' => $school->id,
                         'student_id' => $studentId,
                         'academic_year_id' => $lockedYear->id,
@@ -362,7 +362,7 @@ class ImportStudents
             return $sessionGuardianIds[$lookupKey];
         }
 
-        $guardianId = (string) Str::ulid();
+        $guardianId = strtolower((string) Str::ulid());
 
         if ($lookupKey !== null) {
             $sessionGuardianIds[$lookupKey] = $guardianId;

@@ -468,7 +468,7 @@
 
         <div class="flex flex-wrap items-center justify-between gap-4">
             <flux:text class="text-sm text-zinc-600 dark:text-zinc-400">
-                {{ __('Configure reusable percentage or fixed concessions applicable per student and fee head.') }}
+                {{ __('Configure percentage or fixed concessions per student and fee head. Deactivating a concession prevents new assignments, while students who already have it assigned continue to receive it.') }}
             </flux:text>
 
             <flux:button
@@ -748,9 +748,9 @@
     <flux:modal wire:model.self="showGenerateModal" class="max-w-lg">
         <div class="space-y-5">
             <div>
-                <flux:heading size="lg">{{ __('Generate student fee charges') }}</flux:heading>
+                <flux:heading size="lg">{{ __('Generate & sync student fee charges') }}</flux:heading>
                 <flux:subheading>
-                    {{ __('Academic year: :year. Existing student charges will not be duplicated or overwritten.', ['year' => $this->selectedAcademicYear()?->name ?? '—']) }}
+                    {{ __('Academic year: :year. Creates missing charges and syncs unpaid charges; charges with payments recorded are never altered.', ['year' => $this->selectedAcademicYear()?->name ?? '—']) }}
                 </flux:subheading>
             </div>
 
@@ -765,25 +765,39 @@
             </flux:field>
 
             <div class="rounded-lg border border-zinc-200 p-4 dark:border-zinc-700" data-test="generate-preview-summary">
-                @if ($previewChargesCount === 0)
+                @if ($previewChargesCount === 0 && $previewSkippedPaidCount === 0)
                     <flux:text>
-                        {{ __('No missing charges found for this selection.') }}
+                        {{ __('Fee charges are already in sync for this selection.') }}
                     </flux:text>
                 @else
                     <dl class="grid grid-cols-2 gap-2 text-sm">
                         <dt class="text-zinc-500">{{ __('New charges') }}</dt>
-                        <dd class="text-right font-semibold" data-test="preview-charges-count">{{ $previewChargesCount }}</dd>
+                        <dd class="text-right font-semibold" data-test="preview-created-count">{{ $previewCreatedCount }}</dd>
+
+                        <dt class="text-zinc-500">{{ __('Updated unpaid charges') }}</dt>
+                        <dd class="text-right font-semibold" data-test="preview-updated-count">{{ $previewUpdatedCount }}</dd>
+
+                        <dt class="text-zinc-500">{{ __('Reinstated cancelled charges') }}</dt>
+                        <dd class="text-right font-semibold" data-test="preview-reinstated-count">{{ $previewReinstatedCount }}</dd>
+
+                        <dt class="text-zinc-500">{{ __('Cancelled (no longer due)') }}</dt>
+                        <dd class="text-right font-semibold" data-test="preview-cancelled-count">{{ $previewCancelledCount }}</dd>
+
+                        @if ($previewSkippedPaidCount > 0)
+                            <dt class="text-amber-700 dark:text-amber-400">{{ __('Skipped (paid charges untouched)') }}</dt>
+                            <dd class="text-right font-semibold text-amber-700 dark:text-amber-400" data-test="preview-skipped-paid-count">{{ $previewSkippedPaidCount }}</dd>
+                        @endif
 
                         <dt class="text-zinc-500">{{ __('Students affected') }}</dt>
                         <dd class="text-right font-semibold" data-test="preview-students-count">{{ $previewStudentsCount }}</dd>
 
-                        <dt class="text-zinc-500">{{ __('Gross amount') }}</dt>
+                        <dt class="text-zinc-500">{{ __('Gross amount (created/updated)') }}</dt>
                         <dd class="text-right">{{ \App\Support\Money::format($previewGrossPaise) }}</dd>
 
                         <dt class="text-zinc-500">{{ __('Concessions') }}</dt>
                         <dd class="text-right">{{ \App\Support\Money::format($previewConcessionPaise) }}</dd>
 
-                        <dt class="border-t border-zinc-200 pt-2 font-semibold dark:border-zinc-700">{{ __('Net receivable') }}</dt>
+                        <dt class="border-t border-zinc-200 pt-2 font-semibold dark:border-zinc-700">{{ __('Net receivable (created/updated)') }}</dt>
                         <dd class="border-t border-zinc-200 pt-2 text-right font-semibold text-zinc-900 dark:border-zinc-700 dark:text-white" data-test="preview-net-total">
                             {{ \App\Support\Money::format($previewNetPaise) }}
                         </dd>
@@ -802,7 +816,7 @@
                     :disabled="$previewChargesCount === 0"
                     data-test="confirm-generate-charges-button"
                 >
-                    {{ __('Generate charges') }}
+                    {{ __('Sync charges') }}
                 </flux:button>
             </div>
         </div>

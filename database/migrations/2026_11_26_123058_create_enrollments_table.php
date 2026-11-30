@@ -25,6 +25,7 @@ return new class extends Migration
 
             $table->unique(['school_id', 'academic_year_id', 'student_id'], 'enr_school_year_student_unique');
             $table->unique(['school_id', 'section_id', 'roll_number'], 'enr_school_section_roll_unique');
+            $table->unique(['school_id', 'academic_year_id', 'id'], 'enr_school_year_id_unique');
             $table->unique(['school_id', 'id'], 'enr_school_id_unique');
 
             $table->foreign('school_id', 'enr_school_fk')

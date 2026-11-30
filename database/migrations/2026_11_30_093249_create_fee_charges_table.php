@@ -50,8 +50,8 @@ return new class extends Migration
                 ->on('academic_years')
                 ->restrictOnDelete();
 
-            $table->foreign(['school_id', 'enrollment_id'], 'fc_enrollment_fk')
-                ->references(['school_id', 'id'])
+            $table->foreign(['school_id', 'academic_year_id', 'enrollment_id'], 'fc_enrollment_fk')
+                ->references(['school_id', 'academic_year_id', 'id'])
                 ->on('enrollments')
                 ->restrictOnDelete();
 
