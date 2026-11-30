@@ -192,6 +192,77 @@
     </flux:card>
     @endif
 
+    @if ($this->canViewFeeTiles)
+    @php
+        $feeOverview = $this->feeOverview;
+    @endphp
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-test="dashboard-fee-tiles">
+        <a href="{{ $feeOverview['day_book_url'] }}" wire:navigate class="block" data-test="tile-today-collection">
+            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
+                <div>
+                    <flux:text class="text-sm">{{ __("Today's collection") }}</flux:text>
+                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                        {{ \App\Support\Money::format($feeOverview['today_paise']) }}
+                    </div>
+                    <flux:text class="mt-0.5 text-xs text-zinc-500">
+                        {{ trans_choice(':count receipt today|:count receipts today', $feeOverview['today_count'], ['count' => $feeOverview['today_count']]) }}
+                    </flux:text>
+                </div>
+
+                <flux:icon name="currency-rupee" class="size-6 text-zinc-400" />
+            </flux:card>
+        </a>
+
+        <a href="{{ $feeOverview['month_book_url'] }}" wire:navigate class="block" data-test="tile-month-collection">
+            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
+                <div>
+                    <flux:text class="text-sm">{{ __("This month's collection") }}</flux:text>
+                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                        {{ \App\Support\Money::format($feeOverview['month_paise']) }}
+                    </div>
+                    <flux:text class="mt-0.5 text-xs text-zinc-500">
+                        {{ trans_choice(':count receipt this month|:count receipts this month', $feeOverview['month_count'], ['count' => $feeOverview['month_count']]) }}
+                    </flux:text>
+                </div>
+
+                <flux:icon name="banknotes" class="size-6 text-zinc-400" />
+            </flux:card>
+        </a>
+
+        <a href="{{ $feeOverview['defaulters_url'] }}" wire:navigate class="block" data-test="tile-total-outstanding">
+            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
+                <div>
+                    <flux:text class="text-sm">{{ __('Total outstanding') }}</flux:text>
+                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                        {{ \App\Support\Money::format($feeOverview['outstanding_paise']) }}
+                    </div>
+                    <flux:text class="mt-0.5 text-xs text-zinc-500">
+                        {{ __('Open defaulters report →') }}
+                    </flux:text>
+                </div>
+
+                <flux:icon name="scale" class="size-6 text-zinc-400" />
+            </flux:card>
+        </a>
+
+        <a href="{{ $feeOverview['defaulters_url'] }}" wire:navigate class="block" data-test="tile-overdue-installments">
+            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
+                <div>
+                    <flux:text class="text-sm">{{ __('Overdue instalments') }}</flux:text>
+                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                        {{ $feeOverview['overdue_installments_count'] }}
+                    </div>
+                    <flux:text class="mt-0.5 text-xs text-zinc-500">
+                        {{ __('Past due date with balance due') }}
+                    </flux:text>
+                </div>
+
+                <flux:icon name="clock" class="size-6 text-zinc-400" />
+            </flux:card>
+        </a>
+    </div>
+    @endif
+
     @if ($this->canViewSetupCounts)
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-test="setup-stats">
         @can('viewAny', \App\Models\Grade::class)

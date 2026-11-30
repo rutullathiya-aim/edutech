@@ -6,6 +6,7 @@ use App\Actions\Fees\AssignEnrollmentConcession;
 use App\Actions\Fees\CancelFeeCharge;
 use App\Actions\Fees\CancelFeeReceipt;
 use App\Actions\Fees\CollectFeePayment;
+use App\Actions\Fees\Data\GenerateFeeChargesResult;
 use App\Actions\Fees\GenerateFeeCharges;
 use App\Actions\Fees\SaveFeeStructure;
 use App\Actions\Students\MarkStudentLeft;
@@ -41,6 +42,7 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
@@ -637,12 +639,14 @@ test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, 
     expect($q3Charge->fresh()->isCancelled())->toBeTrue()
         ->and($receipt2->fresh()->isCancelled())->toBeTrue();
 
-    // 4) Students\Edit: mark student as left on 2026-07-05 and verify unpaid post-leave Q2 is cancelled.
+    // 4) Students\Edit: mark student as left on 2026-07-05 and verify unpaid post-leave Q2 is cancelled with explicit UI count notice.
     Livewire::actingAs($admin)
         ->test(StudentEdit::class, ['student' => $student])
         ->set('leaveDate', '2026-07-05')
         ->call('markStudentLeft')
-        ->assertHasNoErrors();
+        ->assertHasNoErrors()
+        ->assertSee('data-test="mark-student-left-sync-notice"', false)
+        ->assertSee('1 charge(s) cancelled, 0 paid charge(s) kept.');
 
     $q2Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $fx['q2']->id)->firstOrFail();
 
@@ -663,4 +667,88 @@ test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, 
         ->and(fn () => app(AddManualCharge::class)->handle($otherAdmin, $enrollment, $tuition, 10_000, '2026-07-20', 'Cross-tenant'))->toThrow(ModelNotFoundException::class)
         ->and(fn () => app(ApplyLateFees::class)->handle($otherAdmin, $year, '2026-07-20', $lateHead))->toThrow(ModelNotFoundException::class)
         ->and(fn () => app(MarkStudentLeft::class)->handle($otherAdmin, $enrollment, '2026-07-05'))->toThrow(ModelNotFoundException::class);
+});
+
+test('CancelFeeReceipt throws LogicException without partial cancel on corrupted totals, and MarkStudentLeft reports sync skipped or failed clearly', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx = createFeeCorrectionsFixture();
+    ['school' => $school, 'admin' => $admin, 'accountant' => $accountant, 'section' => $section, 'year' => $year, 'q1' => $q1, 'q2' => $q2, 'enrollment' => $enrollment] = $fx;
+
+    // 1) Corrupted charge paid_paise < allocation fails loudly via LogicException without rolling out partial changes on Q1.
+    $receipt = app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 1_500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    $q1Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q1->id)->firstOrFail();
+    $q2Charge = FeeCharge::query()->where('enrollment_id', $enrollment->id)->where('fee_installment_id', $q2->id)->firstOrFail();
+
+    DB::table('fee_charges')->where('id', $q2Charge->id)->update(['paid_paise' => 100_000]);
+
+    expect(fn () => app(CancelFeeReceipt::class)->handle($admin, $receipt, 'Corrupted paid invariant test'))
+        ->toThrow(LogicException::class)
+        ->and($receipt->fresh()->isCancelled())->toBeFalse()
+        ->and($q1Charge->fresh()->paid_paise)->toBe(1_000_000)
+        ->and($q2Charge->fresh()->paid_paise)->toBe(100_000);
+
+    // 2) Students\Edit without fees.manage displays "Fees not synced; ask an admin..." notice.
+    $clerkRole = Role::firstOrCreate(['name' => 'LeaveClerkOnly', 'guard_name' => 'web', 'school_id' => null]);
+    $clerkRole->syncPermissions([SchoolPermission::StudentsView->value, SchoolPermission::StudentsManage->value]);
+    $clerk = User::factory()->create();
+    Membership::factory()->state(['status' => MembershipStatus::Active])->for($clerk)->for($school)->create();
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    $clerk->assignRole('LeaveClerkOnly');
+
+    $student2 = Student::factory()->for($school)->create(['admission_no' => 'ADM-301', 'admission_date' => '2025-04-01']);
+    Enrollment::factory()->for($school)->for($student2)->for($section)->for($year)->create(['enrolled_on' => '2026-04-01']);
+
+    Livewire::actingAs($clerk)
+        ->test(StudentEdit::class, ['student' => $student2])
+        ->set('leaveDate', '2026-07-05')
+        ->call('markStudentLeft')
+        ->assertHasNoErrors()
+        ->assertSee('data-test="mark-student-left-sync-notice"', false)
+        ->assertSee("Fees not synced; ask an admin to sync this student's charges.");
+
+    // 3) When fee sync fails after leave commits, student stays Left and UI displays exact failure notice.
+    $student3 = Student::factory()->for($school)->create(['admission_no' => 'ADM-302', 'admission_date' => '2025-04-01']);
+    $enrollment3 = Enrollment::factory()->for($school)->for($student3)->for($section)->for($year)->create(['enrolled_on' => '2026-04-01']);
+
+    $failingSync = new class extends GenerateFeeCharges
+    {
+        public function handle(
+            User $actor,
+            AcademicYear $academicYear,
+            ?Grade $grade = null,
+            ?Enrollment $enrollment = null,
+        ): GenerateFeeChargesResult {
+            throw new RuntimeException('Simulated post-leave sync timeout');
+        }
+    };
+
+    $failedResult = app(MarkStudentLeft::class)->handle($admin, $enrollment3, '2026-07-05', $failingSync);
+    expect($failedResult->feeSynced)->toBeFalse()
+        ->and($failedResult->feeSyncSkipped)->toBeFalse()
+        ->and($failedResult->feeSyncError)->toBe('Simulated post-leave sync timeout')
+        ->and($enrollment3->fresh()->status)->toBe(EnrollmentStatus::Left);
+
+    app()->bind(GenerateFeeCharges::class, static fn () => $failingSync);
+
+    $student4 = Student::factory()->for($school)->create(['admission_no' => 'ADM-303', 'admission_date' => '2025-04-01']);
+    $enrollment4 = Enrollment::factory()->for($school)->for($student4)->for($section)->for($year)->create(['enrolled_on' => '2026-04-01']);
+
+    Livewire::actingAs($admin)
+        ->test(StudentEdit::class, ['student' => $student4])
+        ->set('leaveDate', '2026-07-05')
+        ->call('markStudentLeft')
+        ->assertHasNoErrors()
+        ->assertSee('data-test="mark-student-left-sync-notice"', false)
+        ->assertSee('Student marked as left, but fee sync failed: Simulated post-leave sync timeout');
+
+    expect($enrollment4->fresh()->status)->toBe(EnrollmentStatus::Left);
 });

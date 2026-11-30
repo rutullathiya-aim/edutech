@@ -12,6 +12,12 @@ return new class extends Migration
      */
     public function up(): void
     {
+        if (! collect(Schema::getIndexes('enrollments'))->contains('name', 'enr_school_year_id_unique')) {
+            Schema::table('enrollments', static function (Blueprint $table): void {
+                $table->unique(['school_id', 'academic_year_id', 'id'], 'enr_school_year_id_unique');
+            });
+        }
+
         Schema::create('fee_charges', function (Blueprint $table): void {
             $table->ulid('id')->primary();
             $table->ulid('school_id');

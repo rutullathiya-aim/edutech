@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use LogicException;
 
 class CancelFeeReceipt
 {
@@ -29,7 +30,7 @@ class CancelFeeReceipt
     /**
      * Cancel an active fee receipt, reverse paid_paise across its allocated charges, and optionally add a bounce fee.
      *
-     * Lock order: fee receipt -> allocated fee charges (in id order).
+     * Lock order: fee receipt -> enrollment -> allocated fee charges (in id order).
      */
     public function handle(
         User $actor,
@@ -124,6 +125,12 @@ class CancelFeeReceipt
                 ]);
             }
 
+            // Lock enrollment before allocated charges so any bounce-charge insert's FK check matches collection lock order.
+            $lockedEnrollment = Enrollment::query()
+                ->whereKey($lockedReceipt->enrollment_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
             /** @var Collection<int, FeeReceiptAllocation> $allocations */
             $allocations = FeeReceiptAllocation::query()
                 ->where('fee_receipt_id', $lockedReceipt->id)
@@ -144,9 +151,34 @@ class CancelFeeReceipt
             $lockedChargesById = $charges->keyBy('id');
 
             foreach ($allocations as $allocation) {
-                /** @var FeeCharge $charge */
+                /** @var FeeCharge|null $charge */
                 $charge = $lockedChargesById->get($allocation->fee_charge_id);
-                $charge->paid_paise = max(0, $charge->paid_paise - $allocation->amount_paise);
+
+                if (! $charge instanceof FeeCharge) {
+                    $exception = new LogicException(sprintf(
+                        'Allocated fee charge %s missing while cancelling receipt %s.',
+                        $allocation->fee_charge_id,
+                        $lockedReceipt->id,
+                    ));
+                    report($exception);
+
+                    throw $exception;
+                }
+
+                if ($charge->paid_paise < $allocation->amount_paise) {
+                    $exception = new LogicException(sprintf(
+                        'Fee charge %s paid_paise (%d) is below receipt %s allocation (%d).',
+                        $charge->id,
+                        $charge->paid_paise,
+                        $lockedReceipt->id,
+                        $allocation->amount_paise,
+                    ));
+                    report($exception);
+
+                    throw $exception;
+                }
+
+                $charge->paid_paise -= $allocation->amount_paise;
                 $charge->save();
             }
 
@@ -158,11 +190,11 @@ class CancelFeeReceipt
             $bounceCharge = null;
 
             if ($addBounceCharge && $bounceAmountPaise !== null) {
-                $enrollment = Enrollment::query()
-                    ->with('academicYear')
-                    ->findOrFail($lockedReceipt->enrollment_id);
+                $enrollmentYear = $lockedEnrollment->academic_year_id === $receiptYear->id
+                    ? $receiptYear
+                    : AcademicYear::query()->findOrFail($lockedEnrollment->academic_year_id);
 
-                if ($enrollment->academicYear->isClosed()) {
+                if ($enrollmentYear->isClosed()) {
                     throw ValidationException::withMessages([
                         'bounce_fee_head_id' => __('Cannot add a bounce charge onto an enrollment in a closed academic year.'),
                     ]);
@@ -180,8 +212,8 @@ class CancelFeeReceipt
                 }
 
                 $bounceCharge = FeeCharge::create([
-                    'academic_year_id' => $enrollment->academic_year_id,
-                    'enrollment_id' => $enrollment->id,
+                    'academic_year_id' => $lockedEnrollment->academic_year_id,
+                    'enrollment_id' => $lockedEnrollment->id,
                     'fee_head_id' => $lockedHead->id,
                     'fee_installment_id' => null,
                     'kind' => FeeChargeKind::Manual,

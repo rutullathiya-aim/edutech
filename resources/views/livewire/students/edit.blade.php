@@ -286,6 +286,16 @@
         @endif
     </flux:card>
 
+    @if ($leaveSyncMessage !== null)
+        <flux:callout
+            :variant="$leaveSyncVariant"
+            :icon="$leaveSyncVariant === 'success' ? 'check-circle' : 'exclamation-triangle'"
+            data-test="mark-student-left-sync-notice"
+        >
+            {{ $leaveSyncMessage }}
+        </flux:callout>
+    @endif
+
     @if ($this->activeEnrollment !== null)
         <flux:card class="space-y-4 p-6" data-test="mark-student-left-card">
             <div>

@@ -7,6 +7,7 @@ use App\Livewire\Attendance\Index as AttendanceIndex;
 use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Livewire\Dashboard;
 use App\Livewire\Fees\Collect as FeesCollect;
+use App\Livewire\Fees\Reports as FeesReports;
 use App\Livewire\Fees\Setup as FeesSetup;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Schools\Index as SchoolsIndex;
@@ -88,6 +89,10 @@ Route::prefix('{school}')
         Route::livewire('fees/setup', FeesSetup::class)
             ->can('create', FeeHead::class)
             ->name('fees.setup');
+
+        Route::livewire('fees/reports', FeesReports::class)
+            ->can('viewAny', FeeReceipt::class)
+            ->name('fees.reports');
 
         Route::livewire('setup/academic-years', SetupAcademicYears::class)
             ->can('viewAny', AcademicYear::class)

@@ -45,10 +45,30 @@ class IndianDate
     }
 
     /**
-     * Format a date instance as dd/mm/yyyy for UI inputs.
+     * Format a date instance or YYYY-MM-DD date string as dd/mm/yyyy for UI display.
      */
-    public static function format(?CarbonInterface $date): string
+    public static function format(CarbonInterface|string|null $date): string
     {
+        if (is_string($date)) {
+            $trimmed = trim($date);
+
+            if ($trimmed === '') {
+                return '';
+            }
+
+            $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $trimmed);
+
+            if ($parsed instanceof CarbonImmutable && $parsed->format('Y-m-d') === $trimmed) {
+                return $parsed->format('d/m/Y');
+            }
+
+            try {
+                return CarbonImmutable::parse($trimmed)->format('d/m/Y');
+            } catch (Throwable) {
+                return '';
+            }
+        }
+
         return $date?->format('d/m/Y') ?? '';
     }
 }

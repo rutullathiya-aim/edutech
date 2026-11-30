@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class MarkStudentLeft
 {
@@ -139,11 +140,23 @@ class MarkStudentLeft
             return new MarkStudentLeftResult(
                 enrollment: $updated['enrollment'],
                 feeSynced: false,
+                feeSyncSkipped: true,
             );
         }
 
-        $syncAction = $generateFeeCharges ?? app(GenerateFeeCharges::class);
-        $syncResult = $syncAction->handle($actor, $updated['year'], enrollment: $updated['enrollment']);
+        try {
+            $syncAction = $generateFeeCharges ?? app(GenerateFeeCharges::class);
+            $syncResult = $syncAction->handle($actor, $updated['year'], enrollment: $updated['enrollment']);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return new MarkStudentLeftResult(
+                enrollment: $updated['enrollment'],
+                feeSynced: false,
+                feeSyncSkipped: false,
+                feeSyncError: $exception->getMessage(),
+            );
+        }
 
         return new MarkStudentLeftResult(
             enrollment: $updated['enrollment'],

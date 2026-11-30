@@ -82,6 +82,16 @@ class Grade extends Model
     }
 
     /**
+     * Get all fee structure lines configured for this grade.
+     *
+     * @return HasMany<FeeStructureLine, $this>
+     */
+    public function feeStructureLines(): HasMany
+    {
+        return $this->hasMany(FeeStructureLine::class);
+    }
+
+    /**
      * Determine whether the grade has been archived.
      */
     public function isArchived(): bool

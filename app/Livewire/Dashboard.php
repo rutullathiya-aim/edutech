@@ -8,6 +8,8 @@ use App\Enums\SchoolStatus;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Enrollment;
+use App\Models\FeeCharge;
+use App\Models\FeeHead;
 use App\Models\Grade;
 use App\Models\Holiday;
 use App\Models\Membership;
@@ -35,13 +37,16 @@ use Livewire\Component;
  * @property-read array{active_grades: int, current_year_sections: int, active_subjects: int, current_year_students: int} $setupStats
  * @property-read bool $everyActiveGradeHasSubject
  * @property-read bool $everyCurrentYearSectionHasClassTeacher
+ * @property-read bool $everyActiveGradeHasFeeStructure
  * @property-read bool $hasInvitedActiveStaff
  * @property-read list<array{key: string, label: string, description: string, completed: bool, route: string, ability_model: class-string}> $checklistSteps
  * @property-read int $completedChecklistCount
  * @property-read bool $showChecklist
  * @property-read bool $canViewAttendanceTiles
+ * @property-read bool $canViewFeeTiles
  * @property-read bool $canViewTeacherMarkToday
  * @property-read array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string} $attendanceOverview
+ * @property-read array{today_paise: int, today_count: int, month_paise: int, month_count: int, outstanding_paise: int, overdue_installments_count: int, day_book_url: string, month_book_url: string, defaulters_url: string} $feeOverview
  * @property-read Collection<int, array{section: Section, label: string, session: AttendanceSession|null, percentage: float|null, mark_url: string}> $teacherTodaySections
  */
 #[Title('Dashboard')]
@@ -50,6 +55,13 @@ class Dashboard extends Component
     private bool $currentAcademicYearLoaded = false;
 
     private ?AcademicYear $resolvedCurrentAcademicYear = null;
+
+    /**
+     * Cached setup coverage flags from a single batched check.
+     *
+     * @var array{missing_subject_grade: bool, missing_teacher_section: bool, missing_fee_grade: bool}|null
+     */
+    private ?array $resolvedSetupCoverageFlags = null;
 
     /**
      * Get the currently scoped school.
@@ -158,7 +170,8 @@ class Dashboard extends Component
             || $user->can('create', Section::class)
             || $user->can('create', Subject::class)
             || $user->can('create', Membership::class)
-            || $user->can('create', Student::class);
+            || $user->can('create', Student::class)
+            || $user->can('create', FeeHead::class);
     }
 
     /**
@@ -180,15 +193,86 @@ class Dashboard extends Component
 
         $currentAcademicYear = $this->currentAcademicYear;
 
+        $statsQuery = DB::query()
+            ->selectSub(Grade::query()->active()->selectRaw('COUNT(*)'), 'active_grades')
+            ->selectSub(Subject::query()->active()->selectRaw('COUNT(*)'), 'active_subjects');
+
+        if ($currentAcademicYear !== null) {
+            $statsQuery
+                ->selectSub(
+                    Section::query()->where('academic_year_id', $currentAcademicYear->id)->selectRaw('COUNT(*)'),
+                    'current_year_sections',
+                )
+                ->selectSub(
+                    Enrollment::query()->where('academic_year_id', $currentAcademicYear->id)->active()->selectRaw('COUNT(*)'),
+                    'current_year_students',
+                );
+        }
+
+        $row = $statsQuery->first();
+
         return [
-            'active_grades' => Grade::query()->active()->count(),
-            'current_year_sections' => $currentAcademicYear !== null
-                ? Section::query()->where('academic_year_id', $currentAcademicYear->id)->count()
+            'active_grades' => $row !== null && is_numeric($row->active_grades) ? (int) $row->active_grades : 0,
+            'current_year_sections' => $currentAcademicYear !== null && $row !== null && isset($row->current_year_sections) && is_numeric($row->current_year_sections)
+                ? (int) $row->current_year_sections
                 : 0,
-            'active_subjects' => Subject::query()->active()->count(),
-            'current_year_students' => $currentAcademicYear !== null
-                ? Enrollment::query()->where('academic_year_id', $currentAcademicYear->id)->active()->count()
+            'active_subjects' => $row !== null && is_numeric($row->active_subjects) ? (int) $row->active_subjects : 0,
+            'current_year_students' => $currentAcademicYear !== null && $row !== null && isset($row->current_year_students) && is_numeric($row->current_year_students)
+                ? (int) $row->current_year_students
                 : 0,
+        ];
+    }
+
+    /**
+     * Resolve missing setup coverage flags for active grades, section teachers, and fee structures in a single query.
+     *
+     * @return array{missing_subject_grade: bool, missing_teacher_section: bool, missing_fee_grade: bool}
+     */
+    private function resolveSetupCoverageFlags(): array
+    {
+        if ($this->resolvedSetupCoverageFlags !== null) {
+            return $this->resolvedSetupCoverageFlags;
+        }
+
+        $currentAcademicYear = $this->currentAcademicYear;
+
+        $missingSubjectGradeQuery = Grade::query()
+            ->active()
+            ->whereDoesntHave('gradeSubjects', static function (Builder $query): void {
+                $query->whereHas('subject', static function (Builder $subjectQuery): void {
+                    $subjectQuery->active();
+                });
+            })
+            ->selectRaw('COUNT(*)');
+
+        $coverageQuery = DB::query()->selectSub($missingSubjectGradeQuery, 'missing_subject_grade');
+
+        if ($currentAcademicYear !== null) {
+            $coverageQuery
+                ->selectSub(
+                    Section::query()
+                        ->where('academic_year_id', $currentAcademicYear->id)
+                        ->whereNull('class_teacher_user_id')
+                        ->selectRaw('COUNT(*)'),
+                    'missing_teacher_section',
+                )
+                ->selectSub(
+                    Grade::query()
+                        ->active()
+                        ->whereDoesntHave('feeStructureLines', static function (Builder $query) use ($currentAcademicYear): void {
+                            $query->where('academic_year_id', $currentAcademicYear->id);
+                        })
+                        ->selectRaw('COUNT(*)'),
+                    'missing_fee_grade',
+                );
+        }
+
+        $row = $coverageQuery->first();
+
+        return $this->resolvedSetupCoverageFlags = [
+            'missing_subject_grade' => $row !== null && is_numeric($row->missing_subject_grade) && (int) $row->missing_subject_grade > 0,
+            'missing_teacher_section' => $currentAcademicYear !== null && $row !== null && isset($row->missing_teacher_section) && is_numeric($row->missing_teacher_section) && (int) $row->missing_teacher_section > 0,
+            'missing_fee_grade' => $currentAcademicYear !== null && $row !== null && isset($row->missing_fee_grade) && is_numeric($row->missing_fee_grade) && (int) $row->missing_fee_grade > 0,
         ];
     }
 
@@ -202,20 +286,11 @@ class Dashboard extends Component
             return false;
         }
 
-        $stats = $this->setupStats;
-
-        if ($stats['active_grades'] === 0) {
+        if ($this->setupStats['active_grades'] === 0) {
             return false;
         }
 
-        return Grade::query()
-            ->active()
-            ->whereDoesntHave('gradeSubjects', static function (Builder $query): void {
-                $query->whereHas('subject', static function (Builder $subjectQuery): void {
-                    $subjectQuery->active();
-                });
-            })
-            ->doesntExist();
+        return ! $this->resolveSetupCoverageFlags()['missing_subject_grade'];
     }
 
     /**
@@ -235,10 +310,27 @@ class Dashboard extends Component
             return false;
         }
 
-        return Section::query()
-            ->where('academic_year_id', $currentAcademicYear->id)
-            ->whereNull('class_teacher_user_id')
-            ->doesntExist();
+        return ! $this->resolveSetupCoverageFlags()['missing_teacher_section'];
+    }
+
+    /**
+     * Determine whether at least one active grade exists and every active grade has fee structure lines for the current year.
+     */
+    #[Computed]
+    public function everyActiveGradeHasFeeStructure(): bool
+    {
+        if (! $this->canManageAnySetup) {
+            return false;
+        }
+
+        $currentAcademicYear = $this->currentAcademicYear;
+        $stats = $this->setupStats;
+
+        if ($currentAcademicYear === null || $stats['active_grades'] === 0) {
+            return false;
+        }
+
+        return ! $this->resolveSetupCoverageFlags()['missing_fee_grade'];
     }
 
     /**
@@ -343,6 +435,14 @@ class Dashboard extends Component
                 'completed' => $this->everyCurrentYearSectionHasClassTeacher,
                 'route' => route('setup.sections', ['school' => $school->id]),
                 'ability_model' => Section::class,
+            ],
+            [
+                'key' => 'fee-structure',
+                'label' => __('Fee structure set for every grade'),
+                'description' => __('Configure fee head and instalment amounts for every active grade in the current year.'),
+                'completed' => $this->everyActiveGradeHasFeeStructure,
+                'route' => route('fees.setup', ['school' => $school->id]),
+                'ability_model' => FeeHead::class,
             ],
         ];
     }
@@ -458,6 +558,87 @@ class Dashboard extends Component
             'non_working_label' => $nonWorkingLabel,
             'all_url' => $allUrl,
             'unmarked_url' => $unmarkedUrl,
+        ];
+    }
+
+    /**
+     * Determine whether the signed-in user should see fee collection and outstanding summary tiles.
+     */
+    #[Computed]
+    public function canViewFeeTiles(): bool
+    {
+        return auth()->user()?->can('viewAny', FeeCharge::class) ?? false;
+    }
+
+    /**
+     * Load today's and this month's collections plus outstanding balances and overdue instalments in 2 queries.
+     *
+     * @return array{today_paise: int, today_count: int, month_paise: int, month_count: int, outstanding_paise: int, overdue_installments_count: int, day_book_url: string, month_book_url: string, defaulters_url: string}
+     */
+    #[Computed]
+    public function feeOverview(): array
+    {
+        $school = $this->school;
+        $today = $school->today();
+        $todayStr = $today->toDateString();
+        $monthStartStr = $today->startOfMonth()->toDateString();
+
+        $dayBookUrl = route('fees.reports', [
+            'school' => $school->id,
+            'tab' => 'day-book',
+            'dayBookStart' => $todayStr,
+            'dayBookEnd' => $todayStr,
+        ]);
+        $monthBookUrl = route('fees.reports', [
+            'school' => $school->id,
+            'tab' => 'day-book',
+            'dayBookStart' => $monthStartStr,
+            'dayBookEnd' => $todayStr,
+        ]);
+        $defaultersUrl = route('fees.reports', [
+            'school' => $school->id,
+            'tab' => 'defaulters',
+            'defaultersAsOfDate' => $todayStr,
+        ]);
+
+        if (! $this->canViewFeeTiles) {
+            return [
+                'today_paise' => 0,
+                'today_count' => 0,
+                'month_paise' => 0,
+                'month_count' => 0,
+                'outstanding_paise' => 0,
+                'overdue_installments_count' => 0,
+                'day_book_url' => $dayBookUrl,
+                'month_book_url' => $monthBookUrl,
+                'defaulters_url' => $defaultersUrl,
+            ];
+        }
+
+        $receiptAgg = DB::table('fee_receipts')
+            ->where('school_id', $school->id)
+            ->whereNull('cancelled_at')
+            ->where('paid_on', '>=', $monthStartStr)
+            ->where('paid_on', '<=', $todayStr)
+            ->selectRaw('COALESCE(SUM(CASE WHEN paid_on = ? THEN amount_paise ELSE 0 END), 0) as today_paise, COALESCE(SUM(amount_paise), 0) as month_paise, COUNT(CASE WHEN paid_on = ? THEN 1 ELSE NULL END) as today_count, COUNT(*) as month_count', [$todayStr, $todayStr])
+            ->first();
+
+        $chargeAgg = DB::table('fee_charges')
+            ->where('school_id', $school->id)
+            ->whereNull('cancelled_at')
+            ->selectRaw('COALESCE(SUM(CASE WHEN (amount_paise - concession_paise - paid_paise) > 0 THEN (amount_paise - concession_paise - paid_paise) ELSE 0 END), 0) as outstanding_paise, COUNT(DISTINCT CASE WHEN fee_installment_id IS NOT NULL AND due_date < ? AND (amount_paise - concession_paise - paid_paise) > 0 THEN fee_installment_id END) as overdue_installments_count', [$todayStr])
+            ->first();
+
+        return [
+            'today_paise' => $receiptAgg !== null && is_numeric($receiptAgg->today_paise) ? (int) $receiptAgg->today_paise : 0,
+            'today_count' => $receiptAgg !== null && is_numeric($receiptAgg->today_count) ? (int) $receiptAgg->today_count : 0,
+            'month_paise' => $receiptAgg !== null && is_numeric($receiptAgg->month_paise) ? (int) $receiptAgg->month_paise : 0,
+            'month_count' => $receiptAgg !== null && is_numeric($receiptAgg->month_count) ? (int) $receiptAgg->month_count : 0,
+            'outstanding_paise' => $chargeAgg !== null && is_numeric($chargeAgg->outstanding_paise) ? (int) $chargeAgg->outstanding_paise : 0,
+            'overdue_installments_count' => $chargeAgg !== null && is_numeric($chargeAgg->overdue_installments_count) ? (int) $chargeAgg->overdue_installments_count : 0,
+            'day_book_url' => $dayBookUrl,
+            'month_book_url' => $monthBookUrl,
+            'defaulters_url' => $defaultersUrl,
         ];
     }
 

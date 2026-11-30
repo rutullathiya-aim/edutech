@@ -128,6 +128,10 @@ class Edit extends Component
 
     public string $leaveDate = '';
 
+    public ?string $leaveSyncMessage = null;
+
+    public string $leaveSyncVariant = 'success';
+
     /**
      * Authorize editing the student and hydrate profile, enrollment, and sensitive fields cleanly.
      */
@@ -546,11 +550,22 @@ class Edit extends Component
         $this->currentAcademicYearId = null;
         unset($this->student, $this->activeEnrollment);
 
-        if (! $result->feeSynced) {
-            Flux::toast(
-                variant: 'warning',
-                text: __("Student marked as left. Ask fee admin to run 'Sync this student\\'s charges' on the Fee ledger tab to update unpaid instalments."),
-            );
+        if ($result->feeSyncSkipped) {
+            $this->leaveSyncVariant = 'warning';
+            $this->leaveSyncMessage = __("Student marked as left. Fees not synced; ask an admin to sync this student's charges.");
+
+            Flux::toast(variant: 'warning', text: $this->leaveSyncMessage);
+
+            return;
+        }
+
+        if ($result->feeSyncError !== null) {
+            $this->leaveSyncVariant = 'danger';
+            $this->leaveSyncMessage = __('Student marked as left, but fee sync failed: :error', [
+                'error' => $result->feeSyncError,
+            ]);
+
+            Flux::toast(variant: 'danger', text: $this->leaveSyncMessage);
 
             return;
         }
@@ -558,13 +573,17 @@ class Edit extends Component
         $cancelled = $result->feeSyncResult instanceof GenerateFeeChargesResult
             ? $result->feeSyncResult->chargesCancelled
             : 0;
+        $skippedPaid = $result->feeSyncResult instanceof GenerateFeeChargesResult
+            ? $result->feeSyncResult->chargesSkippedPaid
+            : 0;
 
-        Flux::toast(
-            variant: 'success',
-            text: $cancelled > 0
-                ? __('Student marked as left and :count unpaid post-leave charge(s) cancelled.', ['count' => $cancelled])
-                : __('Student marked as left.'),
+        $this->leaveSyncVariant = $skippedPaid > 0 ? 'warning' : 'success';
+        $this->leaveSyncMessage = __(
+            'Student marked as left. Fee sync complete: :cancelled charge(s) cancelled, :skippedPaid paid charge(s) kept.',
+            ['cancelled' => $cancelled, 'skippedPaid' => $skippedPaid],
         );
+
+        Flux::toast(variant: $this->leaveSyncVariant, text: $this->leaveSyncMessage);
     }
 
     /**

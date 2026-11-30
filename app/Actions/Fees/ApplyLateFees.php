@@ -6,6 +6,7 @@ use App\Actions\Fees\Concerns\AuthorizesLockedFeeActions;
 use App\Actions\Fees\Data\ApplyLateFeesResult;
 use App\Enums\FeeChargeKind;
 use App\Models\AcademicYear;
+use App\Models\Enrollment;
 use App\Models\FeeCharge;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
@@ -257,26 +258,59 @@ class ApplyLateFees
         $installmentsById = $overdueInstallments->keyBy('id');
         $overdueIds = $overdueInstallments->pluck('id')->all();
 
-        $owingPairsQuery = FeeCharge::query()
+        /** @var list<string> $candidateEnrollmentIds */
+        $candidateEnrollmentIds = FeeCharge::query()
             ->where('academic_year_id', $academicYear->id)
             ->where('kind', FeeChargeKind::Structure)
             ->whereIn('fee_installment_id', $overdueIds)
             ->whereNull('cancelled_at')
             ->whereRaw('(amount_paise - concession_paise - paid_paise) > 0')
-            ->select(['enrollment_id', 'fee_installment_id'])
-            ->distinct();
+            ->distinct()
+            ->orderBy('enrollment_id')
+            ->pluck('enrollment_id')
+            ->all();
 
-        if ($lock) {
-            $owingPairsQuery->lockForUpdate();
+        if ($candidateEnrollmentIds === []) {
+            return [
+                'rows' => [],
+                'result' => new ApplyLateFeesResult(0, 0, 0, 0),
+            ];
         }
 
-        $owingPairs = $owingPairsQuery->get();
+        if ($lock) {
+            // Canonical lock order: year (already locked) -> enrollments ordered by id -> charges ordered by id.
+            Enrollment::query()
+                ->where('school_id', $schoolId)
+                ->where('academic_year_id', $academicYear->id)
+                ->whereIn('id', $candidateEnrollmentIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get(['id']);
+        }
+
+        $owingChargesQuery = FeeCharge::query()
+            ->where('academic_year_id', $academicYear->id)
+            ->where('kind', FeeChargeKind::Structure)
+            ->whereIn('enrollment_id', $candidateEnrollmentIds)
+            ->whereIn('fee_installment_id', $overdueIds)
+            ->whereNull('cancelled_at')
+            ->whereRaw('(amount_paise - concession_paise - paid_paise) > 0')
+            ->select(['id', 'enrollment_id', 'fee_installment_id'])
+            ->orderBy('id');
+
+        if ($lock) {
+            $owingChargesQuery->lockForUpdate();
+        }
+
+        $owingCharges = $owingChargesQuery->get();
 
         $existingLateQuery = FeeCharge::query()
             ->where('academic_year_id', $academicYear->id)
             ->where('kind', FeeChargeKind::LateFee)
+            ->whereIn('enrollment_id', $candidateEnrollmentIds)
             ->whereIn('fee_installment_id', $overdueIds)
-            ->select(['enrollment_id', 'fee_installment_id']);
+            ->select(['id', 'enrollment_id', 'fee_installment_id'])
+            ->orderBy('id');
 
         if ($lock) {
             $existingLateQuery->lockForUpdate();
@@ -297,17 +331,26 @@ class ApplyLateFees
 
         /** @var array<string, bool> $affectedEnrollmentIds */
         $affectedEnrollmentIds = [];
+
+        /** @var array<string, bool> $plannedPairKeys */
+        $plannedPairKeys = [];
         $totalAmount = 0;
         $skippedExisting = 0;
 
-        foreach ($owingPairs as $pair) {
-            $installmentId = $pair->fee_installment_id;
+        foreach ($owingCharges as $owingCharge) {
+            $installmentId = $owingCharge->fee_installment_id;
 
             if ($installmentId === null) {
                 continue;
             }
 
-            $key = "{$pair->enrollment_id}|{$installmentId}";
+            $key = "{$owingCharge->enrollment_id}|{$installmentId}";
+
+            if (isset($plannedPairKeys[$key])) {
+                continue;
+            }
+
+            $plannedPairKeys[$key] = true;
 
             if (isset($existingLateKeys[$key])) {
                 $skippedExisting++;
@@ -328,7 +371,7 @@ class ApplyLateFees
                 'id' => strtolower((string) Str::ulid()),
                 'school_id' => $schoolId,
                 'academic_year_id' => $academicYear->id,
-                'enrollment_id' => $pair->enrollment_id,
+                'enrollment_id' => $owingCharge->enrollment_id,
                 'fee_head_id' => $lateFeeHead->id,
                 'fee_installment_id' => $inst->id,
                 'kind' => FeeChargeKind::LateFee->value,
@@ -345,7 +388,7 @@ class ApplyLateFees
                 'updated_at' => $timestamp,
             ];
 
-            $affectedEnrollmentIds[$pair->enrollment_id] = true;
+            $affectedEnrollmentIds[$owingCharge->enrollment_id] = true;
             $totalAmount += $inst->late_fee_paise;
         }
 

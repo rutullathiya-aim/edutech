@@ -7,6 +7,15 @@ use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Gate;
 
+/**
+ * Shared post-lock actor verification and locking discipline for fee transactions.
+ *
+ * Canonical fee lock order across every action:
+ *   academic_year (if needed) -> enrollment(s) ordered by id -> fee_charges ordered by id -> receipt_sequence.
+ *
+ * Always lock parent enrollment rows before fee_charge rows so InnoDB foreign-key shared locks on insert
+ * never invert against concurrent fee collection transactions.
+ */
 trait AuthorizesLockedFeeActions
 {
     /**
