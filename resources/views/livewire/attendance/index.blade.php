@@ -76,10 +76,25 @@
                         :label="__('To')"
                         data-test="range-end-input"
                     />
+                    <flux:input
+                        type="month"
+                        wire:model="exportMonth"
+                        :label="__('Export month')"
+                        data-test="export-month-input"
+                    />
                 </div>
             @endif
         </div>
     </div>
+
+    @if ($errors->has('export') || $errors->has('month'))
+        <flux:callout
+            variant="danger"
+            icon="exclamation-triangle"
+            :heading="$errors->first('export') ?: $errors->first('month')"
+            data-test="export-error-banner"
+        />
+    @endif
 
     @if ($this->viewMode === 'range')
         @php
@@ -114,7 +129,8 @@
                         <flux:table.column>{{ __('Class teacher') }}</flux:table.column>
                         <flux:table.column>{{ __('Sessions marked') }}</flux:table.column>
                         <flux:table.column>{{ __('Totals (P / A / L / H / LV)') }}</flux:table.column>
-                        <flux:table.column align="end">{{ __('Attendance %') }}</flux:table.column>
+                        <flux:table.column>{{ __('Attendance %') }}</flux:table.column>
+                        <flux:table.column align="end">{{ __('Export') }}</flux:table.column>
                     </flux:table.columns>
 
                     <flux:table.rows>
@@ -136,8 +152,18 @@
                                         <span class="text-sm text-zinc-500">—</span>
                                     @endif
                                 </flux:table.cell>
-                                <flux:table.cell align="end" variant="strong">
+                                <flux:table.cell variant="strong">
                                     {{ $rangeRow['percentage'] !== null ? number_format($rangeRow['percentage'], 1).'%' : '—' }}
+                                </flux:table.cell>
+                                <flux:table.cell align="end">
+                                    <flux:button
+                                        size="sm"
+                                        variant="ghost"
+                                        wire:click="exportMonthlyRegister('{{ $rangeSection->id }}')"
+                                        data-test="export-range-section-{{ $rangeSection->id }}"
+                                    >
+                                        {{ __('Monthly XLSX') }}
+                                    </flux:button>
                                 </flux:table.cell>
                             </flux:table.row>
                         @endforeach
@@ -355,21 +381,32 @@
                                 @endif
                             </div>
 
-                            <flux:button
-                                :variant="$session instanceof \App\Models\AttendanceSession ? 'outline' : 'primary'"
-                                :href="$markUrl"
-                                wire:navigate
-                                class="min-h-11 w-full"
-                                data-test="teacher-mark-button-{{ $section->id }}"
-                            >
-                                @if ($this->nonWorkingLabel !== null || $this->academicYear->isClosed())
-                                    {{ __('View attendance') }}
-                                @elseif ($session instanceof \App\Models\AttendanceSession)
-                                    {{ __('Update attendance') }}
-                                @else
-                                    {{ __('Take attendance') }}
-                                @endif
-                            </flux:button>
+                            <div class="flex flex-col gap-2">
+                                <flux:button
+                                    :variant="$session instanceof \App\Models\AttendanceSession ? 'outline' : 'primary'"
+                                    :href="$markUrl"
+                                    wire:navigate
+                                    class="min-h-11 w-full"
+                                    data-test="teacher-mark-button-{{ $section->id }}"
+                                >
+                                    @if ($this->nonWorkingLabel !== null || $this->academicYear->isClosed())
+                                        {{ __('View attendance') }}
+                                    @elseif ($session instanceof \App\Models\AttendanceSession)
+                                        {{ __('Update attendance') }}
+                                    @else
+                                        {{ __('Take attendance') }}
+                                    @endif
+                                </flux:button>
+
+                                <flux:button
+                                    size="sm"
+                                    variant="ghost"
+                                    wire:click="exportMonthlyRegister('{{ $section->id }}')"
+                                    data-test="export-teacher-section-{{ $section->id }}"
+                                >
+                                    {{ __('Export monthly XLSX') }}
+                                </flux:button>
+                            </div>
                         </flux:card>
                     @endforeach
                 </div>

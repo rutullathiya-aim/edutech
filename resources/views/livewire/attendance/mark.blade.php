@@ -62,18 +62,39 @@
             </div>
         </div>
 
-        @if ($this->canMark && $this->register->rows->isNotEmpty())
+        <div class="flex flex-wrap items-center gap-2">
+            @if ($this->canMark && $this->register->rows->isNotEmpty())
+                <flux:button
+                    type="button"
+                    variant="outline"
+                    class="min-h-11"
+                    x-on:click="markAllPresent()"
+                    data-test="mark-all-present"
+                >
+                    {{ __('Mark all present') }}
+                </flux:button>
+            @endif
+
             <flux:button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 class="min-h-11"
-                x-on:click="markAllPresent()"
-                data-test="mark-all-present"
+                wire:click="exportMonthlyRegister"
+                data-test="mark-export-month"
             >
-                {{ __('Mark all present') }}
+                {{ __('Export month') }}
             </flux:button>
-        @endif
+        </div>
     </div>
+
+    @if ($errors->has('export') || $errors->has('month'))
+        <flux:callout
+            variant="danger"
+            icon="exclamation-triangle"
+            :heading="$errors->first('export') ?: $errors->first('month')"
+            data-test="export-error-banner"
+        />
+    @endif
 
     @if ($errors->has('version'))
         <flux:callout

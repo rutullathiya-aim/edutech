@@ -132,4 +132,35 @@ class AttendanceSessionPolicy
         return $section->class_teacher_user_id === $user->id
             && $targetDateStr === $todayStr;
     }
+
+    /**
+     * Determine whether the user can export monthly attendance registers for a section.
+     */
+    public function export(User $user, Section $section): bool
+    {
+        $school = CurrentSchool::get();
+
+        if (! $school instanceof School || $section->school_id !== $school->id) {
+            return false;
+        }
+
+        if (! $this->canForSchoolRecord($user, SchoolPermission::AttendanceView, $section->school_id)) {
+            return false;
+        }
+
+        $hasActiveMembership = $user->memberships()
+            ->where('school_id', $section->school_id)
+            ->active()
+            ->exists();
+
+        if (! $hasActiveMembership) {
+            return false;
+        }
+
+        if ($this->canForSchoolRecord($user, SchoolPermission::AttendanceManage, $section->school_id)) {
+            return true;
+        }
+
+        return $section->class_teacher_user_id === $user->id;
+    }
 }

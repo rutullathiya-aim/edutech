@@ -3,6 +3,7 @@
 namespace App\Livewire\Attendance;
 
 use App\Actions\Attendance\Data\ResolvedRegister;
+use App\Actions\Attendance\ExportMonthlyRegister;
 use App\Actions\Attendance\ResolveRegister;
 use App\Actions\Attendance\TakeAttendance;
 use App\Enums\AttendanceStatus;
@@ -19,6 +20,7 @@ use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Mobile-first daily section register marking and editing screen.
@@ -344,6 +346,22 @@ class Mark extends Component
         $this->clearCachedRegisterState();
 
         $this->hydrateFromRegister($this->register);
+    }
+
+    /**
+     * Export the viewed month's register for this section as an XLSX spreadsheet.
+     */
+    public function exportMonthlyRegister(ExportMonthlyRegister $exporter): StreamedResponse
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('export', [AttendanceSession::class, $this->section]);
+
+        return $exporter->toDownloadResponse($actor, $this->section, substr($this->date, 0, 7));
     }
 
     /**

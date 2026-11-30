@@ -2,12 +2,14 @@
 
 namespace App\Livewire\Attendance;
 
+use App\Actions\Attendance\ExportMonthlyRegister;
 use App\Enums\AttendanceStatus;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Holiday;
 use App\Models\School;
 use App\Models\Section;
+use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
@@ -17,6 +19,7 @@ use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Daily attendance overview and date-range section summary report.
@@ -53,6 +56,8 @@ class Index extends Component
     #[Url(except: '')]
     public string $rangeEnd = '';
 
+    public string $exportMonth = '';
+
     /**
      * Authorize viewing daily attendance and normalize the active date and reporting range.
      */
@@ -63,6 +68,7 @@ class Index extends Component
         $this->viewMode = in_array($this->viewMode, ['daily', 'range'], true) ? $this->viewMode : 'daily';
         $this->date = $this->normalizeDate($this->date);
         $this->normalizeRangeDates();
+        $this->exportMonth = substr($this->viewMode === 'range' ? $this->rangeEnd : $this->date, 0, 7);
     }
 
     /**
@@ -89,6 +95,7 @@ class Index extends Component
     public function updatedDate(): void
     {
         $this->date = $this->normalizeDate($this->date);
+        $this->exportMonth = substr($this->date, 0, 7);
         unset($this->dayContext, $this->academicYear, $this->holidayName, $this->nonWorkingLabel, $this->allSectionRows, $this->sectionRows, $this->schoolSummary);
     }
 
@@ -107,7 +114,16 @@ class Index extends Component
     public function updatedRangeEnd(): void
     {
         $this->normalizeRangeDates();
+        $this->exportMonth = substr($this->rangeEnd, 0, 7);
         unset($this->rangeReport, $this->rangeSectionRows);
+    }
+
+    /**
+     * Keep the selected monthly export month valid (YYYY-MM).
+     */
+    public function updatedExportMonth(): void
+    {
+        $this->exportMonth = $this->normalizeExportMonth($this->exportMonth);
     }
 
     /**
@@ -116,6 +132,29 @@ class Index extends Component
     public function updatedOnlyUnmarked(): void
     {
         unset($this->sectionRows);
+    }
+
+    /**
+     * Export a section's monthly attendance register as an XLSX file.
+     */
+    public function exportMonthlyRegister(string $sectionId, ExportMonthlyRegister $exporter): StreamedResponse
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $section = Section::query()
+            ->with('grade:id,name')
+            ->findOrFail($sectionId);
+
+        $this->authorize('export', [AttendanceSession::class, $section]);
+
+        $month = $this->normalizeExportMonth($this->exportMonth);
+        $this->exportMonth = $month;
+
+        return $exporter->toDownloadResponse($actor, $section, $month);
     }
 
     /**
@@ -590,6 +629,20 @@ class Index extends Component
         }
 
         return $candidate > $maxDate ? $maxDate : $candidate;
+    }
+
+    /**
+     * Normalize a YYYY-MM month selection, falling back to the selected date's month.
+     */
+    private function normalizeExportMonth(string $candidate): string
+    {
+        $trimmed = trim($candidate);
+
+        if (preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $trimmed) === 1) {
+            return $trimmed;
+        }
+
+        return substr($this->date !== '' ? $this->date : $this->todayStr, 0, 7);
     }
 
     public function render(): View

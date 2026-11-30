@@ -1,0 +1,477 @@
+<?php
+
+use App\Actions\Attendance\ExportMonthlyRegister;
+use App\Actions\Attendance\TakeAttendance;
+use App\Actions\Students\Import\StudentImportColumns;
+use App\Enums\AttendanceStatus;
+use App\Enums\EnrollmentStatus;
+use App\Enums\MembershipStatus;
+use App\Enums\SchoolRole;
+use App\Enums\StudentStatus;
+use App\Livewire\Attendance\Index as AttendanceIndex;
+use App\Livewire\Attendance\Mark as AttendanceMark;
+use App\Models\AcademicYear;
+use App\Models\AttendanceSession;
+use App\Models\Enrollment;
+use App\Models\Grade;
+use App\Models\Holiday;
+use App\Models\Membership;
+use App\Models\School;
+use App\Models\Section;
+use App\Models\Student;
+use App\Models\User;
+use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+use OpenSpout\Common\Entity\Cell;
+use Spatie\Permission\PermissionRegistrar;
+
+beforeEach(function (): void {
+    test()->seed(PermissionSeeder::class);
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+});
+
+afterEach(function (): void {
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+    CarbonImmutable::setTestNow();
+    CurrentSchool::forget();
+    setPermissionsTeamId(null);
+});
+
+/**
+ * Provision an active member with role for monthly register export tests.
+ */
+function createExportMember(School $school, SchoolRole $role, ?string $name = null): User
+{
+    $user = User::factory()->create($name !== null ? ['name' => $name] : []);
+
+    Membership::factory()
+        ->state(['status' => MembershipStatus::Active])
+        ->for($user)
+        ->for($school)
+        ->create();
+
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles', 'permissions');
+    $user->assignRole($role->value);
+    $user->unsetRelation('roles', 'permissions');
+    setPermissionsTeamId(null);
+
+    return $user;
+}
+
+/**
+ * Read every worksheet row of an XLSX file into plain value arrays via OpenSpout.
+ *
+ * @return list<list<mixed>>
+ */
+function readExportedXlsxRows(string $filePath): array
+{
+    $reader = StudentImportColumns::openXlsxReader($filePath);
+    $rows = [];
+
+    try {
+        foreach ($reader->getSheetIterator() as $sheet) {
+            foreach ($sheet->getRowIterator() as $row) {
+                $values = array_map(
+                    static fn (Cell $cell): mixed => $cell->getValue(),
+                    $row->cells,
+                );
+                ksort($values);
+                $rows[] = array_values($values);
+            }
+
+            break;
+        }
+    } finally {
+        $reader->close();
+    }
+
+    return $rows;
+}
+
+test('Monthly register export generates XLSX in private tmp with mid-month leaver blanks, holiday/Sunday markers, formula escaping, percentages, and present footer', function () {
+    CarbonImmutable::setTestNow('2026-11-30 10:00:00 Asia/Kolkata');
+
+    $school = School::factory()->active()->create([
+        'name' => '=Demo Academy',
+        'timezone' => 'Asia/Kolkata',
+    ]);
+    $admin = createExportMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $grade = Grade::factory()->for($school)->create([
+        'name' => 'Class 6',
+        'short_name' => '6',
+        'sort_order' => 6,
+    ]);
+    $section = Section::factory()->for($school)->for($year)->for($grade)->create(['name' => 'A']);
+
+    // Holiday on Wednesday 2026-11-11. Sundays in Nov 2026 are 1, 8, 15, 22, 29.
+    Holiday::factory()->create([
+        'school_id' => $school->id,
+        'academic_year_id' => $year->id,
+        'date' => '2026-11-11',
+        'name' => 'Annual Day',
+    ]);
+
+    // Roll 1: student whose name begins with '=' to prove formula injection neutralization.
+    $formulaStudent = Student::factory()->for($school)->create(['name' => '=SUM(A1:A5)']);
+    $formulaEnrollment = Enrollment::factory()->create([
+        'school_id' => $school->id,
+        'student_id' => $formulaStudent->id,
+        'academic_year_id' => $year->id,
+        'section_id' => $section->id,
+        'roll_number' => 1,
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    // Roll 2: student leaving mid-month on 2026-11-05 (marked on Nov 2, 3, 4; blank on/after Nov 5).
+    $leaverStudent = Student::factory()->for($school)->create([
+        'name' => 'Kiran Leaver',
+        'status' => StudentStatus::Left,
+    ]);
+    $leaverEnrollment = Enrollment::factory()->create([
+        'school_id' => $school->id,
+        'student_id' => $leaverStudent->id,
+        'academic_year_id' => $year->id,
+        'section_id' => $section->id,
+        'roll_number' => 2,
+        'status' => EnrollmentStatus::Left,
+        'enrolled_on' => '2026-04-01',
+        'left_on' => '2026-11-05',
+    ]);
+
+    // Unassigned roll: regular active student.
+    $activeStudent = Student::factory()->for($school)->create(['name' => 'Meera Active']);
+    $activeEnrollment = Enrollment::factory()->create([
+        'school_id' => $school->id,
+        'student_id' => $activeStudent->id,
+        'academic_year_id' => $year->id,
+        'section_id' => $section->id,
+        'roll_number' => null,
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    setPermissionsTeamId($school->id);
+    $takeAttendance = app(TakeAttendance::class);
+
+    // Nov 2 (Mon): all 3 Present
+    $takeAttendance->handle($admin, $section, '2026-11-02', [
+        $formulaEnrollment->id => AttendanceStatus::Present->value,
+        $leaverEnrollment->id => AttendanceStatus::Present->value,
+        $activeEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // Nov 3 (Tue): formula Late, leaver Present, active Absent
+    $takeAttendance->handle($admin, $section, '2026-11-03', [
+        $formulaEnrollment->id => AttendanceStatus::Late->value,
+        $leaverEnrollment->id => AttendanceStatus::Present->value,
+        $activeEnrollment->id => AttendanceStatus::Absent->value,
+    ], 0);
+
+    // Nov 4 (Wed): formula Half day, leaver Half day, active Present
+    $takeAttendance->handle($admin, $section, '2026-11-04', [
+        $formulaEnrollment->id => AttendanceStatus::HalfDay->value,
+        $leaverEnrollment->id => AttendanceStatus::HalfDay->value,
+        $activeEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // Nov 5 (Thu): leaver already left (excluded by ResolveRegister); formula Absent, active Present
+    $takeAttendance->handle($admin, $section, '2026-11-05', [
+        $formulaEnrollment->id => AttendanceStatus::Absent->value,
+        $activeEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    // Nov 6 (Fri): formula Leave, active Present
+    $takeAttendance->handle($admin, $section, '2026-11-06', [
+        $formulaEnrollment->id => AttendanceStatus::Leave->value,
+        $activeEnrollment->id => AttendanceStatus::Present->value,
+    ], 0);
+
+    $exporter = app(ExportMonthlyRegister::class);
+    RateLimiter::clear(ExportMonthlyRegister::rateLimitKey($school->id, $admin->id));
+
+    $section->load('grade:id,name');
+    $tempPath = $exporter->buildTempFile($admin, $section, '2026-11');
+
+    try {
+        expect(file_exists($tempPath))->toBeTrue()
+            ->and(str_starts_with(
+                (string) realpath($tempPath),
+                (string) realpath(StudentImportColumns::tempDirectory()),
+            ))->toBeTrue();
+
+        $rows = readExportedXlsxRows($tempPath);
+
+        // Row 0: title banner (escaped), Row 1: column headers, Rows 2-4: 3 students, Row 5: Daily present count footer
+        expect($rows)->toHaveCount(6)
+            ->and($rows[0][0])->toBe("'=Demo Academy — Class 6 - A — November 2026");
+
+        // Verify header columns: Roll No, Student Name, 1..30, P, A, L, H, LV, Days Marked, Attendance %
+        $headers = $rows[1];
+        expect($headers[0])->toBe('Roll No')
+            ->and($headers[1])->toBe('Student Name')
+            ->and($headers[2])->toBe('1')
+            ->and($headers[12])->toBe('11')
+            ->and($headers[31])->toBe('30')
+            ->and($headers[32])->toBe('P')
+            ->and($headers[37])->toBe('Days Marked')
+            ->and($headers[38])->toBe('Attendance %');
+
+        // Student Row 1 (Roll 1, '=SUM(A1:A5)' -> "'=SUM(A1:A5)"):
+        // Days: Nov 1 (Sun '-', col 2), Nov 2 P (3), Nov 3 L (4), Nov 4 H (5), Nov 5 A (6), Nov 6 LV (7), Nov 7 '' (8), Nov 8 Sun '-' (9), Nov 11 Holiday '-' (12)
+        // Weighted % = (1 + 1 + 0.5 + 0 + 0) / 5 = 50.0%
+        $formulaRow = $rows[2];
+        expect($formulaRow[0])->toBe(1)
+            ->and($formulaRow[1])->toBe("'=SUM(A1:A5)")
+            ->and($formulaRow[2])->toBe('-') // Nov 1 Sunday
+            ->and($formulaRow[3])->toBe('P') // Nov 2
+            ->and($formulaRow[4])->toBe('L') // Nov 3
+            ->and($formulaRow[5])->toBe('H') // Nov 4
+            ->and($formulaRow[6])->toBe('A') // Nov 5
+            ->and($formulaRow[7])->toBe('LV') // Nov 6
+            ->and($formulaRow[8])->toBe('') // Nov 7 unmarked
+            ->and($formulaRow[12])->toBe('-') // Nov 11 Annual Day holiday
+            ->and($formulaRow[32])->toBe(1) // P
+            ->and($formulaRow[33])->toBe(1) // A
+            ->and($formulaRow[34])->toBe(1) // L
+            ->and($formulaRow[35])->toBe(1) // H
+            ->and($formulaRow[36])->toBe(1) // LV
+            ->and($formulaRow[37])->toBe(5) // Days Marked
+            ->and($formulaRow[38])->toBe('50.0%');
+
+        // Student Row 2 (Roll 2, Kiran Leaver, left_on = 2026-11-05):
+        // Nov 2 P, Nov 3 P, Nov 4 H => (1 + 1 + 0.5) / 3 = 83.3%; every day on & after Nov 5 (cols 6..31) is blank!
+        $leaverRow = $rows[3];
+        expect($leaverRow[0])->toBe(2)
+            ->and($leaverRow[1])->toBe('Kiran Leaver')
+            ->and($leaverRow[2])->toBe('-') // Nov 1 Sunday (still active)
+            ->and($leaverRow[3])->toBe('P')
+            ->and($leaverRow[4])->toBe('P')
+            ->and($leaverRow[5])->toBe('H')
+            ->and($leaverRow[6])->toBe('') // Nov 5 leaving date -> blank
+            ->and($leaverRow[12])->toBe('') // Nov 11 holiday after leaving -> blank
+            ->and($leaverRow[31])->toBe('') // Nov 30 -> blank
+            ->and($leaverRow[37])->toBe(3)
+            ->and($leaverRow[38])->toBe('83.3%');
+
+        // Student Row 3 (Roll null -> '—', Meera Active): 4 P, 1 A => 80.0%
+        $activeRow = $rows[4];
+        expect($activeRow[0])->toBe('—')
+            ->and($activeRow[1])->toBe('Meera Active')
+            ->and($activeRow[32])->toBe(4)
+            ->and($activeRow[33])->toBe(1)
+            ->and($activeRow[37])->toBe(5)
+            ->and($activeRow[38])->toBe('80.0%');
+
+        // Footer row (Daily present count using AttendanceStatus::countsAsPresent()):
+        // Nov 1 Sun '-', Nov 2 => 3, Nov 3 => 2 (L + P), Nov 4 => 3 (H + H + P), Nov 5 => 1, Nov 6 => 1, Nov 7 unmarked '', Nov 11 holiday '-'
+        $footerRow = $rows[5];
+        expect($footerRow[1])->toBe('Daily present count')
+            ->and($footerRow[2])->toBe('-')
+            ->and($footerRow[3])->toBe(3)
+            ->and($footerRow[4])->toBe(2)
+            ->and($footerRow[5])->toBe(3)
+            ->and($footerRow[6])->toBe(1)
+            ->and($footerRow[7])->toBe(1)
+            ->and($footerRow[8])->toBe('')
+            ->and($footerRow[12])->toBe('-')
+            ->and($footerRow[32])->toBe(7) // Total P across 13 marked student-days
+            ->and($footerRow[37])->toBe(13)
+            ->and($footerRow[38])->toBe('69.2%'); // (7 P + 1 L + 2*0.5 H) / 13 = 9.0 / 13 = 69.2%
+    } finally {
+        @unlink($tempPath);
+    }
+});
+
+test('Monthly register export uses at most 3 data queries regardless of student count', function () {
+    CarbonImmutable::setTestNow('2026-11-30 10:00:00 Asia/Kolkata');
+
+    $counts = [];
+    $dataQueryCounts = [];
+
+    foreach ([2, 30] as $studentCount) {
+        $school = School::factory()->active()->create(['timezone' => 'Asia/Kolkata']);
+        $admin = createExportMember($school, SchoolRole::Admin);
+
+        CurrentSchool::set($school);
+
+        $year = AcademicYear::factory()->for($school)->current()->create([
+            'starts_on' => '2026-04-01',
+            'ends_on' => '2027-03-31',
+        ]);
+        $grade = Grade::factory()->for($school)->create(['name' => 'Class 4', 'sort_order' => 4]);
+        $section = Section::factory()->for($school)->for($year)->for($grade)->create(['name' => 'A']);
+
+        $statuses = [];
+
+        foreach (range(1, $studentCount) as $roll) {
+            $student = Student::factory()->for($school)->create(['name' => "Student {$roll}"]);
+            $enrollment = Enrollment::factory()->create([
+                'school_id' => $school->id,
+                'student_id' => $student->id,
+                'academic_year_id' => $year->id,
+                'section_id' => $section->id,
+                'roll_number' => $roll,
+                'enrolled_on' => '2026-04-01',
+            ]);
+            $statuses[$enrollment->id] = AttendanceStatus::Present->value;
+        }
+
+        Holiday::factory()->create([
+            'school_id' => $school->id,
+            'academic_year_id' => $year->id,
+            'date' => '2026-11-11',
+            'name' => 'Festival',
+        ]);
+
+        setPermissionsTeamId($school->id);
+        $takeAttendance = app(TakeAttendance::class);
+        $takeAttendance->handle($admin, $section, '2026-11-02', $statuses, 0);
+        $takeAttendance->handle($admin, $section, '2026-11-03', $statuses, 0);
+        $takeAttendance->handle($admin, $section, '2026-11-04', $statuses, 0);
+
+        Gate::forUser($admin)->authorize('export', [AttendanceSession::class, $section]);
+        $section->load('grade:id,name');
+        RateLimiter::clear(ExportMonthlyRegister::rateLimitKey($school->id, $admin->id));
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $tempPath = app(ExportMonthlyRegister::class)->buildTempFile($admin, $section, '2026-11');
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        @unlink($tempPath);
+
+        $counts[] = count($queries);
+        $dataQueries = collect($queries)->filter(static function (array $entry): bool {
+            $sql = strtolower($entry['query']);
+
+            return str_contains($sql, 'from "enrollments"')
+                || str_contains($sql, 'from "attendance_records"')
+                || str_contains($sql, 'from "holidays"');
+        });
+        $dataQueryCounts[] = $dataQueries->count();
+    }
+
+    expect($counts[1])->toBe($counts[0])
+        ->and($dataQueryCounts[0])->toBe(3)
+        ->and($dataQueryCounts[1])->toBe(3);
+});
+
+test('Monthly register export enforces attendance.view, teacher section scoping, tenant isolation, and hourly rate limit', function () {
+    CarbonImmutable::setTestNow('2026-11-30 10:00:00 Asia/Kolkata');
+
+    $schoolA = School::factory()->active()->create(['name' => 'School A', 'timezone' => 'Asia/Kolkata']);
+    $schoolB = School::factory()->active()->create(['name' => 'School B', 'timezone' => 'Asia/Kolkata']);
+
+    $ownerA = createExportMember($schoolA, SchoolRole::Owner);
+    $teacherA = createExportMember($schoolA, SchoolRole::Teacher);
+    $accountantA = createExportMember($schoolA, SchoolRole::Accountant);
+    $adminB = createExportMember($schoolB, SchoolRole::Admin);
+
+    CurrentSchool::set($schoolA);
+
+    $yearA = AcademicYear::factory()->for($schoolA)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $gradeA = Grade::factory()->for($schoolA)->create(['name' => 'Class 3', 'sort_order' => 3]);
+    $sectionA1 = Section::factory()->for($schoolA)->for($yearA)->for($gradeA)->create([
+        'name' => 'A',
+        'class_teacher_user_id' => $teacherA->id,
+    ]);
+    $sectionA2 = Section::factory()->for($schoolA)->for($yearA)->for($gradeA)->create([
+        'name' => 'B',
+        'class_teacher_user_id' => null,
+    ]);
+
+    $exporter = app(ExportMonthlyRegister::class);
+
+    // Owner can export any section in School A.
+    setPermissionsTeamId($schoolA->id);
+    $ownerPath = $exporter->buildTempFile($ownerA, $sectionA2->load('grade:id,name'), '2026-11');
+    expect(file_exists($ownerPath))->toBeTrue();
+    @unlink($ownerPath);
+
+    // Teacher A can export their own section (A1) via Action and via Livewire AttendanceIndex / AttendanceMark.
+    $teacherPath = $exporter->buildTempFile($teacherA, $sectionA1->load('grade:id,name'), '2026-11');
+    expect(file_exists($teacherPath))->toBeTrue();
+    @unlink($teacherPath);
+
+    Livewire::actingAs($teacherA)->test(AttendanceIndex::class, [
+        'viewMode' => 'range',
+        'rangeStart' => '2026-11-01',
+        'rangeEnd' => '2026-11-30',
+    ])
+        ->call('exportMonthlyRegister', $sectionA1->id)
+        ->assertFileDownloaded('school-a-attendance-class-3-a-2026-11.xlsx');
+
+    Livewire::actingAs($teacherA)->test(AttendanceMark::class, [
+        'section' => $sectionA1,
+        'date' => '2026-11-30',
+    ])
+        ->call('exportMonthlyRegister')
+        ->assertFileDownloaded('school-a-attendance-class-3-a-2026-11.xlsx');
+
+    // Teacher A is refused for another teacher's section (A2).
+    expect(fn () => $exporter->buildTempFile($teacherA, $sectionA2, '2026-11'))
+        ->toThrow(AuthorizationException::class);
+
+    Livewire::actingAs($teacherA)->test(AttendanceIndex::class)
+        ->call('exportMonthlyRegister', $sectionA2->id)
+        ->assertForbidden();
+
+    // Accountant lacks attendance.view and is refused.
+    expect(fn () => $exporter->buildTempFile($accountantA, $sectionA1, '2026-11'))
+        ->toThrow(AuthorizationException::class);
+
+    // Tenant isolation: Admin of School B scoped to School B cannot export School A's section.
+    CurrentSchool::set($schoolB);
+    setPermissionsTeamId($schoolB->id);
+
+    expect(fn () => $exporter->buildTempFile($adminB, $sectionA1, '2026-11'))
+        ->toThrow(ModelNotFoundException::class);
+
+    Livewire::actingAs($adminB)->test(AttendanceIndex::class, [
+        'school' => $schoolB->id,
+    ]);
+
+    expect($adminB->can('export', [AttendanceSession::class, $sectionA1]))->toBeFalse();
+
+    // Hourly rate limit stops export before creating any file or querying register tables.
+    CurrentSchool::set($schoolA);
+    setPermissionsTeamId($schoolA->id);
+    $rateKey = ExportMonthlyRegister::rateLimitKey($schoolA->id, $teacherA->id);
+    RateLimiter::clear($rateKey);
+
+    for ($i = 0; $i < ExportMonthlyRegister::HOURLY_LIMIT; $i++) {
+        RateLimiter::hit($rateKey, 3600);
+    }
+
+    try {
+        $exporter->buildTempFile($teacherA, $sectionA1, '2026-11');
+        test()->fail('Expected ValidationException when hourly export rate limit is reached.');
+    } catch (ValidationException $exception) {
+        expect($exception->errors())->toHaveKey('export');
+    } finally {
+        RateLimiter::clear($rateKey);
+    }
+});
