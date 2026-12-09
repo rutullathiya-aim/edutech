@@ -1,0 +1,155 @@
+@import 'tailwindcss';
+@import '../../vendor/livewire/flux/dist/flux.css';
+
+@source '../views';
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../vendor/livewire/flux-pro/stubs/**/*.blade.php';
+@source '../../vendor/livewire/flux/stubs/**/*.blade.php';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+    --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+
+    --color-zinc-50: var(--color-gray-50);
+    --color-zinc-100: var(--color-gray-100);
+    --color-zinc-200: var(--color-gray-200);
+    --color-zinc-300: var(--color-gray-300);
+    --color-zinc-400: var(--color-gray-400);
+    --color-zinc-500: var(--color-gray-500);
+    --color-zinc-600: var(--color-gray-600);
+    --color-zinc-700: var(--color-gray-700);
+    --color-zinc-800: var(--color-gray-800);
+    --color-zinc-900: var(--color-gray-900);
+    --color-zinc-950: var(--color-gray-950);
+
+    --color-accent: var(--color-violet-500);
+    --color-accent-content: var(--color-violet-600);
+    --color-accent-foreground: var(--color-white);
+}
+
+@layer theme {
+    .dark {
+        --color-accent: var(--color-violet-500);
+        --color-accent-content: var(--color-violet-400);
+        --color-accent-foreground: var(--color-white);
+    }
+}
+
+@layer base {
+
+    *,
+    ::after,
+    ::before,
+    ::backdrop,
+    ::file-selector-button {
+        border-color: var(--color-gray-200, currentColor);
+    }
+}
+
+[data-flux-field]:not(ui-radio, ui-checkbox) {
+    @apply grid gap-2;
+}
+
+[data-flux-label] {
+    @apply !mb-0 !leading-tight;
+}
+
+input:focus[data-flux-control],
+textarea:focus[data-flux-control],
+select:focus[data-flux-control] {
+    @apply outline-hidden ring-2 ring-accent ring-offset-2 ring-offset-accent-foreground;
+}
+
+/* ==========  Table ========== */
+[data-flux-table] {
+    @apply border
+}
+
+.dark [data-flux-table] {
+    @apply !border-transparent
+}
+
+[data-flux-columns] {
+    @apply bg-zinc-100 !text-zinc-800
+}
+
+.dark [data-flux-columns] {
+    @apply bg-transparent !text-white
+}
+
+[data-flux-column]>div {
+    @apply !font-semibold
+}
+
+[data-flux-cell] {
+    @apply !text-zinc-700
+}
+
+.dark [data-flux-cell] {
+    @apply !text-zinc-300
+}
+
+
+[data-flux-row]>[data-flux-cell]:first-child, [data-flux-columns]>tr>[data-flux-column]:first-child {
+    @apply !ps-3;
+}
+
+[data-flux-row]>[data-flux-cell]:last-child,
+[data-flux-columns]>tr>[data-flux-column]:last-child {
+    @apply !pe-3;
+}
+
+/* ==========  Pagination ========== */
+[aria-current="page"]>span {
+    background-color: var(--color-accent) !important;
+    border-color: var(--color-accent) !important;
+    color: var(--color-accent-foreground) !important;
+}
+
+/* ==========  Sidebar Css ========== */
+[data-flux-sidebar] {
+    @apply w-75;
+}
+
+[data-flux-sidebar-item] {
+    @apply py-5 gap-4;
+}
+
+[data-flux-sidebar-item] [data-content],
+[data-flux-sidebar-group] span {
+    @apply text-base;
+}
+
+[data-flux-sidebar-group] button {
+    @apply h-10.5;
+}
+
+[data-flux-sidebar-group]>button+div {
+    @apply ps-12;
+}
+
+[data-flux-sidebar-item] svg,
+[data-flux-sidebar-group] svg {
+    @apply size-5.5;
+}
+
+[data-flux-sidebar-item]:hover,
+[data-flux-sidebar-item][data-current],
+[data-flux-sidebar-group] button:hover {
+    @apply bg-accent text-accent-foreground border-transparent;
+}
+
+/* ==========  Navbar Css ========== */
+.academic-setup-tabs [data-flux-navbar-items] {
+    @apply h-12 rounded-t-md rounded-b-none border-b-2 border-transparent;
+}
+
+.academic-setup-tabs [data-flux-navbar-items] [data-content] {
+    @apply font-bold;
+}
+
+.academic-setup-tabs [data-flux-navbar-items]:hover,
+.academic-setup-tabs [data-flux-navbar-items][data-current] {
+    @apply bg-transparent text-(--color-accent) border-accent;
+}

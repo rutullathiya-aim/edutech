@@ -1,0 +1,174 @@
+<?php
+
+namespace App\Actions\Classes;
+
+use App\Actions\Classes\Concerns\InteractsWithClassActions;
+use App\Actions\Classes\Concerns\ValidatesClassPayload;
+use App\Enums\SchoolClassStatus;
+use App\Models\SchoolClass;
+use App\Models\User;
+use App\Tenant\CurrentSchool;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Update an existing school class and its lifecycle status within the active school.
+ *
+ * @phpstan-import-type ClassInput from ValidatesClassPayload
+ */
+class UpdateSchoolClass
+{
+    use InteractsWithClassActions, ValidatesClassPayload;
+
+    /**
+     * Message shown when attempting to rename a class that already has linked records.
+     */
+    public const string LINKED_NAME_LOCKED_MESSAGE = 'Class name cannot be changed once sections, subject assignments, or fee structure lines exist.';
+
+    /**
+     * Authorize, lock the school and class rows, validate atomically, and update the school class.
+     *
+     * @param  ClassInput  $input
+     */
+    public function handle(User $actor, SchoolClass $schoolClass, array $input): SchoolClass
+    {
+        $school = CurrentSchool::getOrFail();
+
+        if ($schoolClass->school_id !== $school->id) {
+            throw (new ModelNotFoundException)->setModel(SchoolClass::class, [$schoolClass->id]);
+        }
+
+        $this->authorizeForSchool($actor, $school->id, 'update', $schoolClass);
+
+        return $this->transactionWithBackoff(function () use ($actor, $school, $schoolClass, $input): SchoolClass {
+            $this->lockSchool($school->id);
+            $lockedClass = $this->lockSchoolClass($school->id, $schoolClass->id);
+            $this->authorizeLockedActor($actor, $school->id, 'update', $lockedClass);
+
+            $this->ensureExpectedVersion($lockedClass, $input['expected_version'] ?? null);
+
+            $normalized = $this->normalizeClassInput(
+                $input,
+                $lockedClass->sort_order,
+                $lockedClass->status->value,
+                $lockedClass->short_name,
+            );
+
+            $nameChanged = array_key_exists('name', $input) && $normalized['name'] !== $lockedClass->name;
+            $shortNameChanged = array_key_exists('short_name', $input) && $normalized['short_name'] !== $lockedClass->short_name;
+            $sortOrderChanged = array_key_exists('sort_order', $input)
+                && $this->hasExplicitSortOrder($input)
+                && (
+                    (! is_int($normalized['sort_order']) && ! is_string($normalized['sort_order']))
+                    || (string) $normalized['sort_order'] !== (string) $lockedClass->sort_order
+                );
+            $fieldsChanged = $nameChanged || $shortNameChanged || $sortOrderChanged;
+
+            if ($fieldsChanged) {
+                if ($nameChanged && $lockedClass->hasLinkedData()) {
+                    throw ValidationException::withMessages([
+                        'name' => __(self::LINKED_NAME_LOCKED_MESSAGE),
+                    ]);
+                }
+
+                $validated = $this->validateClassPayload(
+                    $input,
+                    allowInactive: true,
+                    defaultSortOrder: $lockedClass->sort_order,
+                    ignoreClassId: $lockedClass->id,
+                    defaultStatus: $lockedClass->status->value,
+                    schoolId: $school->id,
+                    checkNameUniqueness: $nameChanged,
+                    checkSortOrderUniqueness: $sortOrderChanged,
+                    defaultShortName: $lockedClass->short_name,
+                );
+
+                $lockedClass->fill([
+                    'name' => $validated['name'],
+                    'short_name' => $validated['short_name'],
+                    'sort_order' => $validated['sort_order'],
+                ]);
+            } else {
+                $validated = $this->validateClassStatusOnly(
+                    $input,
+                    allowInactive: true,
+                    defaultStatus: $lockedClass->status->value,
+                );
+            }
+
+            $previousStatus = $lockedClass->status;
+            $targetStatus = $validated['status'];
+            $statusActuallyChanges = $targetStatus !== $previousStatus;
+
+            if ($statusActuallyChanges) {
+                $lockedClass->status = $targetStatus;
+            }
+
+            $wasSaved = false;
+
+            if ($lockedClass->isDirty()) {
+                if ($fieldsChanged) {
+                    $lockedClass->save();
+                } else {
+                    $this->withoutModelLogging($lockedClass, static function () use ($lockedClass): void {
+                        $lockedClass->save();
+                    });
+                }
+
+                $wasSaved = true;
+            }
+
+            if ($statusActuallyChanges) {
+                $this->logStatusChangeActivity($actor, $lockedClass, $previousStatus, $targetStatus);
+            }
+
+            return $wasSaved ? $lockedClass->refresh() : $lockedClass;
+        });
+    }
+
+    /**
+     * Write the domain activity log entry for an applied lifecycle status transition.
+     */
+    private function logStatusChangeActivity(
+        User $actor,
+        SchoolClass $lockedClass,
+        SchoolClassStatus $fromStatus,
+        SchoolClassStatus $toStatus,
+    ): void {
+        if ($fromStatus === SchoolClassStatus::Active && $toStatus === SchoolClassStatus::Inactive) {
+            activity('school_class')
+                ->causedBy($actor)
+                ->performedOn($lockedClass)
+                ->event('school_class_inactivated')
+                ->log('Class marked inactive');
+
+            return;
+        }
+
+        if ($fromStatus === SchoolClassStatus::Inactive && $toStatus === SchoolClassStatus::Active) {
+            activity('school_class')
+                ->causedBy($actor)
+                ->performedOn($lockedClass)
+                ->event('school_class_activated')
+                ->log('Class marked active');
+        }
+    }
+
+    /**
+     * Reject stale UI saves when another session already modified this class.
+     *
+     * @throws ValidationException
+     */
+    private function ensureExpectedVersion(SchoolClass $lockedClass, mixed $expectedVersion): void
+    {
+        if ($expectedVersion === null || $expectedVersion === '') {
+            return;
+        }
+
+        if (! is_string($expectedVersion) || ! hash_equals($lockedClass->versionToken(), $expectedVersion)) {
+            throw ValidationException::withMessages([
+                'school_class' => __('This class was updated in another session. Reopen the modal and try again.'),
+            ]);
+        }
+    }
+}

@@ -1,0 +1,53 @@
+<div class="flex flex-col gap-6">
+    <x-auth-header :title="__('Register your school')" :description="__('Start your free :days-day school trial and set up your owner account', ['days' => config('schools.trial_days', 30)])" />
+
+    @error('throttle')
+        <flux:callout variant="danger" icon="exclamation-triangle" :heading="$message" />
+    @enderror
+
+    <form wire:submit="register" class="flex flex-col gap-6">
+        <x-honeypot livewire-model="extraFields" />
+
+        <div class="flex flex-col gap-4">
+            <flux:input wire:model="form.school_name" :label="__('School name')" type="text" required autofocus autocomplete="organization" maxlength="255" :placeholder="__('e.g. Sunrise Public School')" />
+
+            <div class="grid gap-4 sm:grid-cols-2">
+                <flux:input wire:model="form.city" :label="__('City')" type="text" required autocomplete="address-level2" maxlength="255" :placeholder="__('e.g. Ahmedabad')" />
+
+                <flux:select wire:model="form.state" :label="__('State')" :placeholder="__('Select state')" required autocomplete="address-level1">
+                    @foreach ($this->states as $indianState)
+                        <flux:select.option :value="$indianState->value">{{ $indianState->value }}</flux:select.option>
+                    @endforeach
+                </flux:select>
+            </div>
+
+            <flux:select wire:model="form.board" :label="__('Education board (optional)')">
+                <flux:select.option value="">{{ __('Select later') }}</flux:select.option>
+                @foreach ($this->boards as $schoolBoard)
+                    <flux:select.option :value="$schoolBoard->value">{{ $schoolBoard->value }}</flux:select.option>
+                @endforeach
+            </flux:select>
+
+            <flux:input wire:model="form.name" :label="__('Full name')" type="text" required autocomplete="name" maxlength="255" :placeholder="__('Your full name')" />
+
+            <flux:input wire:model="form.email" :label="__('Email address')" type="email" required autocomplete="email" maxlength="255" placeholder="owner@school.org" />
+
+            <flux:input wire:model="form.mobile" :label="__('Mobile number')" type="tel" required autocomplete="tel" maxlength="20" placeholder="98765 43210" />
+
+            <flux:input wire:model="form.password" :label="__('Password')" :description="\App\Support\PasswordRequirements::hint()" type="password" required autocomplete="new-password" passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}" :placeholder="__('Password')" viewable />
+
+            <flux:input wire:model="form.password_confirmation" :label="__('Confirm password')" type="password" required autocomplete="new-password" passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}" :placeholder="__('Confirm password')" viewable />
+        </div>
+
+        <flux:checkbox wire:model="form.terms" :label="__('I accept the Terms of Service and Privacy Policy')" />
+
+        <flux:button type="submit" variant="primary" class="w-full" data-test="register-school-button">
+            {{ __('Register school') }}
+        </flux:button>
+    </form>
+
+    <div class="space-x-1 rtl:space-x-reverse text-center text-sm text-zinc-600 dark:text-zinc-400">
+        <span>{{ __('Already have an account?') }}</span>
+        <flux:link :href="route('login')" wire:navigate>{{ __('Log in') }}</flux:link>
+    </div>
+</div>

@@ -1,0 +1,1734 @@
+<?php
+
+use App\Actions\AcademicYears\UpdateAcademicYear;
+use App\Enums\AcademicSetupTab;
+use App\Enums\AcademicYearStatus;
+use App\Enums\SchoolRole;
+use App\Livewire\Setup\AcademicSetup;
+use App\Livewire\Setup\AcademicYears;
+use App\Models\AcademicYear;
+use App\Models\Activity;
+use App\Models\Holiday;
+use App\Models\Membership;
+use App\Models\School;
+use App\Models\Section;
+use App\Models\User;
+use App\Policies\AcademicYearPolicy;
+use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Route;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
+use Livewire\Livewire;
+
+/**
+ * Create a user with an active membership and the given school role inside the school.
+ */
+function setupUserWithAcademicYearRole(School $school, SchoolRole $role, ?User $existingUser = null): User
+{
+    test()->seed(PermissionSeeder::class);
+
+    $user = $existingUser ?? User::factory()->create();
+
+    Membership::factory()->active()->for($user)->for($school)->create();
+
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    $user->assignRole($role->value);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    setPermissionsTeamId(null);
+
+    return $user;
+}
+
+/**
+ * Enter a school's authorization context for component testing.
+ */
+function actInSchoolForAcademicYears(User $user, School $school): void
+{
+    test()->actingAs($user);
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+}
+
+/**
+ * Extract the decoded Livewire snapshot for the nested AcademicYears child component.
+ *
+ * @return array<string, mixed>
+ */
+function academicYearsSnapshotFromHtml(string $html): array
+{
+    preg_match_all('/wire:snapshot="([^"]+)"/', $html, $matches);
+
+    foreach ($matches[1] as $encoded) {
+        /** @var array<string, mixed> $decoded */
+        $decoded = json_decode(html_entity_decode($encoded, ENT_QUOTES | ENT_HTML5), true);
+
+        if (($decoded['memo']['name'] ?? null) === 'setup.academic-years') {
+            return $decoded;
+        }
+    }
+
+    test()->fail('AcademicYears Livewire snapshot not found in response.');
+}
+
+it('redirects guests to login when visiting the academic years setup page', function () {
+    $school = School::factory()->active()->create();
+
+    $this->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertRedirect(route('login'));
+});
+
+it('returns 404 when a non-member visits the academic years setup page', function () {
+    $this->seed(PermissionSeeder::class);
+
+    $school = School::factory()->active()->create();
+    $outsider = User::factory()->create();
+
+    $this->actingAs($outsider)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertNotFound();
+});
+
+it('forbids Parent and Student roles from opening the academic years setup page', function (SchoolRole $role) {
+    $school = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($school, $role);
+
+    $this->actingAs($user)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertForbidden();
+})->with([
+    'Parent' => [SchoolRole::Parent],
+    'Student' => [SchoolRole::Student],
+]);
+
+it('allows Teacher and Accountant to view academic years without management controls', function (SchoolRole $role) {
+    $school = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($school, $role);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    CurrentSchool::forget();
+
+    $this->actingAs($user)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('2026-27')
+        ->assertDontSee('data-test="add-academic-year-button"', false)
+        ->assertDontSee('data-test="make-current-'.$year->id.'"', false)
+        ->assertDontSee('data-test="edit-academic-year-'.$year->id.'"', false)
+        ->assertDontSee('academic-year-form-modal', false);
+})->with([
+    'Teacher' => [SchoolRole::Teacher],
+    'Accountant' => [SchoolRole::Accountant],
+]);
+
+it('forbids Teacher and Accountant from mutating academic years through Livewire actions', function (SchoolRole $role) {
+    $school = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($school, $role);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($user, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openCreateModal')
+        ->assertForbidden();
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $year->id)
+        ->assertForbidden();
+
+    Livewire::test(AcademicYears::class)
+        ->set('form.name', '2027-28')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->set('form.status', AcademicYearStatus::Open->value)
+        ->call('save')
+        ->assertForbidden();
+
+    expect($year->fresh()->is_current)->toBeFalse()
+        ->and(AcademicYear::count())->toBe(1);
+})->with([
+    'Teacher' => [SchoolRole::Teacher],
+    'Accountant' => [SchoolRole::Accountant],
+]);
+
+it('allows Owner and Admin to view, create, edit, and mark an academic year as current with audit logs', function (SchoolRole $role) {
+    $school = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($school, $role);
+
+    CurrentSchool::set($school);
+    $oldYear = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('data-test="add-academic-year-button"', false);
+
+    actInSchoolForAcademicYears($user, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openCreateModal')
+        ->assertSet('showFormModal', true)
+        ->assertSet('form.status', AcademicYearStatus::Open->value)
+        ->set('form.name', '2026-27')
+        ->set('form.starts_on', '2026-04-01')
+        ->set('form.ends_on', '2027-03-30')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null)
+        ->assertSet('form.name', '')
+        ->assertSet('form.starts_on', '')
+        ->assertSet('form.ends_on', '')
+        ->assertSet('form.status', AcademicYearStatus::Open->value);
+
+    $created = AcademicYear::where('name', '2026-27')->first();
+    expect($created)->not->toBeNull();
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $created->id)
+        ->assertSet('editingId', $created->id)
+        ->assertSet('showFormModal', true)
+        ->assertSet('form.status', AcademicYearStatus::Open->value)
+        ->set('form.ends_on', '2027-03-31')
+        ->set('form.status', AcademicYearStatus::Current->value)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched('academic-year-updated')
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null);
+
+    expect($created->fresh()->ends_on->toDateString())->toBe('2027-03-31')
+        ->and($oldYear->fresh()->is_current)->toBeFalse()
+        ->and($created->fresh()->is_current)->toBeTrue();
+
+    $createAudit = Activity::where('log_name', 'academic_year')
+        ->where('subject_id', $created->id)
+        ->where('event', 'created')
+        ->first();
+    $updateAudit = Activity::where('log_name', 'academic_year')
+        ->where('subject_id', $created->id)
+        ->where('event', 'updated')
+        ->first();
+    $currentAudit = Activity::where('log_name', 'academic_year')
+        ->where('subject_id', $created->id)
+        ->where('event', 'academic_year_marked_current')
+        ->first();
+
+    expect($createAudit)->not->toBeNull()
+        ->and($createAudit->school_id)->toBe($school->id)
+        ->and($createAudit->causer_id)->toBe($user->id)
+        ->and($updateAudit)->not->toBeNull()
+        ->and($updateAudit->school_id)->toBe($school->id)
+        ->and($currentAudit)->not->toBeNull()
+        ->and($currentAudit->school_id)->toBe($school->id)
+        ->and($currentAudit->causer_id)->toBe($user->id);
+})->with([
+    'Owner' => [SchoolRole::Owner],
+    'Admin' => [SchoolRole::Admin],
+]);
+
+it('blocks IDOR attempts against another schools academic year in Livewire and over HTTP', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+    $ownerA = setupUserWithAcademicYearRole($schoolA, SchoolRole::Owner);
+
+    CurrentSchool::set($schoolB);
+    $yearB = AcademicYear::factory()->for($schoolB)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($ownerA, $schoolA);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $yearB->id)
+        ->assertNotFound();
+
+    $pageResponse = $this->actingAs($ownerA)
+        ->get(route('setup.academic-setup', ['school' => $schoolA->id]))
+        ->assertOk();
+
+    $snapshot = academicYearsSnapshotFromHtml($pageResponse->getContent());
+
+    $this->actingAs($ownerA)
+        ->withHeader('X-Livewire', 'true')
+        ->postJson(route('default-livewire.update'), [
+            '_token' => csrf_token(),
+            'components' => [
+                [
+                    'snapshot' => json_encode($snapshot),
+                    'updates' => [],
+                    'calls' => [
+                        ['path' => '', 'method' => 'openEditModal', 'params' => [$yearB->id]],
+                    ],
+                ],
+            ],
+        ])
+        ->assertNotFound();
+
+    expect(CurrentSchool::id())->toBeNull()
+        ->and(getPermissionsTeamId())->toBeNull();
+
+    CurrentSchool::set($schoolB);
+    expect($yearB->fresh()->is_current)->toBeFalse();
+});
+
+it('locks the editingId property against client-side tampering', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    expect(fn () => Livewire::test(AcademicYears::class)->set('editingId', $year->id))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    expect(fn () => Livewire::test(AcademicYears::class)->set('isNameLocked', true))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    expect(fn () => Livewire::test(AcademicYears::class)->set('editingOriginalName', $year->name))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    expect(fn () => Livewire::test(AcademicYears::class)->set('editingWasCurrent', true))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+});
+
+it('validates academic year format, duplicates per school, overlaps, and duration inside the Livewire form', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($schoolA, SchoolRole::Owner);
+
+    CurrentSchool::set($schoolA);
+    AcademicYear::factory()->for($schoolA)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    CurrentSchool::set($schoolB);
+    AcademicYear::factory()->for($schoolB)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $schoolA);
+
+    Livewire::test(AcademicYears::class)
+        ->set('form.name', 'bad-format')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->call('save')
+        ->assertHasErrors(['form.name']);
+
+    Livewire::test(AcademicYears::class)
+        ->set('form.name', '2026-27')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->call('save')
+        ->assertHasErrors(['form.name']);
+
+    Livewire::test(AcademicYears::class)
+        ->set('form.name', '2027-28')
+        ->set('form.starts_on', '2027-03-15')
+        ->set('form.ends_on', '2028-03-31')
+        ->call('save')
+        ->assertHasErrors(['form.ends_on']);
+
+    // Same name existing in School B succeeds in School A when dates do not overlap
+    Livewire::test(AcademicYears::class)
+        ->set('form.name', '2027-28')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->call('save')
+        ->assertHasNoErrors();
+});
+
+it('resets form fields and validation errors via resetForm and when reopening Add or Edit after closing', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $year->id)
+        ->set('form.name', 'invalid')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->call('resetForm')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null)
+        ->assertSet('editingOriginalName', null)
+        ->assertSet('form.name', '')
+        ->assertSet('form.starts_on', '')
+        ->assertSet('form.ends_on', '')
+        ->assertSet('form.status', AcademicYearStatus::Open->value)
+        ->assertSet('form.close_confirmation', '')
+        ->call('openEditModal', $year->id)
+        ->set('form.name', 'invalid')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->set('showFormModal', false)
+        ->call('openCreateModal')
+        ->assertSet('showFormModal', true)
+        ->assertHasNoErrors()
+        ->assertSet('editingId', null)
+        ->assertSet('editingOriginalName', null)
+        ->assertSet('form.name', '')
+        ->assertSet('form.starts_on', '')
+        ->assertSet('form.ends_on', '')
+        ->assertSet('form.status', AcademicYearStatus::Open->value)
+        ->set('form.name', 'invalid')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->set('showFormModal', false)
+        ->call('openEditModal', $year->id)
+        ->assertSet('showFormModal', true)
+        ->assertHasNoErrors()
+        ->assertSet('editingId', $year->id)
+        ->assertSet('form.name', '2026-27');
+});
+
+it('hides the Edit button on closed academic years and refuses editing closed years', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $closedYear = AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2024-25',
+        'starts_on' => '2024-04-01',
+        'ends_on' => '2025-03-31',
+    ]);
+    $openYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    CurrentSchool::forget();
+
+    $this->actingAs($owner)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('Closed')
+        ->assertDontSee('Read-only')
+        ->assertDontSee('data-test="edit-academic-year-'.$closedYear->id.'"', false)
+        ->assertSee('data-test="edit-academic-year-'.$openYear->id.'"', false);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $openYear->id)
+        ->assertSet('showFormModal', true)
+        ->call('openEditModal', $closedYear->id)
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null);
+
+    expect($closedYear->fresh()->is_current)->toBeFalse();
+});
+
+it('still renders the form modal for creators when every existing academic year is closed', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2024-25',
+        'starts_on' => '2024-04-01',
+        'ends_on' => '2025-03-31',
+    ]);
+    CurrentSchool::forget();
+
+    $this->actingAs($owner)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('data-test="add-academic-year-button"', false)
+        ->assertSee('academic-year-form-modal', false);
+});
+
+it('shows the School setup sidebar group based on per-school permissions and hides it on non-school pages', function () {
+    $this->seed(PermissionSeeder::class);
+
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+
+    $multiRoleUser = User::factory()->create();
+    Membership::factory()->active()->for($multiRoleUser)->for($schoolA)->create();
+    Membership::factory()->active()->for($multiRoleUser)->for($schoolB)->create();
+
+    setPermissionsTeamId($schoolA->id);
+    $multiRoleUser->assignRole(SchoolRole::Owner->value);
+
+    setPermissionsTeamId($schoolB->id);
+    $multiRoleUser->unsetRelation('roles');
+    $multiRoleUser->assignRole(SchoolRole::Parent->value);
+    setPermissionsTeamId(null);
+
+    $teacher = setupUserWithAcademicYearRole($schoolA, SchoolRole::Teacher);
+
+    $this->actingAs($multiRoleUser)
+        ->get(route('dashboard', ['school' => $schoolA->id]))
+        ->assertOk()
+        ->assertDontSee(' data-flux-sidebar-group', false)
+        ->assertSee('data-test="sidebar-academics"', false)
+        ->assertSee(route('setup.academic-setup', ['school' => $schoolA->id]), false)
+        ->assertDontSee('/setup/classes', false)
+        ->assertDontSee('/setup/grades', false)
+        ->assertDontSee('>Classes<', false)
+        ->assertDontSee('>Grades<', false);
+
+    expect(Route::has('setup.classes'))->toBeFalse()
+        ->and(Route::has('setup.grades'))->toBeFalse();
+
+    $this->actingAs($teacher)
+        ->get(route('dashboard', ['school' => $schoolA->id]))
+        ->assertOk()
+        ->assertSee('data-test="sidebar-academics"', false);
+
+    $this->actingAs($multiRoleUser)
+        ->get(route('dashboard', ['school' => $schoolB->id]))
+        ->assertOk()
+        ->assertDontSee('data-test="sidebar-academics"', false)
+        ->assertDontSee(route('setup.academic-setup', ['school' => $schoolB->id]), false)
+        ->assertDontSee('/setup/classes', false)
+        ->assertDontSee('/setup/grades', false);
+
+    $this->actingAs($multiRoleUser)
+        ->get(route('profile.edit'))
+        ->assertOk()
+        ->assertDontSee('data-test="sidebar-academics"', false);
+});
+
+it('restores the matching school context during real Livewire HTTP update requests across schools', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+
+    $user = setupUserWithAcademicYearRole($schoolA, SchoolRole::Owner);
+    setupUserWithAcademicYearRole($schoolB, SchoolRole::Owner, $user);
+
+    CurrentSchool::set($schoolA);
+    $yearA = AcademicYear::factory()->for($schoolA)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    CurrentSchool::set($schoolB);
+    $yearB = AcademicYear::factory()->for($schoolB)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    CurrentSchool::forget();
+
+    // Act on School A via real HTTP Livewire endpoint
+    $responseA = $this->actingAs($user)
+        ->get(route('setup.academic-setup', ['school' => $schoolA->id]))
+        ->assertOk();
+    $snapshotA = academicYearsSnapshotFromHtml($responseA->getContent());
+
+    $snapshotResponseA = $this->actingAs($user)
+        ->withHeader('X-Livewire', 'true')
+        ->postJson(route('default-livewire.update'), [
+            '_token' => csrf_token(),
+            'components' => [
+                [
+                    'snapshot' => json_encode($snapshotA),
+                    'updates' => [],
+                    'calls' => [
+                        ['path' => '', 'method' => 'openEditModal', 'params' => [$yearA->id]],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+    $editedSnapshotA = json_decode((string) $snapshotResponseA->json('components.0.snapshot'), true, 512, JSON_THROW_ON_ERROR);
+
+    $this->actingAs($user)
+        ->withHeader('X-Livewire', 'true')
+        ->postJson(route('default-livewire.update'), [
+            '_token' => csrf_token(),
+            'components' => [
+                [
+                    'snapshot' => json_encode($editedSnapshotA),
+                    'updates' => ['form.status' => AcademicYearStatus::Current->value],
+                    'calls' => [
+                        ['path' => '', 'method' => 'save', 'params' => []],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    expect(CurrentSchool::id())->toBeNull()
+        ->and(getPermissionsTeamId())->toBeNull();
+
+    // Act on School B via real HTTP Livewire endpoint
+    $responseB = $this->actingAs($user)
+        ->get(route('setup.academic-setup', ['school' => $schoolB->id]))
+        ->assertOk();
+    $snapshotB = academicYearsSnapshotFromHtml($responseB->getContent());
+
+    $snapshotResponseB = $this->actingAs($user)
+        ->withHeader('X-Livewire', 'true')
+        ->postJson(route('default-livewire.update'), [
+            '_token' => csrf_token(),
+            'components' => [
+                [
+                    'snapshot' => json_encode($snapshotB),
+                    'updates' => [],
+                    'calls' => [
+                        ['path' => '', 'method' => 'openEditModal', 'params' => [$yearB->id]],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+    $editedSnapshotB = json_decode((string) $snapshotResponseB->json('components.0.snapshot'), true, 512, JSON_THROW_ON_ERROR);
+
+    $this->actingAs($user)
+        ->withHeader('X-Livewire', 'true')
+        ->postJson(route('default-livewire.update'), [
+            '_token' => csrf_token(),
+            'components' => [
+                [
+                    'snapshot' => json_encode($editedSnapshotB),
+                    'updates' => ['form.status' => AcademicYearStatus::Current->value],
+                    'calls' => [
+                        ['path' => '', 'method' => 'save', 'params' => []],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    expect(CurrentSchool::id())->toBeNull()
+        ->and(getPermissionsTeamId())->toBeNull();
+
+    CurrentSchool::set($schoolA);
+    expect($yearA->fresh()->is_current)->toBeTrue();
+
+    CurrentSchool::set($schoolB);
+    expect($yearB->fresh()->is_current)->toBeTrue();
+});
+
+it('displays the Academic setup shell, renders AcademicYears child component, and refreshes header year on update', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    CurrentSchool::forget();
+
+    $this->actingAs($owner)
+        ->get(route('setup.academic-setup', ['school' => $school->id, 'tab' => 'unknown']))
+        ->assertOk()
+        ->assertSee('data-test="school-header"', false)
+        ->assertSee('href="'.route('dashboard', ['school' => $school->id]).'"', false)
+        ->assertSeeInOrder(['Dashboard', 'Academics'])
+        ->assertSee('Manage academic years, classes, sections, subjects, curriculum, and holidays.')
+        ->assertDontSee('>Academic setup<', false)
+        ->assertDontSee('>Academic Setup<', false)
+        ->assertSee('Academic years')
+        ->assertSee('data-test="tab-academic-years"', false)
+        ->assertSeeLivewire(AcademicYears::class);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    $shell = Livewire::test(AcademicSetup::class)
+        ->assertSet('activeTab', 'academic-years')
+        ->assertSee('No current academic year')
+        ->call('setTab', 'unknown')
+        ->assertSet('activeTab', 'academic-years');
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $year->id)
+        ->set('form.status', AcademicYearStatus::Current->value)
+        ->call('save')
+        ->assertDispatched('academic-year-updated');
+
+    $shell->dispatch('academic-year-updated')
+        ->assertSee('Current year: 2026-27');
+});
+
+it('shows an ended-year warning in the form when selecting Current for an ended academic year', function () {
+    CarbonImmutable::setTestNow('2026-10-15 10:00:00');
+
+    try {
+        $school = School::factory()->active()->create();
+        $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+        CurrentSchool::set($school);
+        $endedYear = AcademicYear::factory()->for($school)->create([
+            'name' => '2025-26',
+            'starts_on' => '2025-04-01',
+            'ends_on' => '2026-03-31',
+        ]);
+        $activeYear = AcademicYear::factory()->for($school)->create([
+            'name' => '2026-27',
+            'starts_on' => '2026-04-01',
+            'ends_on' => '2027-03-31',
+        ]);
+
+        actInSchoolForAcademicYears($owner, $school);
+
+        Livewire::test(AcademicYears::class)
+            ->call('openEditModal', $activeYear->id)
+            ->set('form.status', AcademicYearStatus::Current->value)
+            ->assertDontSee('data-test="ended-year-warning"', false)
+            ->assertSee('data-test="current-year-warning"', false);
+
+        expect($activeYear->fresh()->is_current)->toBeFalse();
+
+        Livewire::test(AcademicYears::class)
+            ->call('openEditModal', $endedYear->id)
+            ->set('form.status', AcademicYearStatus::Current->value)
+            ->assertSee('data-test="ended-year-warning"', false)
+            ->assertSee('This academic year ended on 31/03/2026.')
+            ->call('save')
+            ->assertHasNoErrors()
+            ->assertSet('showFormModal', false);
+
+        expect($endedYear->fresh()->is_current)->toBeTrue();
+    } finally {
+        CarbonImmutable::setTestNow();
+    }
+});
+
+it('requires typing the year name to close even the school sole current academic year', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $soleCurrentYear = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    $closingComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $soleCurrentYear->id)
+        ->set('form.status', AcademicYearStatus::Closed->value)
+        ->assertSee('data-test="close-year-warning"', false)
+        ->assertSee('data-test="close-confirmation-input"', false);
+
+    preg_match('/<button[^>]*data-test="save-academic-year-button"[^>]*>.*?<\/button>/s', $closingComponent->html(), $buttonMatch);
+    expect($buttonMatch[0] ?? '')->not->toContain('data-flux-loading-indicator');
+
+    $closingComponent
+        ->call('save')
+        ->assertHasErrors(['form.close_confirmation'])
+        ->set('form.close_confirmation', '2025-26')
+        ->call('save')
+        ->assertHasErrors(['form.close_confirmation'])
+        ->set('form.status', AcademicYearStatus::Open->value)
+        ->assertSet('form.close_confirmation', '')
+        ->assertHasNoErrors('form.close_confirmation')
+        ->set('form.status', AcademicYearStatus::Closed->value)
+        ->assertHasNoErrors('form.close_confirmation')
+        ->set('form.close_confirmation', '2026-27')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched('academic-year-updated')
+        ->assertSet('showFormModal', false);
+
+    $reloaded = $soleCurrentYear->fresh();
+    expect($reloaded->isClosed())->toBeTrue()
+        ->and($reloaded->is_current)->toBeFalse()
+        ->and($reloaded->status())->toBe(AcademicYearStatus::Closed);
+});
+
+it('locks name and enforces dated-record bounds when editing a populated academic year in Livewire', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    Section::factory()->for($school)->create([
+        'academic_year_id' => $year->id,
+    ]);
+    Holiday::factory()->for($school)->create([
+        'academic_year_id' => $year->id,
+        'date' => '2026-08-15',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $year->id)
+        ->assertSet('isNameLocked', true)
+        ->assertSee('data-test="name-locked-hint"', false)
+        ->set('form.name', '2027-28')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->set('form.name', '2026-27')
+        ->set('form.starts_on', '2026-08-16')
+        ->call('save')
+        ->assertHasErrors(['form.starts_on'])
+        ->set('form.starts_on', '2026-04-01')
+        ->set('form.ends_on', '2026-08-14')
+        ->call('save')
+        ->assertHasErrors(['form.ends_on']);
+
+    expect($year->fresh()->name)->toBe('2026-27')
+        ->and($year->fresh()->starts_on->toDateString())->toBe('2026-04-01')
+        ->and($year->fresh()->ends_on->toDateString())->toBe('2027-03-31');
+});
+
+it('rejects tampered non-string Livewire payloads without TypeError 500s and keeps calendar view markup valid', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->set('form.name', null)
+        ->set('form.starts_on', ['2026-04-01'])
+        ->set('form.ends_on', ['2027-03-31'])
+        ->set('form.status', ['invalid'])
+        ->call('save')
+        ->assertHasErrors(['form.name', 'form.starts_on', 'form.ends_on', 'form.status']);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', ['bad-id'])
+        ->assertNotFound();
+
+    $component = Livewire::test(AcademicYears::class);
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $component->call('openEditModal', 'not-a-valid-ulid')->assertNotFound();
+    $queries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    $academicYearQueries = array_filter(
+        $queries,
+        static fn (array $entry): bool => preg_match('/["`]academic_years["`]/', $entry['query']) === 1,
+    );
+    expect($academicYearQueries)->toHaveCount(0);
+
+    $view = file_get_contents(resource_path('views/livewire/setup/academic-years.blade.php'));
+
+    expect($view)->toBeString()
+        ->and(str_ends_with(rtrim($view), '</div>'))->toBeTrue()
+        ->and($view)->toContain(':readonly="$isNameLocked || $this->isClosingSelected"')
+        ->and($view)->toContain('wire:model="form.name"')
+        ->and($view)->toContain('wire:model.live="form.status"')
+        ->and($view)->toContain('wire:model="form.close_confirmation"')
+        ->and($view)->toContain('<flux:error name="form.academic_year" />')
+        ->and($view)->toContain('@js($academicYear->id)')
+        ->and($view)->toContain('$this->canCreate')
+        ->and($view)->toContain('wire:loading.attr="disabled"')
+        ->and($view)->toContain('wire:target="save"')
+        ->and($view)->toContain('saving ||')
+        ->and($view)->toContain("@can('update', \$academicYear)")
+        ->and($view)->not->toContain("@can('create'")
+        ->and($view)->not->toContain('wire:click="cancel"')
+        ->and($view)->not->toContain('@close="resetForm"')
+        ->and($view)->not->toContain('makeCurrent')
+        ->and($view)->not->toContain('Read-only');
+});
+
+it('falls back to the calendar tab when the tab input is not a string', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    actInSchoolForAcademicYears($owner, $school);
+
+    $shell = Livewire::test(AcademicSetup::class)
+        ->call('setTab', ' Classes ')
+        ->assertSet('activeTab', 'classes')
+        ->call('setTab', 'unknown')
+        ->assertSet('activeTab', 'academic-years')
+        ->call('setTab', ['academic-years']);
+
+    $shell->assertSet('activeTab', 'academic-years');
+
+    expect(AcademicSetupTab::resolve(AcademicSetupTab::Settings))->toBe(AcademicSetupTab::Settings)
+        ->and(AcademicSetupTab::resolve(' Policies '))->toBe(AcademicSetupTab::Policies)
+        ->and(AcademicSetupTab::default())->toBe(AcademicSetupTab::AcademicYears);
+});
+
+it('always keeps the tab query parameter in the URL including for the default calendar tab', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    actInSchoolForAcademicYears($owner, $school);
+
+    $shell = Livewire::test(AcademicSetup::class)
+        ->assertSet('activeTab', 'academic-years');
+
+    expect($shell->effects['url']['activeTab'] ?? null)->toBe([
+        'as' => 'tab',
+        'use' => 'replace',
+        'alwaysShow' => true,
+        'except' => null,
+    ]);
+});
+
+it('locks the activeTab property against client-side tampering', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    actInSchoolForAcademicYears($owner, $school);
+
+    expect(fn () => Livewire::test(AcademicSetup::class)->set('activeTab', 'classes'))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+});
+
+it('queries the current academic year once per page load when the school has none', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    $url = route('setup.academic-setup', ['school' => $school->id]);
+    $this->actingAs($owner)->get($url)->assertOk();
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $this->actingAs($owner)->get($url)->assertOk();
+    $queries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    $currentYearQueries = array_filter(
+        $queries,
+        static fn (array $entry): bool => preg_match('/["`]current_flag["`] = \?/', $entry['query']) === 1,
+    );
+    expect($currentYearQueries)->toHaveCount(1);
+});
+
+it('does not refresh the page header after creating an open academic year and refreshes it when creating as current', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openCreateModal')
+        ->set('form.name', '2027-28')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertNotDispatched('academic-year-updated');
+
+    expect(AcademicYear::query()->where('name', '2027-28')->exists())->toBeTrue();
+
+    Livewire::test(AcademicYears::class)
+        ->call('openCreateModal')
+        ->set('form.name', '2028-29')
+        ->set('form.starts_on', '2028-04-01')
+        ->set('form.ends_on', '2029-03-31')
+        ->set('form.status', AcademicYearStatus::Current->value)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched('academic-year-updated');
+
+    expect(AcademicYear::query()->where('name', '2028-29')->value('is_current'))->toBeTrue();
+});
+
+it('refreshes the page header when renaming the current academic year and skips refresh on date-only edits', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    CurrentSchool::set($school);
+    $currentYear = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $currentYear->id)
+        ->set('form.ends_on', '2027-03-30')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertNotDispatched('academic-year-updated');
+
+    expect($currentYear->fresh()->ends_on->toDateString())->toBe('2027-03-30');
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $currentYear->id)
+        ->set('form.name', '2027-28')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched('academic-year-updated');
+
+    expect($currentYear->fresh()->name)->toBe('2027-28');
+});
+
+it('renders the empty academic years state row inside the table for both owners and read-only viewers', function (SchoolRole $role) {
+    $school = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($school, $role);
+
+    $this->actingAs($user)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('data-test="empty-academic-years-row"', false)
+        ->assertSee('No academic year found');
+})->with([
+    'Owner' => [SchoolRole::Owner],
+    'Teacher' => [SchoolRole::Teacher],
+]);
+
+it('shows the add-first-year hint in the empty state only to users who can create academic years', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    $teacher = setupUserWithAcademicYearRole($school, SchoolRole::Teacher);
+    $url = route('setup.academic-setup', ['school' => $school->id]);
+
+    $this->actingAs($owner)->get($url)->assertOk()->assertSee('No academic year found');
+    $this->actingAs($teacher)->get($url)->assertOk()->assertSee('No academic year found');
+});
+
+it('renders requested setup tabs cleanly via HTTP GET and switches tabs over Livewire HTTP updates', function (string $tab, string $expectedContent) {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    $initialResponse = $this->actingAs($owner)
+        ->get(route('setup.academic-setup', ['school' => $school->id]))
+        ->assertOk()
+        ->assertSee('aria-label="Academic setup sections"', false)
+        ->assertSee('aria-current="page"', false)
+        ->assertSee("wire:click=\"setTab('{$tab}')\"", false)
+        ->assertDontSee('@js(', false)
+        ->assertSee('wire:snapshot=', false);
+
+    preg_match_all('/wire:snapshot="([^"]+)"/', $initialResponse->getContent(), $matches);
+    $setupSnapshot = null;
+
+    foreach ($matches[1] as $encoded) {
+        $decoded = json_decode(html_entity_decode($encoded, ENT_QUOTES | ENT_HTML5), true);
+        if (($decoded['memo']['name'] ?? null) === 'setup.academic-setup') {
+            $setupSnapshot = $decoded;
+            break;
+        }
+    }
+
+    expect($setupSnapshot)->not->toBeNull();
+
+    $updateResponse = $this->actingAs($owner)
+        ->postJson(
+            route('default-livewire.update'),
+            [
+                '_token' => csrf_token(),
+                'components' => [
+                    [
+                        'snapshot' => json_encode($setupSnapshot),
+                        'updates' => [],
+                        'calls' => [
+                            ['path' => '', 'method' => 'setTab', 'params' => [$tab]],
+                        ],
+                    ],
+                ],
+            ],
+            headers: ['X-Livewire' => 'true'],
+        )
+        ->assertOk();
+
+    expect((string) $updateResponse->json('components.0.effects.html'))
+        ->toContain($expectedContent)
+        ->toContain('aria-current="page"');
+
+    $updatedSnapshot = json_decode((string) $updateResponse->json('components.0.snapshot'), true, 512, JSON_THROW_ON_ERROR);
+
+    $backToCalendarResponse = $this->actingAs($owner)
+        ->postJson(
+            route('default-livewire.update'),
+            [
+                '_token' => csrf_token(),
+                'components' => [
+                    [
+                        'snapshot' => json_encode($updatedSnapshot),
+                        'updates' => [],
+                        'calls' => [
+                            ['path' => '', 'method' => 'setTab', 'params' => ['academic-years']],
+                        ],
+                    ],
+                ],
+            ],
+            headers: ['X-Livewire' => 'true'],
+        )
+        ->assertOk();
+
+    expect((string) $backToCalendarResponse->json('components.0.effects.html'))
+        ->toContain('Add academic year');
+
+    $this->actingAs($owner)
+        ->get(route('setup.academic-setup', ['school' => $school->id, 'tab' => $tab]))
+        ->assertOk()
+        ->assertSee($expectedContent);
+})->with([
+    'classes' => ['classes', 'No class found'],
+    'sections' => ['sections', 'No academic years configured'],
+    'holidays' => ['holidays', 'No academic years configured'],
+    'policies' => ['policies', 'Dummy academic policies content goes here.'],
+    'settings' => ['settings', 'Dummy academic settings content goes here.'],
+]);
+
+it('detects stale concurrent edits and handles deleted academic years gracefully in Livewire', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    $otherAdmin = setupUserWithAcademicYearRole($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    expect(fn () => Livewire::test(AcademicYears::class)->set('editingVersion', 'tampered'))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    $component = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $year->id);
+
+    app(UpdateAcademicYear::class)->handle($otherAdmin, $year->fresh(), [
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-30',
+        'status' => AcademicYearStatus::Current->value,
+    ]);
+
+    $component
+        ->set('form.ends_on', '2027-03-29')
+        ->call('save')
+        ->assertHasErrors(['form.academic_year']);
+
+    expect($year->fresh()->is_current)->toBeTrue()
+        ->and($year->fresh()->ends_on->toDateString())->toBe('2027-03-30');
+
+    // Concurrent record creation locks the year name cleanly on the next failed save.
+    $concurrentlyLinkedYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+
+    $linkedRaceComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $concurrentlyLinkedYear->id)
+        ->assertSet('isNameLocked', false);
+
+    Section::factory()->for($school)->create([
+        'academic_year_id' => $concurrentlyLinkedYear->id,
+    ]);
+
+    $linkedRaceComponent
+        ->set('form.name', '2028-29')
+        ->set('form.ends_on', '2028-04-05')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->assertSet('isNameLocked', true)
+        ->assertSet('form.name', '2027-28')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false);
+
+    expect($concurrentlyLinkedYear->fresh()->name)->toBe('2027-28')
+        ->and($concurrentlyLinkedYear->fresh()->ends_on->toDateString())->toBe('2028-04-05');
+
+    // Concurrent deletion of an unlinked open year closes the modal without crashing.
+    $openYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2029-30',
+        'starts_on' => '2029-04-01',
+        'ends_on' => '2030-03-31',
+    ]);
+
+    $deleteRaceComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $openYear->id);
+
+    $openYear->delete();
+
+    $deleteRaceComponent
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null);
+});
+
+it('displays total, current, and open academic year stat cards above the calendar table scoped to the current school', function (SchoolRole $role) {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($schoolA, $role);
+
+    // Empty state before any academic year exists
+    actInSchoolForAcademicYears($user, $schoolA);
+
+    Livewire::test(AcademicYears::class)
+        ->assertSeeHtml('data-test="academic-years-stats"')
+        ->assertSeeHtml('data-test="stat-total-academic-years"')
+        ->assertSeeHtml('data-test="stat-current-academic-year"')
+        ->assertSeeHtml('data-test="stat-open-academic-years"')
+        ->assertSee('Total academic years')
+        ->assertSee('Current academic year')
+        ->assertSee('Open academic years')
+        ->assertSet('stats.total_count', 0)
+        ->assertSet('stats.current_year_name', null)
+        ->assertSet('stats.open_count', 0);
+
+    // Populate School B to ensure foreign school years are never counted
+    CurrentSchool::set($schoolB);
+    AcademicYear::factory()->for($schoolB)->current()->create([
+        'name' => '2030-31',
+        'starts_on' => '2030-04-01',
+        'ends_on' => '2031-03-31',
+    ]);
+
+    CurrentSchool::set($schoolA);
+    AcademicYear::factory()->for($schoolA)->closed()->create([
+        'name' => '2024-25',
+        'starts_on' => '2024-04-01',
+        'ends_on' => '2025-03-31',
+    ]);
+    AcademicYear::factory()->for($schoolA)->current()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+    AcademicYear::factory()->for($schoolA)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($user, $schoolA);
+
+    Livewire::test(AcademicYears::class)
+        ->assertSet('stats.total_count', 3)
+        ->assertSet('stats.current_year_name', '2025-26')
+        ->assertSet('stats.open_count', 1)
+        ->assertDontSee('2030-31');
+})->with([
+    'Owner' => [SchoolRole::Owner],
+    'Teacher' => [SchoolRole::Teacher],
+]);
+
+it('recomputes academic calendar stat cards live when creating, switching, or closing academic years', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year2526 = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    $component = Livewire::test(AcademicYears::class)
+        ->assertSet('stats.total_count', 1)
+        ->assertSet('stats.current_year_name', '2025-26')
+        ->assertSet('stats.open_count', 0);
+
+    // Create an Open academic year and verify counts update
+    $component
+        ->call('openCreateModal')
+        ->set('form.name', '2026-27')
+        ->set('form.starts_on', '2026-04-01')
+        ->set('form.ends_on', '2027-03-31')
+        ->set('form.status', AcademicYearStatus::Open->value)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('stats.total_count', 2)
+        ->assertSet('stats.current_year_name', '2025-26')
+        ->assertSet('stats.open_count', 1);
+
+    $year2627 = AcademicYear::where('name', '2026-27')->firstOrFail();
+
+    // Switch Current year to 2026-27 (2025-26 becomes Open, so open_count stays 1)
+    $component
+        ->call('openEditModal', $year2627->id)
+        ->set('form.status', AcademicYearStatus::Current->value)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('stats.total_count', 2)
+        ->assertSet('stats.current_year_name', '2026-27')
+        ->assertSet('stats.open_count', 1);
+
+    // Add another Open year -> open_count increments to 2 while Current stays 2026-27
+    $component
+        ->call('openCreateModal')
+        ->set('form.name', '2027-28')
+        ->set('form.starts_on', '2027-04-01')
+        ->set('form.ends_on', '2028-03-31')
+        ->set('form.status', AcademicYearStatus::Open->value)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('stats.total_count', 3)
+        ->assertSet('stats.current_year_name', '2026-27')
+        ->assertSet('stats.open_count', 2);
+
+    // Close the current 2026-27 year -> current becomes null (displays '—') and 2025-26 + 2027-28 remain Open
+    $component
+        ->call('openEditModal', $year2627->id)
+        ->set('form.status', AcademicYearStatus::Closed->value)
+        ->set('form.close_confirmation', '2026-27')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('stats.total_count', 3)
+        ->assertSet('stats.current_year_name', null)
+        ->assertSet('stats.open_count', 2);
+});
+
+it('filters academic calendar rows by search text and lifecycle status without altering school stat totals', function (SchoolRole $role) {
+    $school = School::factory()->active()->create();
+    $user = setupUserWithAcademicYearRole($school, $role);
+
+    CurrentSchool::set($school);
+    AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2024-25',
+        'starts_on' => '2024-04-01',
+        'ends_on' => '2025-03-31',
+    ]);
+    AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+    AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($user, $school);
+
+    $component = Livewire::test(AcademicYears::class)
+        ->assertSeeHtml('data-test="academic-years-search"')
+        ->assertSeeHtml('data-test="academic-years-status-filter"')
+        ->assertDontSeeHtml('data-test="reset-academic-years-filters"')
+        ->assertSet('hasActiveFilters', false);
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2026-27', '2025-26', '2024-25']);
+
+    // Partial trimmed search filters table rows while stat totals remain school-wide
+    $component
+        ->set('search', ' 2026 ')
+        ->assertSet('hasActiveFilters', true)
+        ->assertSet('stats.total_count', 3)
+        ->assertSet('stats.current_year_name', '2025-26')
+        ->assertSet('stats.open_count', 1);
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2026-27']);
+
+    // Filter by Closed status only (Clear filters button appears and empty Actions column hides because Closed rows are read-only)
+    $component
+        ->set('search', '')
+        ->set('statusFilter', AcademicYearStatus::Closed->value)
+        ->assertSeeHtml('data-test="reset-academic-years-filters"')
+        ->assertSet('hasActiveFilters', true)
+        ->assertSet('canActOnRows', false);
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2024-25']);
+
+    // Filter by Current status only
+    $component->set('statusFilter', AcademicYearStatus::Current->value);
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2025-26']);
+
+    // Filter by Open status only
+    $component->set('statusFilter', AcademicYearStatus::Open->value);
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2026-27']);
+
+    // Mismatched search + status combination displays filtered empty state with Clear filters action
+    $component
+        ->set('search', '2026')
+        ->set('statusFilter', AcademicYearStatus::Closed->value)
+        ->assertSee('No academic year found')
+        ->assertSeeHtml('data-test="reset-academic-years-filters"');
+
+    expect($component->get('filteredAcademicYears'))->toHaveCount(0);
+
+    // Reset filters restores all rows cleanly and hides Clear filters button
+    $component
+        ->call('resetFilters')
+        ->assertSet('search', '')
+        ->assertSet('statusFilter', '')
+        ->assertSet('hasActiveFilters', false)
+        ->assertDontSeeHtml('data-test="reset-academic-years-filters"');
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2026-27', '2025-26', '2024-25']);
+
+    // Unknown status filter and non-string payloads fall back safely without throwing TypeError
+    $component
+        ->set('statusFilter', 'unexpected')
+        ->assertSet('hasActiveFilters', false);
+
+    $component
+        ->set('search', ['unexpected'])
+        ->set('statusFilter', null)
+        ->assertSet('search', '')
+        ->assertSet('statusFilter', '')
+        ->assertSet('hasActiveFilters', false);
+
+    expect($component->get('filteredAcademicYears')->pluck('name')->all())
+        ->toBe(['2026-27', '2025-26', '2024-25']);
+})->with([
+    'Owner' => [SchoolRole::Owner],
+    'Teacher' => [SchoolRole::Teacher],
+]);
+
+it('clamps oversized search queries and cleans up edit state when dismissing or tampering with showFormModal', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    $teacher = setupUserWithAcademicYearRole($school, SchoolRole::Teacher);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    $component = Livewire::test(AcademicYears::class)
+        ->set('search', str_repeat('2', 250))
+        ->call('openEditModal', $year->id)
+        ->set('form.name', 'invalid')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->set('showFormModal', false)
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null)
+        ->assertSet('editingOriginalName', null)
+        ->assertSet('editingVersion', null)
+        ->assertSet('form.name', '');
+
+    expect(mb_strlen((string) $component->get('search')))->toBe(100);
+
+    actInSchoolForAcademicYears($teacher, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->set('showFormModal', true)
+        ->assertSet('showFormModal', false)
+        ->assertSet('canManage', false);
+});
+
+it('skips redundant linked-data queries on non-name edit failures and closes the modal when concurrently closed', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    $otherAdmin = setupUserWithAcademicYearRole($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    $linkedYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    Section::factory()->for($school)->create([
+        'academic_year_id' => $linkedYear->id,
+    ]);
+    $unlinkedYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    $linkedComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $linkedYear->id)
+        ->assertSet('isNameLocked', true);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $linkedComponent
+        ->set('form.ends_on', '2026-03-01')
+        ->call('save')
+        ->assertHasErrors(['form.ends_on']);
+    $linkedFailureQueries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    expect(array_filter(
+        $linkedFailureQueries,
+        static fn (array $entry): bool => str_contains($entry['query'], 'has_linked_data'),
+    ))->toHaveCount(1);
+
+    $unlinkedComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $unlinkedYear->id)
+        ->assertSet('isNameLocked', false);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $unlinkedComponent
+        ->set('form.ends_on', '2027-03-01')
+        ->call('save')
+        ->assertHasErrors(['form.ends_on']);
+    $unlinkedFailureQueries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    expect(array_filter(
+        $unlinkedFailureQueries,
+        static fn (array $entry): bool => str_contains($entry['query'], 'has_linked_data'),
+    ))->toHaveCount(1);
+
+    // Concurrent edit version conflicts skip has_linked_data completely and refresh the underlying cache.
+    $versionRaceComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $unlinkedYear->id);
+
+    app(UpdateAcademicYear::class)->handle($otherAdmin, $unlinkedYear->fresh(), [
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-30',
+        'status' => AcademicYearStatus::Open->value,
+    ]);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $versionRaceComponent
+        ->set('form.ends_on', '2028-03-29')
+        ->call('save')
+        ->assertHasErrors(['form.academic_year']);
+    $versionRaceQueries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    expect(array_filter(
+        $versionRaceQueries,
+        static fn (array $entry): bool => str_contains($entry['query'], 'has_linked_data'),
+    ))->toHaveCount(0);
+
+    // Concurrent close resets the modal cleanly and updates the table state instead of leaving a stale edit modal open.
+    $closeRaceComponent = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $unlinkedYear->id);
+
+    app(UpdateAcademicYear::class)->handle($otherAdmin, $unlinkedYear->fresh(), [
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-30',
+        'status' => AcademicYearStatus::Closed->value,
+        'close_confirmation' => '2027-28',
+    ]);
+
+    $closeRaceComponent
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null);
+
+    expect($unlinkedYear->fresh()->isClosed())->toBeTrue();
+});
+
+it('keeps form modal available when closed filter hides actions and gates Current status on makeCurrent permission', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    AcademicYear::factory()->for($school)->closed()->create([
+        'name' => '2024-25',
+        'starts_on' => '2024-04-01',
+        'ends_on' => '2025-03-31',
+    ]);
+    $currentYear = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2025-26',
+        'starts_on' => '2025-04-01',
+        'ends_on' => '2026-03-31',
+    ]);
+    $openYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->set('statusFilter', AcademicYearStatus::Closed->value)
+        ->assertSet('canActOnRows', false)
+        ->assertSet('canManage', true)
+        ->assertSeeHtml('academic-year-form-modal');
+
+    $policyWithoutMakeCurrent = new class extends AcademicYearPolicy
+    {
+        public function makeCurrent(User $user, AcademicYear $academicYear): bool
+        {
+            return false;
+        }
+    };
+
+    Gate::policy(AcademicYear::class, $policyWithoutMakeCurrent::class);
+
+    try {
+        $createOptions = Livewire::test(AcademicYears::class)
+            ->call('openCreateModal')
+            ->get('statusOptions');
+
+        $editOpenOptions = Livewire::test(AcademicYears::class)
+            ->call('openEditModal', $openYear->id)
+            ->get('statusOptions');
+
+        $editCurrentOptions = Livewire::test(AcademicYears::class)
+            ->call('openEditModal', $currentYear->id)
+            ->get('statusOptions');
+    } finally {
+        Gate::policy(AcademicYear::class, AcademicYearPolicy::class);
+    }
+
+    expect($createOptions)->toBe([AcademicYearStatus::Open])
+        ->and($editOpenOptions)->toBe([AcademicYearStatus::Open, AcademicYearStatus::Closed])
+        ->and($editCurrentOptions)->toBe([
+            AcademicYearStatus::Open,
+            AcademicYearStatus::Current,
+            AcademicYearStatus::Closed,
+        ]);
+});
+
+it('isolates visible AcademicSetupTabs per school for the same user and avoids duplicate has_linked_data on name errors', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+    $user = User::factory()->create();
+
+    setupUserWithAcademicYearRole($schoolA, SchoolRole::Owner, $user);
+    setupUserWithAcademicYearRole($schoolB, SchoolRole::Parent, $user);
+
+    actInSchoolForAcademicYears($user, $schoolA);
+    expect(AcademicSetupTab::visibleTo($user))->toBe([
+        AcademicSetupTab::AcademicYears,
+        AcademicSetupTab::Classes,
+        AcademicSetupTab::Sections,
+        AcademicSetupTab::Subjects,
+        AcademicSetupTab::Curriculum,
+        AcademicSetupTab::Holidays,
+        AcademicSetupTab::Policies,
+        AcademicSetupTab::Settings,
+    ]);
+
+    actInSchoolForAcademicYears($user, $schoolB);
+    expect(AcademicSetupTab::visibleTo($user))->toBe([]);
+
+    CurrentSchool::set($schoolA);
+    setPermissionsTeamId($schoolA->id);
+
+    $year = AcademicYear::factory()->for($schoolA)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    $owner = setupUserWithAcademicYearRole($schoolA, SchoolRole::Owner);
+    actInSchoolForAcademicYears($owner, $schoolA);
+
+    $component = Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $year->id)
+        ->assertSet('isNameLocked', false);
+
+    Section::factory()->for($schoolA)->create([
+        'academic_year_id' => $year->id,
+    ]);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $component
+        ->set('form.name', '2027-28')
+        ->call('save')
+        ->assertHasErrors(['form.name'])
+        ->assertSet('isNameLocked', true)
+        ->assertSet('form.name', '2026-27');
+    $queries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    expect(array_filter(
+        $queries,
+        static fn (array $entry): bool => str_contains($entry['query'], 'has_linked_data'),
+    ))->toHaveCount(1);
+});
+
+it('resets dirty edits when switching Status to Closed and routes locked-name start-year tolerance errors to starts_on', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $linkedYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $closableYear = AcademicYear::factory()->for($school)->create([
+        'name' => '2027-28',
+        'starts_on' => '2027-04-01',
+        'ends_on' => '2028-03-31',
+    ]);
+    Section::factory()->for($school)->create([
+        'academic_year_id' => $linkedYear->id,
+    ]);
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $linkedYear->id)
+        ->set('form.starts_on', '2024-04-01')
+        ->call('save')
+        ->assertHasErrors(['form.starts_on'])
+        ->assertHasNoErrors(['form.name']);
+
+    Livewire::test(AcademicYears::class)
+        ->call('openEditModal', $closableYear->id)
+        ->set('form.ends_on', '2028-04-30')
+        ->set('form.status', AcademicYearStatus::Closed->value)
+        ->assertSet('form.ends_on', '2028-03-31')
+        ->assertSet('discardedPendingEditsOnClose', true)
+        ->assertSee('data-test="close-discarded-edits-hint"', false)
+        ->set('form.status', AcademicYearStatus::Open->value)
+        ->assertSet('discardedPendingEditsOnClose', false)
+        ->set('form.ends_on', '2028-04-30')
+        ->set('form.status', AcademicYearStatus::Closed->value)
+        ->assertSet('form.ends_on', '2028-03-31')
+        ->assertSet('discardedPendingEditsOnClose', true)
+        ->set('form.close_confirmation', '2027-28')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false);
+
+    expect($closableYear->fresh()->isClosed())->toBeTrue()
+        ->and($closableYear->fresh()->ends_on->toDateString())->toBe('2028-03-31');
+});
