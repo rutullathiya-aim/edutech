@@ -1,0 +1,274 @@
+<?php
+
+use App\Enums\SchoolRole;
+use App\Livewire\Academics\Holidays;
+use App\Models\AcademicYear;
+use App\Models\Holiday;
+use App\Models\Membership;
+use App\Models\School;
+use App\Models\User;
+use App\Tenant\CurrentSchool;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Support\Facades\DB;
+use Livewire\Livewire;
+use Spatie\Permission\PermissionRegistrar;
+
+beforeEach(function (): void {
+    test()->seed(PermissionSeeder::class);
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+});
+
+afterEach(function (): void {
+    CurrentSchool::forget();
+    setPermissionsTeamId(null);
+});
+
+/**
+ * Provision an active user with a given role in the specified school.
+ */
+function setupUserForHolidayUi(School $school, SchoolRole $role): User
+{
+    $user = User::factory()->create();
+    Membership::factory()->active()->for($user)->for($school)->create();
+
+    setPermissionsTeamId($school->id);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    $user->assignRole($role->value);
+    $user->unsetRelation('roles')->unsetRelation('permissions');
+    setPermissionsTeamId(null);
+
+    return $user;
+}
+
+/**
+ * Bind CurrentSchool and Spatie permission team context for Livewire Holiday UI tests.
+ */
+function actInSchoolForHolidays(User $user, School $school): void
+{
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    test()->actingAs($user);
+}
+
+it('allows Owner and Admin to manage holidays via modal and dropdown, while Teacher has read-only access', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserForHolidayUi($school, SchoolRole::Owner);
+    $admin = setupUserForHolidayUi($school, SchoolRole::Admin);
+    $teacher = setupUserForHolidayUi($school, SchoolRole::Teacher);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $holiday = Holiday::factory()->for($school)->for($year)->create([
+        'date' => '2026-08-15',
+        'name' => 'Independence Day',
+    ]);
+
+    foreach ([$owner, $admin] as $manager) {
+        CurrentSchool::forget();
+        setPermissionsTeamId(null);
+
+        test()->actingAs($manager)
+            ->get(route('academics.index', ['school' => $school->id, 'tab' => 'holidays']))
+            ->assertOk()
+            ->assertSeeLivewire(Holidays::class)
+            ->assertSeeInOrder(['sm:items-center sm:justify-between', 'data-test="holiday-year-selector"', 'flex flex-col gap-6 p-5'], false)
+            ->assertSee('data-test="add-holiday-button"', false)
+            ->assertSeeInOrder([
+                'data-test="holiday-actions-'.$holiday->id.'"',
+                'data-test="edit-holiday-'.$holiday->id.'"',
+                'data-test="delete-holiday-'.$holiday->id.'"',
+            ], false);
+    }
+
+    CurrentSchool::forget();
+    setPermissionsTeamId(null);
+
+    test()->actingAs($teacher)
+        ->get(route('academics.index', ['school' => $school->id, 'tab' => 'holidays']))
+        ->assertOk()
+        ->assertSee('15/08/2026')
+        ->assertSee('Independence Day')
+        ->assertDontSee('data-test="add-holiday-button"', false)
+        ->assertDontSee('data-test="holiday-actions-'.$holiday->id.'"', false)
+        ->assertDontSee('data-test="edit-holiday-'.$holiday->id.'"', false)
+        ->assertDontSee('data-test="delete-holiday-'.$holiday->id.'"', false);
+
+    actInSchoolForHolidays($teacher, $school);
+
+    Livewire::test(Holidays::class)
+        ->call('openCreateModal')
+        ->assertForbidden();
+
+    Livewire::test(Holidays::class)
+        ->call('openEditModal', $holiday->id)
+        ->assertForbidden();
+
+    Livewire::test(Holidays::class)
+        ->call('confirmDelete', $holiday->id)
+        ->assertForbidden();
+});
+
+it('blocks IDOR attempts against another schools holidays in Livewire and over HTTP', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+    $ownerA = setupUserForHolidayUi($schoolA, SchoolRole::Owner);
+
+    CurrentSchool::set($schoolB);
+    $yearB = AcademicYear::factory()->for($schoolB)->current()->create();
+    $holidayB = Holiday::factory()->for($schoolB)->for($yearB)->create([
+        'date' => '2026-08-15',
+        'name' => 'Foreign Holiday',
+    ]);
+
+    actInSchoolForHolidays($ownerA, $schoolA);
+
+    Livewire::test(Holidays::class)
+        ->set('academic_year_id', $yearB->id)
+        ->assertSet('selectedAcademicYear', null)
+        ->assertDontSee('Foreign Holiday')
+        ->call('openEditModal', $holidayB->id)
+        ->assertNotFound();
+
+    Livewire::test(Holidays::class)
+        ->call('confirmDelete', $holidayB->id)
+        ->assertNotFound();
+
+    test()->actingAs($ownerA)
+        ->get(route('academics.index', ['school' => $schoolB->id, 'tab' => 'holidays']))
+        ->assertNotFound();
+});
+
+it('supports search, reset, cancel state reset, optimistic concurrency, mid-session year close recovery, double-submit guard, and fixed query scaling', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserForHolidayUi($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $alpha = Holiday::factory()->for($school)->for($year)->create([
+        'date' => '2026-08-15',
+        'name' => 'Independence Day',
+    ]);
+    $beta = Holiday::factory()->for($school)->for($year)->create([
+        'date' => '2026-10-02',
+        'name' => 'Gandhi Jayanti',
+    ]);
+
+    actInSchoolForHolidays($owner, $school);
+
+    // Search, empty state ('No holiday found'), Reset, modal HTML alignment & cancel state reset.
+    Livewire::test(Holidays::class)
+        ->assertSee('Independence Day')
+        ->assertSee('Gandhi Jayanti')
+        ->set('search', 'Independence')
+        ->assertSee('Independence Day')
+        ->assertDontSee('Gandhi Jayanti')
+        ->set('search', 'NonExistentHoliday')
+        ->assertSeeHtml('data-test="empty-holidays-row"')
+        ->assertSee('No holiday found')
+        ->call('resetFilters')
+        ->assertSet('search', '')
+        ->assertSee('Independence Day')
+        ->assertSee('Gandhi Jayanti')
+        ->call('openCreateModal')
+        ->assertSeeHtml('wire:submit="save"')
+        ->assertSeeHtml("\$wire.intercept('save'")
+        ->assertSeeHtml('x-bind:disabled="saving"')
+        ->assertSeeHtml('class="flex flex-col gap-4"')
+        ->set('form.date', 'bad')
+        ->set('form.name', '')
+        ->call('save')
+        ->assertHasErrors(['form.date', 'form.name'])
+        ->call('cancel')
+        ->assertSet('showFormModal', false)
+        ->assertSet('form.date', '')
+        ->assertSet('form.name', '')
+        ->assertHasNoErrors();
+
+    // Optimistic concurrency rejects stale modal saves and stale delete confirmations.
+    $editModal = Livewire::test(Holidays::class)->call('openEditModal', $beta->id);
+    $deleteModal = Livewire::test(Holidays::class)->call('confirmDelete', $beta->id);
+
+    DB::table('holidays')
+        ->where('id', $beta->id)
+        ->update(['updated_at' => now()->addSeconds(5)]);
+
+    $editModal
+        ->set('form.name', 'Stale Edit Attempt')
+        ->call('save')
+        ->assertHasErrors(['form.holiday']);
+
+    $deleteModal
+        ->call('delete')
+        ->assertSet('showDeleteModal', false)
+        ->assertDispatched('toast-show');
+
+    expect($beta->fresh()->name)->toBe('Gandhi Jayanti');
+
+    // Concurrent academic year close between openEditModal and save closes the modal cleanly with danger toast.
+    $raceComponent = Livewire::test(Holidays::class)
+        ->call('openEditModal', $alpha->id);
+
+    $year->is_current = false;
+    $year->closed_at = now();
+    $year->save();
+
+    $raceComponent
+        ->set('form.name', 'Should Not Save')
+        ->call('save')
+        ->assertSet('showFormModal', false)
+        ->assertSet('editingId', null)
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'Holidays in a closed academic year cannot be edited.');
+
+    // Query count stays constant between 5 and 50 holidays.
+    $smallSchool = School::factory()->active()->create();
+    $largeSchool = School::factory()->active()->create();
+    $smallOwner = setupUserForHolidayUi($smallSchool, SchoolRole::Owner);
+    $largeOwner = setupUserForHolidayUi($largeSchool, SchoolRole::Owner);
+
+    CurrentSchool::set($smallSchool);
+    $smallYear = AcademicYear::factory()->for($smallSchool)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    for ($i = 0; $i < 5; $i++) {
+        Holiday::factory()->for($smallSchool)->for($smallYear)->create([
+            'date' => $smallYear->starts_on->addDays($i)->toDateString(),
+            'name' => "Holiday {$i}",
+        ]);
+    }
+
+    CurrentSchool::set($largeSchool);
+    $largeYear = AcademicYear::factory()->for($largeSchool)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    for ($i = 0; $i < 50; $i++) {
+        Holiday::factory()->for($largeSchool)->for($largeYear)->create([
+            'date' => $largeYear->starts_on->addDays($i)->toDateString(),
+            'name' => "Holiday {$i}",
+        ]);
+    }
+    CurrentSchool::forget();
+
+    test()->actingAs($smallOwner)->get(route('academics.index', ['school' => $smallSchool->id, 'tab' => 'holidays']))->assertOk();
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    test()->actingAs($smallOwner)->get(route('academics.index', ['school' => $smallSchool->id, 'tab' => 'holidays']))->assertOk();
+    $smallQueryCount = count(DB::getQueryLog());
+
+    DB::flushQueryLog();
+    test()->actingAs($largeOwner)->get(route('academics.index', ['school' => $largeSchool->id, 'tab' => 'holidays']))->assertOk();
+    $largeQueryCount = count(DB::getQueryLog());
+    DB::disableQueryLog();
+
+    expect($largeQueryCount)->toBe($smallQueryCount)->toBeLessThanOrEqual(20);
+});
