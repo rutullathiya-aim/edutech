@@ -34,7 +34,7 @@
 
             <div class="grid gap-4 sm:grid-cols-2">
                 <flux:input
-                    wire:model="admission_no"
+                    wire:model="form.admission_no"
                     :label="__('Admission number')"
                     required
                     label:required="true"
@@ -43,7 +43,7 @@
                 />
 
                 <flux:input
-                    wire:model="admission_date"
+                    wire:model="form.admission_date"
                     :label="__('Admission date (dd/mm/yyyy)')"
                     required
                     label:required="true"
@@ -53,7 +53,7 @@
 
                 <div class="sm:col-span-2">
                     <flux:input
-                        wire:model="name"
+                        wire:model="form.name"
                         :label="__('Full name (as per birth certificate)')"
                         required
                         label:required="true"
@@ -63,7 +63,7 @@
                 </div>
 
                 <flux:input
-                    wire:model="date_of_birth"
+                    wire:model="form.date_of_birth"
                     :label="__('Date of birth (dd/mm/yyyy)')"
                     required
                     label:required="true"
@@ -71,27 +71,27 @@
                     data-test="admit-dob"
                 />
 
-                <flux:select wire:model="gender" :label="__('Gender')" required label:required="true" data-test="admit-gender">
+                <flux:select wire:model="form.gender" :label="__('Gender')" required label:required="true" data-test="admit-gender">
                     @foreach (\App\Enums\Gender::cases() as $genderCase)
                         <flux:select.option :value="$genderCase->value">{{ $genderCase->label() }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
                 <flux:input
-                    wire:model="nationality"
+                    wire:model="form.nationality"
                     :label="__('Nationality')"
                     :placeholder="__('Indian')"
                     data-test="admit-nationality"
                 />
 
                 <flux:input
-                    wire:model="mother_tongue"
+                    wire:model="form.mother_tongue"
                     :label="__('Mother tongue')"
                     :placeholder="__('Optional')"
                     data-test="admit-mother-tongue"
                 />
 
-                <flux:select wire:model="blood_group" :label="__('Blood group')" data-test="admit-blood-group">
+                <flux:select wire:model="form.blood_group" :label="__('Blood group')" data-test="admit-blood-group">
                     <flux:select.option value="">{{ __('Select blood group (optional)') }}</flux:select.option>
                     @foreach (\App\Enums\BloodGroup::cases() as $bloodGroupCase)
                         <flux:select.option :value="$bloodGroupCase->value">{{ $bloodGroupCase->label() }}</flux:select.option>
@@ -286,23 +286,23 @@
 
             <div class="grid gap-4 sm:grid-cols-2">
                 <div class="sm:col-span-2">
-                    <flux:input wire:model="address_line" :label="__('Address line')" />
+                    <flux:input wire:model="form.address_line" :label="__('Address line')" />
                 </div>
 
-                <flux:input wire:model="city" :label="__('City / Village')" />
+                <flux:input wire:model="form.city" :label="__('City / Village')" />
 
-                <flux:select wire:model="state" :label="__('State / UT')">
+                <flux:select wire:model="form.state" :label="__('State / UT')">
                     <flux:select.option value="">{{ __('Select state (optional)') }}</flux:select.option>
                     @foreach (\App\Enums\IndianState::cases() as $stateCase)
                         <flux:select.option :value="$stateCase->value">{{ $stateCase->value }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                <flux:input wire:model="pincode" :label="__('PIN code')" :placeholder="__('6 digits')" />
+                <flux:input wire:model="form.pincode" :label="__('PIN code')" :placeholder="__('6 digits')" />
 
-                <flux:input wire:model="previous_school" :label="__('Previous school (optional)')" />
+                <flux:input wire:model="form.previous_school" :label="__('Previous school (optional)')" />
 
-                <flux:input wire:model="previous_tc_no" :label="__('Previous TC number (optional)')" />
+                <flux:input wire:model="form.previous_tc_no" :label="__('Previous TC number (optional)')" />
             </div>
         </flux:card>
 
@@ -312,20 +312,20 @@
 
             @if ($this->canViewSensitive)
                 <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <flux:select wire:model="social_category" :label="__('Social category')" data-test="admit-social-category">
+                    <flux:select wire:model="form.social_category" :label="__('Social category')" data-test="admit-social-category">
                         <flux:select.option value="">{{ __('Select category (optional)') }}</flux:select.option>
                         @foreach (\App\Enums\SocialCategory::cases() as $categoryCase)
                             <flux:select.option :value="$categoryCase->value">{{ $categoryCase->label() }}</flux:select.option>
                         @endforeach
                     </flux:select>
 
-                    <flux:input wire:model="religion" :label="__('Religion (optional)')" data-test="admit-religion" />
+                    <flux:input wire:model="form.religion" :label="__('Religion (optional)')" data-test="admit-religion" />
 
-                    <flux:input wire:model="apaar_id" :label="__('APAAR ID (12 digits, optional)')" data-test="admit-apaar-id" />
+                    <flux:input wire:model="form.apaar_id" :label="__('APAAR ID (12 digits, optional)')" data-test="admit-apaar-id" />
 
-                    <flux:input wire:model="pen" :label="__('UDISE+ PEN (11 digits, optional)')" data-test="admit-pen" />
+                    <flux:input wire:model="form.pen" :label="__('UDISE+ PEN (11 digits, optional)')" data-test="admit-pen" />
 
-                    <flux:input wire:model="aadhaar_last4" :label="__('Aadhaar (last 4 digits, optional)')" maxlength="4" data-test="admit-aadhaar-last4" />
+                    <flux:input wire:model="form.aadhaar_last4" :label="__('Aadhaar (last 4 digits, optional)')" maxlength="4" data-test="admit-aadhaar-last4" />
                 </div>
             @endif
 

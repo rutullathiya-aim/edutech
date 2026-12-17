@@ -71,6 +71,14 @@ class StudentPolicy
     }
 
     /**
+     * Students cannot be permanently deleted.
+     */
+    public function forceDelete(User $user, Student $student): bool
+    {
+        return false;
+    }
+
+    /**
      * Scope student record visibility.
      *
      * Teachers have school-wide student visibility today; narrow Teacher access

@@ -6,18 +6,23 @@ use App\Actions\Students\SuggestAdmissionNumber;
 use App\Concerns\InteractsWithTenantActions;
 use App\Models\AcademicYear;
 use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
-use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
+/**
+ * Shared locking, optimistic-concurrency, authorization, and constraint helpers for student actions.
+ *
+ * Canonical lock order: school -> academic_year -> section -> school_class -> student -> enrollment / guardians (sorted by id) -> student_guardian.
+ * Take the initial locks inside transactionWithBackoff() before any plain read so InnoDB snapshots see the latest committed state.
+ */
 trait InteractsWithStudentRecords
 {
     use InteractsWithTenantActions;
@@ -35,40 +40,81 @@ trait InteractsWithStudentRecords
     }
 
     /**
-     * Lock the target student inside the current school and authorize the actor to update it.
+     * Lock one of the school's students for update inside a transaction.
+     *
+     * @throws ModelNotFoundException<Student>
      */
-    protected function lockAndAuthorizeStudent(User $actor, Student $student): Student
+    protected function lockStudent(string $schoolId, string $studentId): Student
     {
-        $schoolId = CurrentSchool::idOrFail();
-
-        $lockedStudent = Student::query()
+        return Student::query()
+            ->withoutGlobalScope(SchoolScope::class)
             ->where('school_id', $schoolId)
-            ->whereKey($student->id)
+            ->whereKey($studentId)
             ->lockForUpdate()
             ->firstOrFail();
+    }
 
-        Gate::forUser($actor)->authorize('update', $lockedStudent);
+    /**
+     * Lock the target student inside the specified school, verify active membership, and authorize the actor.
+     *
+     * @throws ModelNotFoundException<Student>
+     */
+    protected function lockAndAuthorizeStudent(User $actor, string $schoolId, Student $student, string $ability = 'update'): Student
+    {
+        $lockedStudent = $this->lockStudent($schoolId, $student->id);
+
+        $this->authorizeLockedActor($actor, $schoolId, $ability, $lockedStudent);
 
         return $lockedStudent;
     }
 
     /**
-     * Lock and verify that a target section belongs to the open academic year, date window, and an active class.
+     * Reject stale UI saves when another session already modified the student record.
+     *
+     * @throws ValidationException
+     */
+    protected function ensureExpectedVersion(Student $lockedStudent, mixed $expectedVersion): void
+    {
+        if ($expectedVersion === null || $expectedVersion === '') {
+            return;
+        }
+
+        if (! is_string($expectedVersion) || ! hash_equals($lockedStudent->versionToken(), $expectedVersion)) {
+            throw ValidationException::withMessages([
+                'student' => __('This student record was updated in another session. Reload the page and try again.'),
+            ]);
+        }
+    }
+
+    /**
+     * Lock and verify that a target section belongs to an open academic year, date window, and an active class.
      */
     protected function lockAndVerifyEnrollableSection(
+        string $schoolId,
         string $academicYearId,
         string $sectionId,
         DateTimeInterface|string|null $enrolledOn = null,
     ): Section {
-        $schoolId = CurrentSchool::idOrFail();
-
         $academicYear = AcademicYear::query()
+            ->withoutGlobalScope(SchoolScope::class)
             ->where('school_id', $schoolId)
             ->whereKey($academicYearId)
             ->lockForUpdate()
             ->firstOrFail();
 
-        if ($academicYear->isClosed()) {
+        return $this->lockAndVerifySectionWithinLockedYear($schoolId, $academicYear, $sectionId, $enrolledOn);
+    }
+
+    /**
+     * Lock and verify that a section belongs to an already-locked open academic year and active class.
+     */
+    protected function lockAndVerifySectionWithinLockedYear(
+        string $schoolId,
+        AcademicYear $lockedAcademicYear,
+        string $sectionId,
+        DateTimeInterface|string|null $enrolledOn = null,
+    ): Section {
+        if ($lockedAcademicYear->isClosed()) {
             throw ValidationException::withMessages([
                 'academic_year_id' => __('Cannot enroll a student in a closed academic year.'),
             ]);
@@ -77,7 +123,7 @@ trait InteractsWithStudentRecords
         if ($enrolledOn !== null) {
             $date = CarbonImmutable::parse($enrolledOn)->startOfDay();
 
-            if ($date->lessThan($academicYear->starts_on) || $date->greaterThan($academicYear->ends_on)) {
+            if ($date->lessThan($lockedAcademicYear->starts_on) || $date->greaterThan($lockedAcademicYear->ends_on)) {
                 throw ValidationException::withMessages([
                     'enrolled_on' => __('The enrollment date must fall within the selected academic year.'),
                 ]);
@@ -85,13 +131,15 @@ trait InteractsWithStudentRecords
         }
 
         $section = Section::query()
+            ->withoutGlobalScope(SchoolScope::class)
             ->where('school_id', $schoolId)
             ->whereKey($sectionId)
-            ->where('academic_year_id', $academicYear->id)
+            ->where('academic_year_id', $lockedAcademicYear->id)
             ->lockForUpdate()
             ->firstOrFail();
 
         $schoolClass = SchoolClass::query()
+            ->withoutGlobalScope(SchoolScope::class)
             ->where('school_id', $schoolId)
             ->whereKey($section->class_id)
             ->lockForUpdate()
@@ -115,6 +163,7 @@ trait InteractsWithStudentRecords
      */
     protected function validateWithFriendlyAdmissionSuggestion(
         User $actor,
+        string $schoolId,
         array $payload,
         array $rules,
         string $attemptedAdmissionNo,
@@ -127,8 +176,10 @@ trait InteractsWithStudentRecords
 
             if ($errors->has('admission_no') && $attemptedAdmissionNo !== '') {
                 $collisionExists = Student::query()
+                    ->withoutGlobalScope(SchoolScope::class)
+                    ->where('school_id', $schoolId)
                     ->where('admission_no', $attemptedAdmissionNo)
-                    ->when($ignoreStudentId !== null, fn ($query) => $query->whereKeyNot($ignoreStudentId))
+                    ->when($ignoreStudentId !== null, static fn ($query) => $query->whereKeyNot($ignoreStudentId))
                     ->exists();
 
                 if ($collisionExists) {

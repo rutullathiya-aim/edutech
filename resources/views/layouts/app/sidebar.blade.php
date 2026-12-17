@@ -129,7 +129,7 @@
         </flux:tooltip>
 
         <x-user-menu />
-        <flux:sidebar.toggle class="lg:hidden ms-2" icon="bars-2" inset="left" />
+        <flux:sidebar.toggle class="lg:hidden" icon="bars-2" inset="left" />
     </flux:header>
 
     {{ $slot }}

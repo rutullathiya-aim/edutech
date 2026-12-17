@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Livewire\Students;
+namespace App\Livewire\Students\Show;
 
 use App\Actions\Fees\AddManualCharge;
 use App\Actions\Fees\AssignEnrollmentConcession;
@@ -10,13 +10,8 @@ use App\Actions\Fees\Data\CancelFeeReceiptResult;
 use App\Actions\Fees\GenerateFeeCharges;
 use App\Actions\Fees\RemoveEnrollmentConcession;
 use App\Actions\Fees\RemoveEnrollmentOptionalHead;
-use App\Enums\AttendanceStatus;
 use App\Enums\ConcessionKind;
 use App\Livewire\Fees\Concerns\InteractsWithReceiptCancellation;
-use App\Livewire\Students\Concerns\InteractsWithStudentScreens;
-use App\Models\AcademicYear;
-use App\Models\AttendanceRecord;
-use App\Models\AttendanceSession;
 use App\Models\ConcessionType;
 use App\Models\Enrollment;
 use App\Models\EnrollmentConcession;
@@ -27,31 +22,27 @@ use App\Models\FeeInstallment;
 use App\Models\FeeReceipt;
 use App\Models\FeeStructureLine;
 use App\Models\School;
-use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\User;
 use App\Support\Money;
+use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
-use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
+ * Fees tab managing per-enrollment charges, concessions, optional heads, manual charges, and receipt cancellations.
+ *
  * @property-read School $school
  * @property-read Student $student
- * @property-read Collection<int, AcademicYear> $academicYears
- * @property-read Collection<int, SchoolClass> $activeClasses
- * @property-read bool $canManage
- * @property-read bool $canViewSensitive
- * @property-read bool $canViewAttendance
  * @property-read bool $canViewFees
  * @property-read bool $canManageFees
  * @property-read bool $canCollectFees
@@ -60,7 +51,6 @@ use Livewire\Component;
  * @property-read Collection<int, FeeHead> $activeOptionalFeeHeads
  * @property-read Collection<int, FeeHead> $activeFeeHeads
  * @property-read bool $canAddBounceChargeOnCancel
- * @property-read array{academic_year_name: string|null, totals: array{present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int}, percentage: float|null, below_threshold: bool, months: list<array{month_key: string, month_label: string, present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int, percentage: float|null, missed_dates: list<array{date: string, status_label: string, short_label: string, status_value: string, remark: string|null}>}>} $attendanceSummary
  * @property-read array{
  *     enrollment: Enrollment|null,
  *     is_year_closed: bool,
@@ -77,17 +67,12 @@ use Livewire\Component;
  *     receipts: Collection<int, FeeReceipt>,
  * } $feeLedger
  */
-#[Title('Student profile')]
-class Show extends Component
+class Fees extends Component
 {
     use InteractsWithReceiptCancellation;
-    use InteractsWithStudentScreens;
 
     #[Locked]
     public string $studentId = '';
-
-    #[Locked]
-    public string $activeTab = 'profile';
 
     #[Locked]
     public string $cancellingChargeId = '';
@@ -110,25 +95,25 @@ class Show extends Component
     #[Locked]
     public array $skippedPaidChargesNotice = [];
 
-    public string $selectedFeeEnrollmentId = '';
+    public mixed $selectedFeeEnrollmentId = '';
 
-    public string $assignConcessionTypeId = '';
+    public mixed $assignConcessionTypeId = '';
 
-    public string $assignConcessionReason = '';
+    public mixed $assignConcessionReason = '';
 
-    public string $optionalFeeHeadId = '';
+    public mixed $optionalFeeHeadId = '';
 
-    public string $optionalOverrideInput = '';
+    public mixed $optionalOverrideInput = '';
 
-    public string $manualFeeHeadId = '';
+    public mixed $manualFeeHeadId = '';
 
-    public string $manualAmountInput = '';
+    public mixed $manualAmountInput = '';
 
-    public string $manualDueDate = '';
+    public mixed $manualDueDate = '';
 
-    public string $manualDescription = '';
+    public mixed $manualDescription = '';
 
-    public string $cancelChargeReason = '';
+    public mixed $cancelChargeReason = '';
 
     public bool $showAssignConcessionModal = false;
 
@@ -138,14 +123,22 @@ class Show extends Component
 
     public bool $showCancelChargeModal = false;
 
+    private ?Student $resolvedStudent = null;
+
     /**
-     * Re-authorize viewing the student record on every Livewire request once bound.
+     * Re-authorize viewing both the student and Fees ledger on every Livewire request.
      */
     public function boot(): void
     {
+        if ($schoolId = CurrentSchool::id()) {
+            setPermissionsTeamId($schoolId);
+        }
+
+        $this->authorize('viewAny', FeeCharge::class);
+
         if ($this->studentId !== '') {
             if (! Str::isUlid($this->studentId)) {
-                throw (new ModelNotFoundException)->setModel(Student::class, [$this->studentId]);
+                abort(404);
             }
 
             $this->authorize('view', $this->student);
@@ -153,13 +146,20 @@ class Show extends Component
     }
 
     /**
-     * Authorize viewing the student record and store only the locked primary key on component state.
+     * Mount the Fees tab, reusing the parent's loaded Student to avoid duplicate queries.
      */
     public function mount(Student $student): void
     {
+        if ($student->school_id !== $this->school->id) {
+            abort(404);
+        }
+
         $this->authorize('view', $student);
+        $this->authorize('viewAny', FeeCharge::class);
 
         $this->studentId = $student->id;
+        $this->resolvedStudent = $student;
+        unset($this->student);
 
         $defaultEnrollment = $this->student->enrollments
             ->sortByDesc(static fn (Enrollment $row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))
@@ -169,30 +169,77 @@ class Show extends Component
     }
 
     /**
-     * Refresh the fee ledger when changing the inspected enrollment year.
+     * Validate enrollment selection and refresh the fee ledger when changing the inspected year.
      */
     public function updatedSelectedFeeEnrollmentId(): void
     {
+        $enrollmentId = is_string($this->selectedFeeEnrollmentId) ? trim($this->selectedFeeEnrollmentId) : '';
+
+        $matched = $enrollmentId !== '' && Str::isUlid($enrollmentId)
+            ? $this->student->enrollments->firstWhere('id', $enrollmentId)
+            : null;
+
+        if (! $matched instanceof Enrollment) {
+            $fallback = $this->resolveSelectedFeeEnrollment();
+            $this->selectedFeeEnrollmentId = $fallback instanceof Enrollment ? $fallback->id : '';
+        } else {
+            $this->selectedFeeEnrollmentId = $matched->id;
+        }
+
         $this->skippedPaidChargesNotice = [];
         $this->resetValidation();
         unset($this->feeLedger);
     }
 
     /**
-     * Switch the active profile tab cleanly with permission enforcement for Fees.
+     * Clear concession modal state when closed or block unauthorized opens.
      */
-    public function setTab(mixed $tab = 'profile'): void
+    public function updatedShowAssignConcessionModal(mixed $value): void
     {
-        $resolvedTab = is_string($tab) && in_array($tab, ['profile', 'guardians', 'history', 'fees'], true)
-            ? $tab
-            : 'profile';
-
-        if ($resolvedTab === 'fees') {
-            $this->authorize('viewAny', FeeCharge::class);
+        if ($value !== true || ! $this->canManageFees) {
+            $this->resetAssignConcessionModal();
         }
+    }
 
-        $this->activeTab = $resolvedTab;
-        $this->resetValidation();
+    /**
+     * Clear optional-head modal state when closed or block unauthorized opens.
+     */
+    public function updatedShowOptionalHeadModal(mixed $value): void
+    {
+        if ($value !== true || ! $this->canManageFees) {
+            $this->resetOptionalHeadModal();
+        }
+    }
+
+    /**
+     * Clear manual-charge modal state when closed or block unauthorized opens.
+     */
+    public function updatedShowManualChargeModal(mixed $value): void
+    {
+        if ($value !== true || ! $this->canManageFees) {
+            $this->resetManualChargeModal();
+        }
+    }
+
+    /**
+     * Clear charge-cancellation modal state when closed or block unauthorized opens.
+     */
+    public function updatedShowCancelChargeModal(mixed $value): void
+    {
+        if ($value !== true || ! $this->canManageFees) {
+            $this->resetCancelChargeModal();
+        }
+    }
+
+    /**
+     * Clear receipt-cancellation modal state when closed or block unauthorized opens.
+     */
+    public function updatedShowCancelReceiptModal(mixed $value): void
+    {
+        if ($value !== true || ! $this->canCancelReceipts) {
+            $this->reset(['showCancelReceiptModal', 'cancellingReceiptId', 'cancelReceiptReason', 'cancelReceiptAddBounce', 'cancelReceiptBounceHeadId', 'cancelReceiptBounceAmountInput']);
+            $this->resetValidation();
+        }
     }
 
     /**
@@ -202,10 +249,17 @@ class Show extends Component
     {
         $this->authorize('create', EnrollmentConcession::class);
 
-        $this->resetValidation();
-        $this->assignConcessionTypeId = '';
-        $this->assignConcessionReason = '';
+        $this->resetAssignConcessionModal();
         $this->showAssignConcessionModal = true;
+    }
+
+    /**
+     * Reset the assign-concession modal inputs and validation state.
+     */
+    public function resetAssignConcessionModal(): void
+    {
+        $this->reset(['showAssignConcessionModal', 'assignConcessionTypeId', 'assignConcessionReason']);
+        $this->resetValidation();
     }
 
     /**
@@ -213,12 +267,7 @@ class Show extends Component
      */
     public function saveEnrollmentConcession(AssignEnrollmentConcession $assignEnrollmentConcession): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
+        $actor = $this->actor();
         $this->authorize('create', EnrollmentConcession::class);
 
         $enrollment = $this->resolveSelectedFeeEnrollment();
@@ -229,64 +278,68 @@ class Show extends Component
             return;
         }
 
-        if ($this->assignConcessionTypeId === '') {
+        $concessionTypeId = is_string($this->assignConcessionTypeId) ? trim($this->assignConcessionTypeId) : '';
+
+        if ($concessionTypeId === '') {
             throw ValidationException::withMessages([
                 'assignConcessionTypeId' => __('Select a concession type.'),
             ]);
         }
 
-        if (! Str::isUlid($this->assignConcessionTypeId)) {
-            throw (new ModelNotFoundException)->setModel(ConcessionType::class, [$this->assignConcessionTypeId]);
+        if (! Str::isUlid($concessionTypeId)) {
+            abort(404);
         }
 
-        $concessionType = ConcessionType::query()->findOrFail($this->assignConcessionTypeId);
+        $concessionType = ConcessionType::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $this->school->id)
+            ->findOrFail($concessionTypeId);
+
+        $reason = is_string($this->assignConcessionReason) ? $this->assignConcessionReason : '';
 
         try {
             $assignEnrollmentConcession->handle(
                 actor: $actor,
                 enrollment: $enrollment,
                 concessionType: $concessionType,
-                reason: $this->assignConcessionReason,
+                reason: $reason,
             );
         } catch (ValidationException $exception) {
-            $mapped = [];
-
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'concession_type_id' => 'assignConcessionTypeId',
-                    'reason' => 'assignConcessionReason',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
-            }
-
-            throw ValidationException::withMessages($mapped);
+            $this->rethrowMappedValidation($exception, [
+                'concession_type_id' => 'assignConcessionTypeId',
+                'reason' => 'assignConcessionReason',
+            ]);
         }
 
-        $this->showAssignConcessionModal = false;
+        $this->resetAssignConcessionModal();
         unset($this->feeLedger);
 
         Flux::toast(variant: 'success', text: __('Concession assigned. Reapply concessions to update unpaid charges.'));
     }
 
     /**
-     * Remove an assigned concession belonging to the currently displayed student.
+     * Remove an assigned concession belonging to the displayed student, authorizing before querying to prevent 404 oracles.
      */
     public function removeEnrollmentConcession(mixed $assignmentId, RemoveEnrollmentConcession $removeEnrollmentConcession): void
     {
-        $actor = auth()->user();
+        $actor = $this->actor();
+        $this->authorize('create', EnrollmentConcession::class);
 
-        if (! $actor instanceof User) {
-            abort(403);
+        $trimmedId = is_string($assignmentId) ? trim($assignmentId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
         }
 
-        if (! is_string($assignmentId) || ! Str::isUlid($assignmentId)) {
-            throw (new ModelNotFoundException)->setModel(EnrollmentConcession::class, [$assignmentId]);
-        }
+        $schoolId = $this->school->id;
 
         $assignment = EnrollmentConcession::query()
-            ->whereHas('enrollment', fn ($query) => $query->where('student_id', $this->studentId))
-            ->findOrFail($assignmentId);
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->whereHas('enrollment', fn ($query) => $query->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
+                ->where('student_id', $this->studentId))
+            ->findOrFail($trimmedId);
         $this->authorize('delete', $assignment);
 
         $removeEnrollmentConcession->handle($actor, $assignment);
@@ -302,10 +355,17 @@ class Show extends Component
     {
         $this->authorize('create', EnrollmentOptionalHead::class);
 
-        $this->resetValidation();
-        $this->optionalFeeHeadId = '';
-        $this->optionalOverrideInput = '';
+        $this->resetOptionalHeadModal();
         $this->showOptionalHeadModal = true;
+    }
+
+    /**
+     * Reset the optional-head modal inputs and validation state.
+     */
+    public function resetOptionalHeadModal(): void
+    {
+        $this->reset(['showOptionalHeadModal', 'optionalFeeHeadId', 'optionalOverrideInput']);
+        $this->resetValidation();
     }
 
     /**
@@ -313,12 +373,7 @@ class Show extends Component
      */
     public function saveOptionalHead(AssignEnrollmentOptionalHead $assignEnrollmentOptionalHead): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
+        $actor = $this->actor();
         $this->authorize('create', EnrollmentOptionalHead::class);
 
         $enrollment = $this->resolveSelectedFeeEnrollment();
@@ -329,19 +384,24 @@ class Show extends Component
             return;
         }
 
-        if ($this->optionalFeeHeadId === '') {
+        $feeHeadId = is_string($this->optionalFeeHeadId) ? trim($this->optionalFeeHeadId) : '';
+
+        if ($feeHeadId === '') {
             throw ValidationException::withMessages([
                 'optionalFeeHeadId' => __('Select an optional fee head.'),
             ]);
         }
 
-        if (! Str::isUlid($this->optionalFeeHeadId)) {
-            throw (new ModelNotFoundException)->setModel(FeeHead::class, [$this->optionalFeeHeadId]);
+        if (! Str::isUlid($feeHeadId)) {
+            abort(404);
         }
 
-        $feeHead = FeeHead::query()->findOrFail($this->optionalFeeHeadId);
-        $rawOverride = trim($this->optionalOverrideInput);
+        $feeHead = FeeHead::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $this->school->id)
+            ->findOrFail($feeHeadId);
 
+        $rawOverride = is_string($this->optionalOverrideInput) ? trim($this->optionalOverrideInput) : '';
         $amountPaise = null;
 
         if ($rawOverride !== '') {
@@ -362,44 +422,41 @@ class Show extends Component
                 amountPaise: $amountPaise,
             );
         } catch (ValidationException $exception) {
-            $mapped = [];
-
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'fee_head_id' => 'optionalFeeHeadId',
-                    'amount_paise' => 'optionalOverrideInput',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
-            }
-
-            throw ValidationException::withMessages($mapped);
+            $this->rethrowMappedValidation($exception, [
+                'fee_head_id' => 'optionalFeeHeadId',
+                'amount_paise' => 'optionalOverrideInput',
+            ]);
         }
 
-        $this->showOptionalHeadModal = false;
+        $this->resetOptionalHeadModal();
         unset($this->feeLedger);
 
         Flux::toast(variant: 'success', text: __('Optional fee head saved.'));
     }
 
     /**
-     * Remove an optional fee head assignment belonging to the currently displayed student.
+     * Remove an optional fee head assignment belonging to the displayed student, authorizing before querying.
      */
     public function removeOptionalHead(mixed $assignmentId, RemoveEnrollmentOptionalHead $removeEnrollmentOptionalHead): void
     {
-        $actor = auth()->user();
+        $actor = $this->actor();
+        $this->authorize('create', EnrollmentOptionalHead::class);
 
-        if (! $actor instanceof User) {
-            abort(403);
+        $trimmedId = is_string($assignmentId) ? trim($assignmentId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
         }
 
-        if (! is_string($assignmentId) || ! Str::isUlid($assignmentId)) {
-            throw (new ModelNotFoundException)->setModel(EnrollmentOptionalHead::class, [$assignmentId]);
-        }
+        $schoolId = $this->school->id;
 
         $assignment = EnrollmentOptionalHead::query()
-            ->whereHas('enrollment', fn ($query) => $query->where('student_id', $this->studentId))
-            ->findOrFail($assignmentId);
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->whereHas('enrollment', fn ($query) => $query->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
+                ->where('student_id', $this->studentId))
+            ->findOrFail($trimmedId);
         $this->authorize('delete', $assignment);
 
         $removeEnrollmentOptionalHead->handle($actor, $assignment);
@@ -413,12 +470,7 @@ class Show extends Component
      */
     public function syncStudentCharges(GenerateFeeCharges $generateFeeCharges): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
+        $actor = $this->actor();
         $this->authorize('create', FeeCharge::class);
 
         $enrollment = $this->resolveSelectedFeeEnrollment();
@@ -457,13 +509,20 @@ class Show extends Component
     {
         $this->authorize('create', FeeCharge::class);
 
+        $this->resetManualChargeModal();
         $firstFeeHead = $this->activeFeeHeads->first();
         $this->manualFeeHeadId = $firstFeeHead instanceof FeeHead ? $firstFeeHead->id : '';
-        $this->manualAmountInput = '';
         $this->manualDueDate = $this->school->today()->toDateString();
-        $this->manualDescription = '';
-        $this->resetValidation();
         $this->showManualChargeModal = true;
+    }
+
+    /**
+     * Reset manual-charge modal inputs and validation state.
+     */
+    public function resetManualChargeModal(): void
+    {
+        $this->reset(['showManualChargeModal', 'manualFeeHeadId', 'manualAmountInput', 'manualDueDate', 'manualDescription']);
+        $this->resetValidation();
     }
 
     /**
@@ -471,12 +530,7 @@ class Show extends Component
      */
     public function saveManualCharge(AddManualCharge $addManualCharge): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
+        $actor = $this->actor();
         $this->authorize('create', FeeCharge::class);
 
         $enrollment = $this->resolveSelectedFeeEnrollment();
@@ -487,7 +541,7 @@ class Show extends Component
             return;
         }
 
-        $trimmedAmount = trim($this->manualAmountInput);
+        $trimmedAmount = is_string($this->manualAmountInput) ? trim($this->manualAmountInput) : '';
 
         if ($trimmedAmount === '') {
             throw ValidationException::withMessages([
@@ -503,8 +557,12 @@ class Show extends Component
             ]);
         }
 
-        $feeHead = Str::isUlid($this->manualFeeHeadId)
-            ? FeeHead::query()->find($this->manualFeeHeadId)
+        $feeHeadId = is_string($this->manualFeeHeadId) ? trim($this->manualFeeHeadId) : '';
+        $feeHead = Str::isUlid($feeHeadId)
+            ? FeeHead::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $this->school->id)
+                ->find($feeHeadId)
             : null;
 
         if (! $feeHead instanceof FeeHead) {
@@ -513,50 +571,57 @@ class Show extends Component
             ]);
         }
 
+        $dueDate = is_string($this->manualDueDate) ? $this->manualDueDate : '';
+        $description = is_string($this->manualDescription) ? $this->manualDescription : '';
+
         try {
             $addManualCharge->handle(
                 actor: $actor,
                 enrollment: $enrollment,
                 feeHead: $feeHead,
                 amountPaise: $amountPaise,
-                dueDate: $this->manualDueDate,
-                description: $this->manualDescription,
+                dueDate: $dueDate,
+                description: $description,
             );
         } catch (ValidationException $exception) {
-            $mapped = [];
-
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'amount_paise' => 'manualAmountInput',
-                    'due_date' => 'manualDueDate',
-                    'description', 'academic_year_id' => 'manualDescription',
-                    'fee_head_id', 'fee_head' => 'manualFeeHeadId',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
-            }
-
-            throw ValidationException::withMessages($mapped);
+            $this->rethrowMappedValidation($exception, [
+                'amount_paise' => 'manualAmountInput',
+                'due_date' => 'manualDueDate',
+                'description' => 'manualDescription',
+                'academic_year_id' => 'manualDescription',
+                'fee_head_id' => 'manualFeeHeadId',
+                'fee_head' => 'manualFeeHeadId',
+            ]);
         }
 
-        $this->reset(['showManualChargeModal', 'manualFeeHeadId', 'manualAmountInput', 'manualDueDate', 'manualDescription']);
+        $this->resetManualChargeModal();
         unset($this->feeLedger);
 
         Flux::toast(variant: 'success', text: __('Manual fee charge added.'));
     }
 
     /**
-     * Open the confirmation modal to cancel an unpaid fee charge belonging to this student.
+     * Open the confirmation modal to cancel an unpaid fee charge belonging to this student, authorizing first.
      */
     public function openCancelChargeModal(mixed $chargeId): void
     {
+        $this->authorize('create', FeeCharge::class);
+
         $charge = $this->findStudentChargeOrFail($chargeId);
         $this->authorize('delete', $charge);
 
+        $this->resetCancelChargeModal();
         $this->cancellingChargeId = $charge->id;
-        $this->cancelChargeReason = '';
-        $this->resetValidation();
         $this->showCancelChargeModal = true;
+    }
+
+    /**
+     * Reset charge-cancellation modal inputs and validation state.
+     */
+    public function resetCancelChargeModal(): void
+    {
+        $this->reset(['showCancelChargeModal', 'cancellingChargeId', 'cancelChargeReason']);
+        $this->resetValidation();
     }
 
     /**
@@ -564,62 +629,67 @@ class Show extends Component
      */
     public function confirmCancelCharge(CancelFeeCharge $cancelFeeCharge): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
+        $actor = $this->actor();
+        $this->authorize('create', FeeCharge::class);
 
         $charge = $this->findStudentChargeOrFail($this->cancellingChargeId);
         $this->authorize('delete', $charge);
 
+        $reason = is_string($this->cancelChargeReason) ? $this->cancelChargeReason : '';
+
         try {
-            $cancelFeeCharge->handle($actor, $charge, $this->cancelChargeReason);
+            $cancelFeeCharge->handle($actor, $charge, $reason);
         } catch (ValidationException $exception) {
-            $mapped = [];
-
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'reason', 'fee_charge', 'academic_year_id' => 'cancelChargeReason',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
-            }
-
-            throw ValidationException::withMessages($mapped);
+            $this->rethrowMappedValidation($exception, [
+                'reason' => 'cancelChargeReason',
+                'fee_charge' => 'cancelChargeReason',
+                'academic_year_id' => 'cancelChargeReason',
+            ]);
         }
 
-        $this->reset(['showCancelChargeModal', 'cancellingChargeId', 'cancelChargeReason']);
+        $this->resetCancelChargeModal();
         unset($this->feeLedger);
 
         Flux::toast(variant: 'success', text: __('Fee charge cancelled.'));
     }
 
     /**
-     * Determine whether the signed-in user may edit this student record.
+     * Resolve the active tenant school.
      */
     #[Computed]
-    public function canManage(): bool
+    public function school(): School
     {
-        return auth()->user()?->can('update', $this->student) ?? false;
+        return CurrentSchool::getOrFail();
     }
 
     /**
-     * Determine whether the signed-in user may view sensitive fields on this student.
+     * Load the student's enrollments and identifiers strictly within the school without sensitive columns.
      */
     #[Computed]
-    public function canViewSensitive(): bool
+    public function student(): Student
     {
-        return auth()->user()?->can('viewSensitive', $this->student) ?? false;
-    }
+        if ($this->resolvedStudent instanceof Student && $this->resolvedStudent->id === $this->studentId) {
+            return $this->resolvedStudent;
+        }
 
-    /**
-     * Determine whether the signed-in user can view student attendance records.
-     */
-    #[Computed]
-    public function canViewAttendance(): bool
-    {
-        return auth()->user()?->can('viewAny', AttendanceSession::class) ?? false;
+        $schoolId = $this->school->id;
+
+        return $this->resolvedStudent = Student::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->select(['id', 'school_id', 'name', 'admission_no', 'status'])
+            ->with([
+                'enrollments' => static function ($query) use ($schoolId): void {
+                    $query->withoutGlobalScope(SchoolScope::class)
+                        ->where('school_id', $schoolId)
+                        ->with([
+                            'academicYear:id,school_id,name,starts_on,ends_on,is_current,closed_at',
+                            'section:id,school_id,class_id,academic_year_id,name',
+                            'section.schoolClass:id,school_id,name,sort_order',
+                        ]);
+                },
+            ])
+            ->findOrFail($this->studentId);
     }
 
     /**
@@ -662,9 +732,11 @@ class Show extends Component
         }
 
         return ConcessionType::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $this->school->id)
             ->active()
             ->orderBy('name')
-            ->get();
+            ->get(['id', 'school_id', 'name', 'kind', 'value']);
     }
 
     /**
@@ -680,77 +752,12 @@ class Show extends Component
         }
 
         return FeeHead::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $this->school->id)
             ->active()
             ->where('is_optional', true)
             ->ordered()
-            ->get();
-    }
-
-    /**
-     * Load the student profile selecting sensitive columns only when permitted by policy.
-     */
-    #[Computed]
-    public function student(): Student
-    {
-        $selectColumns = [
-            'id',
-            'school_id',
-            'admission_no',
-            'admission_date',
-            'name',
-            'date_of_birth',
-            'gender',
-            'nationality',
-            'mother_tongue',
-            'blood_group',
-            'address_line',
-            'city',
-            'state',
-            'pincode',
-            'previous_school',
-            'previous_tc_no',
-            'status',
-            'consent_recorded_at',
-            'consent_recorded_by',
-            'created_at',
-            'updated_at',
-        ];
-
-        if (auth()->user()?->can('viewSensitive', Student::class) ?? false) {
-            $selectColumns = array_merge($selectColumns, Student::VIEW_SENSITIVE_FIELDS);
-        }
-
-        return Student::query()
-            ->select($selectColumns)
-            ->with([
-                'consentRecordedBy:id,name',
-                'enrollments' => static function ($query): void {
-                    $query->with([
-                        'academicYear:id,school_id,name,starts_on,ends_on,is_current,closed_at',
-                        'section:id,school_id,class_id,academic_year_id,name',
-                        'section.schoolClass:id,school_id,name,sort_order',
-                    ]);
-                },
-                'studentGuardians' => static function ($query): void {
-                    $query->orderByDesc('is_primary')
-                        ->with([
-                            'guardian:id,school_id,name,mobile,email,occupation',
-                            'guardian.studentGuardians' => static function ($siblingLinkQuery): void {
-                                $siblingLinkQuery->with([
-                                    'student:id,school_id,admission_no,name',
-                                    'student.enrollments' => static function ($siblingEnrollmentQuery): void {
-                                        $siblingEnrollmentQuery->with([
-                                            'academicYear:id,school_id,is_current,starts_on',
-                                            'section:id,school_id,class_id,academic_year_id,name',
-                                            'section.schoolClass:id,school_id,name',
-                                        ]);
-                                    },
-                                ]);
-                            },
-                        ]);
-                },
-            ])
-            ->findOrFail($this->studentId);
+            ->get(['id', 'school_id', 'name', 'code', 'sort_order']);
     }
 
     /**
@@ -800,8 +807,12 @@ class Show extends Component
             return $empty;
         }
 
+        $schoolId = $this->school->id;
+
         /** @var Collection<int, FeeCharge> $charges */
         $charges = FeeCharge::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
             ->where('enrollment_id', $enrollment->id)
             ->with([
                 'feeHead:id,school_id,name,code,sort_order',
@@ -872,18 +883,24 @@ class Show extends Component
         }
 
         $concessions = EnrollmentConcession::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
             ->where('enrollment_id', $enrollment->id)
             ->with(['concessionType', 'approvedBy:id,name'])
             ->orderBy('created_at')
             ->get();
 
         $optionalHeads = EnrollmentOptionalHead::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
             ->where('enrollment_id', $enrollment->id)
             ->with('feeHead:id,school_id,name,code')
             ->orderBy('created_at')
             ->get();
 
         $receipts = FeeReceipt::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
             ->where('enrollment_id', $enrollment->id)
             ->with(['collectedBy:id,name', 'academicYear:id,name,closed_at'])
             ->orderByDesc('paid_on')
@@ -898,137 +915,6 @@ class Show extends Component
             'concessions' => $concessions,
             'optional_heads' => $optionalHeads,
             'receipts' => $receipts,
-        ];
-    }
-
-    /**
-     * Summarize the student's current-year attendance counts, weighted percentage, monthly percentages, and absences.
-     *
-     * @return array{academic_year_name: string|null, totals: array{present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int}, percentage: float|null, below_threshold: bool, months: list<array{month_key: string, month_label: string, present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int, percentage: float|null, missed_dates: list<array{date: string, status_label: string, short_label: string, status_value: string, remark: string|null}>}>}
-     */
-    #[Computed]
-    public function attendanceSummary(): array
-    {
-        $empty = [
-            'academic_year_name' => null,
-            'totals' => [
-                'present' => 0,
-                'absent' => 0,
-                'late' => 0,
-                'half_day' => 0,
-                'leave' => 0,
-                'days_marked' => 0,
-            ],
-            'percentage' => null,
-            'below_threshold' => false,
-            'months' => [],
-        ];
-
-        if (! $this->canViewAttendance) {
-            return $empty;
-        }
-
-        /** @var Enrollment|null $targetEnrollment */
-        $targetEnrollment = $this->student->enrollments
-            ->sortByDesc(static fn (Enrollment $row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))
-            ->first();
-
-        if (! $targetEnrollment instanceof Enrollment) {
-            return $empty;
-        }
-
-        $records = AttendanceRecord::query()
-            ->where('enrollment_id', $targetEnrollment->id)
-            ->orderBy('date')
-            ->get(['id', 'date', 'status', 'remark']);
-
-        $yearCounts = [
-            'present' => 0,
-            'absent' => 0,
-            'late' => 0,
-            'half_day' => 0,
-            'leave' => 0,
-        ];
-
-        /** @var array<string, array{month_key: string, month_label: string, present: int, absent: int, late: int, half_day: int, leave: int, missed_dates: list<array{date: string, status_label: string, short_label: string, status_value: string, remark: string|null}>}> $groupedMonths */
-        $groupedMonths = [];
-
-        foreach ($records as $record) {
-            $status = $record->status;
-            $statusKey = $status->value;
-            $yearCounts[$statusKey]++;
-
-            $monthKey = $record->date->format('Y-m');
-
-            if (! isset($groupedMonths[$monthKey])) {
-                $groupedMonths[$monthKey] = [
-                    'month_key' => $monthKey,
-                    'month_label' => $record->date->format('F Y'),
-                    'present' => 0,
-                    'absent' => 0,
-                    'late' => 0,
-                    'half_day' => 0,
-                    'leave' => 0,
-                    'missed_dates' => [],
-                ];
-            }
-
-            $groupedMonths[$monthKey][$statusKey]++;
-
-            if (in_array($status, [AttendanceStatus::Absent, AttendanceStatus::HalfDay, AttendanceStatus::Leave], true)) {
-                $groupedMonths[$monthKey]['missed_dates'][] = [
-                    'date' => $record->date->format('d/m/Y'),
-                    'status_label' => $status->label(),
-                    'short_label' => $status->shortLabel(),
-                    'status_value' => $status->value,
-                    'remark' => $record->remark,
-                ];
-            }
-        }
-
-        $daysMarked = $records->count();
-        $yearPercentage = AttendanceStatus::weightedPercentage(
-            $yearCounts['present'],
-            $yearCounts['absent'],
-            $yearCounts['late'],
-            $yearCounts['half_day'],
-            $yearCounts['leave'],
-        );
-
-        /** @var list<array{month_key: string, month_label: string, present: int, absent: int, late: int, half_day: int, leave: int, days_marked: int, percentage: float|null, missed_dates: list<array{date: string, status_label: string, short_label: string, status_value: string, remark: string|null}>}> $months */
-        $months = [];
-
-        foreach ($groupedMonths as $month) {
-            $monthDaysMarked = $month['present'] + $month['absent'] + $month['late'] + $month['half_day'] + $month['leave'];
-            $months[] = [
-                'month_key' => $month['month_key'],
-                'month_label' => $month['month_label'],
-                'present' => $month['present'],
-                'absent' => $month['absent'],
-                'late' => $month['late'],
-                'half_day' => $month['half_day'],
-                'leave' => $month['leave'],
-                'days_marked' => $monthDaysMarked,
-                'percentage' => AttendanceStatus::weightedPercentage(
-                    $month['present'],
-                    $month['absent'],
-                    $month['late'],
-                    $month['half_day'],
-                    $month['leave'],
-                ),
-                'missed_dates' => $month['missed_dates'],
-            ];
-        }
-
-        return [
-            'academic_year_name' => $targetEnrollment->academicYear->name,
-            'totals' => [
-                ...$yearCounts,
-                'days_marked' => $daysMarked,
-            ],
-            'percentage' => $yearPercentage,
-            'below_threshold' => $yearPercentage !== null && $yearPercentage < AttendanceStatus::MINIMUM_PERCENTAGE,
-            'months' => $months,
         ];
     }
 
@@ -1084,8 +970,12 @@ class Show extends Component
             return $empty;
         }
 
+        $schoolId = $this->school->id;
+
         /** @var Collection<int, FeeInstallment> $yearInstallments */
         $yearInstallments = FeeInstallment::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
             ->where('academic_year_id', $enrollment->academic_year_id)
             ->ordered()
             ->get();
@@ -1111,12 +1001,15 @@ class Show extends Component
         }
 
         $structureTotalPaise = null;
+        $feeHeadId = is_string($this->optionalFeeHeadId) ? trim($this->optionalFeeHeadId) : '';
 
-        if ($this->optionalFeeHeadId !== '' && Str::isUlid($this->optionalFeeHeadId)) {
+        if ($feeHeadId !== '' && Str::isUlid($feeHeadId)) {
             $structureAmountsByInst = FeeStructureLine::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->where('academic_year_id', $enrollment->academic_year_id)
                 ->where('class_id', $enrollment->section->class_id)
-                ->where('fee_head_id', $this->optionalFeeHeadId)
+                ->where('fee_head_id', $feeHeadId)
                 ->pluck('amount_paise', 'fee_installment_id');
 
             if ($structureAmountsByInst->isNotEmpty()) {
@@ -1138,7 +1031,7 @@ class Show extends Component
         }
 
         $count = count($eligibleInstallments);
-        $rawOverride = trim($this->optionalOverrideInput);
+        $rawOverride = is_string($this->optionalOverrideInput) ? trim($this->optionalOverrideInput) : '';
 
         if ($rawOverride === '') {
             return [
@@ -1172,35 +1065,57 @@ class Show extends Component
     }
 
     /**
-     * Render the student profile view.
+     * Render the Fees tab view.
      */
     public function render(): View
     {
-        return view('livewire.students.show');
+        return view('livewire.students.show.fees');
     }
 
     /**
-     * Restrict receipt cancellation lookup to receipts belonging to the displayed student.
-     *
-     * @throws ModelNotFoundException<FeeReceipt>
+     * Authorize receipt cancellation before querying to avoid 404 existence oracles across schools/students.
      */
     protected function findCancellableReceiptOrFail(mixed $receiptId): FeeReceipt
     {
-        if (! is_string($receiptId) || ! Str::isUlid($receiptId)) {
-            throw (new ModelNotFoundException)->setModel(FeeReceipt::class, [$receiptId]);
+        $this->authorize('cancel', FeeReceipt::class);
+
+        $trimmedId = is_string($receiptId) ? trim($receiptId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
         }
 
+        $schoolId = $this->school->id;
+
         return FeeReceipt::query()
-            ->whereHas('enrollment', fn ($query) => $query->where('student_id', $this->studentId))
-            ->findOrFail($receiptId);
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->whereHas('enrollment', fn ($query) => $query->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
+                ->where('student_id', $this->studentId))
+            ->findOrFail($trimmedId);
     }
 
     /**
-     * Refresh the fee ledger after a receipt is cancelled from the student profile screen.
+     * Refresh the fee ledger after a receipt is cancelled from the student Fees tab.
      */
     protected function afterReceiptCancelled(CancelFeeReceiptResult $result): void
     {
         unset($this->feeLedger);
+    }
+
+    /**
+     * Resolve the authenticated user instance or abort.
+     */
+    private function actor(): User
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        return $actor;
     }
 
     /**
@@ -1214,8 +1129,10 @@ class Show extends Component
             return null;
         }
 
-        if ($this->selectedFeeEnrollmentId !== '') {
-            $matched = $enrollments->firstWhere('id', $this->selectedFeeEnrollmentId);
+        $selectedId = is_string($this->selectedFeeEnrollmentId) ? trim($this->selectedFeeEnrollmentId) : '';
+
+        if ($selectedId !== '' && Str::isUlid($selectedId)) {
+            $matched = $enrollments->firstWhere('id', $selectedId);
 
             if ($matched instanceof Enrollment) {
                 return $matched;
@@ -1228,18 +1145,42 @@ class Show extends Component
     }
 
     /**
-     * Resolve a fee charge belonging to the displayed student or fail with 404.
-     *
-     * @throws ModelNotFoundException<FeeCharge>
+     * Resolve a fee charge belonging to the displayed student inside the current school or fail cleanly with 404.
      */
     private function findStudentChargeOrFail(mixed $chargeId): FeeCharge
     {
-        if (! is_string($chargeId) || ! Str::isUlid($chargeId)) {
-            throw (new ModelNotFoundException)->setModel(FeeCharge::class, [$chargeId]);
+        $trimmedId = is_string($chargeId) ? trim($chargeId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
         }
 
+        $schoolId = $this->school->id;
+
         return FeeCharge::query()
-            ->whereHas('enrollment', fn ($query) => $query->where('student_id', $this->studentId))
-            ->findOrFail($chargeId);
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->whereHas('enrollment', fn ($query) => $query->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
+                ->where('student_id', $this->studentId))
+            ->findOrFail($trimmedId);
+    }
+
+    /**
+     * Remap action validation exception field names onto component property keys cleanly.
+     *
+     * @param  array<string, string>  $fieldMap
+     *
+     * @throws ValidationException
+     */
+    private function rethrowMappedValidation(ValidationException $exception, array $fieldMap): never
+    {
+        $mapped = [];
+
+        foreach ($exception->errors() as $key => $messages) {
+            $mapped[$fieldMap[$key] ?? $key] = $messages;
+        }
+
+        throw ValidationException::withMessages($mapped);
     }
 }

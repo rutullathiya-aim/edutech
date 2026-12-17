@@ -11,7 +11,7 @@ use App\Enums\PaymentMode;
 use App\Enums\SchoolRole;
 use App\Events\FeePaymentReceived;
 use App\Livewire\Fees\Collect as FeesCollect;
-use App\Livewire\Students\Show as StudentShow;
+use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\Enrollment;

@@ -5,7 +5,7 @@ use App\Enums\AttendanceStatus;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Livewire\Attendance\Index as AttendanceIndex;
-use App\Livewire\Students\Show as StudentShow;
+use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\Holiday;

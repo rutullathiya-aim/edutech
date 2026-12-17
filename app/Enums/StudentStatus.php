@@ -19,4 +19,16 @@ enum StudentStatus: string
             self::PassedOut => __('Passed out'),
         };
     }
+
+    /**
+     * Get the Flux badge color representing this student status.
+     */
+    public function badgeColor(): string
+    {
+        return match ($this) {
+            self::Active => 'green',
+            self::PassedOut => 'sky',
+            self::Left => 'zinc',
+        };
+    }
 }

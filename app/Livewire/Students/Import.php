@@ -12,8 +12,10 @@ use App\Actions\Students\Import\ValidateStudentImport;
 use App\Livewire\Students\Concerns\InteractsWithStudentScreens;
 use App\Models\AcademicYear;
 use App\Models\School;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\User;
+use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
@@ -51,9 +53,9 @@ class Import extends Component
 
     public ?TemporaryUploadedFile $file = null;
 
-    public string $academic_year_id = '';
+    public mixed $academic_year_id = '';
 
-    public bool $consent_confirmed = false;
+    public mixed $consent_confirmed = false;
 
     #[Locked]
     public bool $hasDryRun = false;
@@ -86,6 +88,10 @@ class Import extends Component
      */
     public function boot(): void
     {
+        if ($schoolId = CurrentSchool::id()) {
+            setPermissionsTeamId($schoolId);
+        }
+
         $this->authorize('import', Student::class);
     }
 
@@ -111,10 +117,13 @@ class Import extends Component
     }
 
     /**
-     * Reset previous dry-run summary whenever the target academic year changes.
+     * Normalize year selection and reset previous dry-run summary whenever the target academic year changes.
      */
     public function updatedAcademicYearId(): void
     {
+        $this->academic_year_id = is_string($this->academic_year_id) && Str::isUlid(trim($this->academic_year_id))
+            ? trim($this->academic_year_id)
+            : '';
         $this->resetDryRunState();
         $this->resetValidation('academic_year_id');
     }
@@ -134,8 +143,8 @@ class Import extends Component
     {
         $this->authorize('import', Student::class);
 
-        $yearId = $this->academic_year_id !== '' && Str::isUlid($this->academic_year_id)
-            ? $this->academic_year_id
+        $yearId = is_string($this->academic_year_id) && Str::isUlid(trim($this->academic_year_id))
+            ? trim($this->academic_year_id)
             : null;
 
         return $templateBuilder->toDownloadResponse($this->actor(), $yearId);
@@ -219,7 +228,7 @@ class Import extends Component
             academicYearId: $academicYear->id,
             filePath: $filePath,
             extension: $extension,
-            consentConfirmed: $this->consent_confirmed,
+            consentConfirmed: (bool) filter_var($this->consent_confirmed, FILTER_VALIDATE_BOOLEAN),
             parsed: $parsed,
         );
 
@@ -255,6 +264,7 @@ class Import extends Component
     public function openAcademicYears(): Collection
     {
         return AcademicYear::query()
+            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current', 'closed_at'])
             ->whereNull('closed_at')
             ->orderByDesc('is_current')
             ->orderByDesc('starts_on')
@@ -328,8 +338,18 @@ class Import extends Component
 
         $this->validate($rules);
 
+        $academicYearId = is_string($this->academic_year_id) ? trim($this->academic_year_id) : '';
+
+        if (! Str::isUlid($academicYearId)) {
+            throw ValidationException::withMessages([
+                'academic_year_id' => __('The selected academic year is invalid.'),
+            ]);
+        }
+
         $academicYear = AcademicYear::query()
-            ->whereKey($this->academic_year_id)
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $school->id)
+            ->whereKey($academicYearId)
             ->firstOrFail();
 
         if ($academicYear->isClosed()) {

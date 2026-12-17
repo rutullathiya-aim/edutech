@@ -3,20 +3,19 @@
 namespace App\Actions\Students;
 
 use App\Actions\Students\Concerns\InteractsWithStudentRecords;
-use App\Concerns\StudentValidationRules;
+use App\Actions\Students\Concerns\ValidatesStudentPayload;
 use App\Models\Guardian;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class AttachGuardian
 {
-    use InteractsWithStudentRecords, StudentValidationRules;
+    use InteractsWithStudentRecords, ValidatesStudentPayload;
 
     /**
      * Link an existing guardian or create and link a new guardian to a student within the current school.
@@ -28,15 +27,13 @@ class AttachGuardian
         $school = CurrentSchool::getOrFail();
 
         $this->ensureStudentBelongsToSchool($student, $school->id);
-        Gate::forUser($actor)->authorize('update', $student);
+        $this->authorizeForSchool($actor, $school->id, 'update', $student);
 
-        $normalized = $this->normalizeGuardianData($data);
+        $normalized = $this->normalizeGuardianInput($data);
 
-        return DB::transaction(function () use ($actor, $student, $school, $normalized): StudentGuardian {
+        return $this->transactionWithBackoff(function () use ($actor, $student, $school, $normalized): StudentGuardian {
             $lockedSchool = $this->lockSchool($school->id);
-            $this->ensureActiveMember($actor, $lockedSchool->id);
-
-            $lockedStudent = $this->lockAndAuthorizeStudent($actor, $student);
+            $lockedStudent = $this->lockAndAuthorizeStudent($actor, $lockedSchool->id, $student);
 
             $validated = Validator::make(
                 $normalized,
@@ -47,6 +44,7 @@ class AttachGuardian
 
             $lockedGuardian = is_string($guardianId) && $guardianId !== ''
                 ? Guardian::query()
+                    ->withoutGlobalScope(SchoolScope::class)
                     ->where('school_id', $lockedSchool->id)
                     ->whereKey($guardianId)
                     ->lockForUpdate()
@@ -54,6 +52,8 @@ class AttachGuardian
                 : null;
 
             $existingLinks = StudentGuardian::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $lockedSchool->id)
                 ->where('student_id', $lockedStudent->id)
                 ->orderBy('id')
                 ->lockForUpdate()
@@ -98,6 +98,8 @@ class AttachGuardian
 
             $existingHasMobile = $existingLinks->isNotEmpty()
                 && Guardian::query()
+                    ->withoutGlobalScope(SchoolScope::class)
+                    ->where('school_id', $lockedSchool->id)
                     ->whereIn('id', $existingLinks->pluck('guardian_id')->all())
                     ->whereNotNull('mobile')
                     ->exists();
@@ -120,6 +122,6 @@ class AttachGuardian
                 'relationship' => $validated['relationship'],
                 'is_primary' => $isPrimary,
             ])->load('guardian');
-        }, self::TRANSACTION_ATTEMPTS);
+        });
     }
 }

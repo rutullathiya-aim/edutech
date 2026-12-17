@@ -12,6 +12,7 @@ use App\Enums\StudentStatus;
 use App\Models\AcademicYear;
 use App\Models\Guardian;
 use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
@@ -64,7 +65,7 @@ class ImportStudents
     ): StudentImportResult {
         $school = CurrentSchool::getOrFail();
 
-        Gate::forUser($actor)->authorize('import', Student::class);
+        $this->authorizeForSchool($actor, $school->id, 'import', Student::class);
 
         if (! $consentConfirmed) {
             throw ValidationException::withMessages([
@@ -89,13 +90,12 @@ class ImportStudents
         $parsed ??= $this->parser->handle($actor, $filePath, $extension);
 
         try {
-            $result = DB::transaction(function () use ($actor, $school, $academicYearId, $parsed): StudentImportResult {
+            $result = $this->transactionWithBackoff(function () use ($actor, $school, $academicYearId, $parsed): StudentImportResult {
                 $lockedSchool = $this->lockSchool($school->id);
-                $this->ensureActiveMember($actor, $lockedSchool->id);
-
-                Gate::forUser($actor)->authorize('import', Student::class);
+                $this->authorizeLockedActor($actor, $lockedSchool->id, 'import', Student::class);
 
                 $lockedYear = AcademicYear::query()
+                    ->withoutGlobalScope(SchoolScope::class)
                     ->where('school_id', $lockedSchool->id)
                     ->whereKey($academicYearId)
                     ->lockForUpdate()
@@ -115,7 +115,7 @@ class ImportStudents
                     ]);
                 }
 
-                $this->lockTargetStructure($validation);
+                $this->lockTargetStructure($lockedSchool->id, $validation);
 
                 $now = now()->format('Y-m-d H:i:s');
                 $studentInserts = [];
@@ -125,7 +125,7 @@ class ImportStudents
                 $sessionGuardianIds = [];
                 $guardiansCreatedCount = 0;
                 $guardiansReusedCount = 0;
-                $canViewSensitive = $actor->can('viewSensitive', Student::class);
+                $canViewSensitive = Gate::forUser($actor)->allows('viewSensitive', Student::class);
 
                 foreach ($validation->preparedRows as $preparedRow) {
                     $studentId = strtolower((string) Str::ulid());
@@ -247,7 +247,7 @@ class ImportStudents
                     guardiansCreatedCount: $guardiansCreatedCount,
                     guardiansReusedCount: $guardiansReusedCount,
                 );
-            }, self::TRANSACTION_ATTEMPTS);
+            });
         } catch (QueryException $exception) {
             throw ValidationException::withMessages([
                 'file' => $this->friendlyConstraintMessage($exception),
@@ -268,7 +268,7 @@ class ImportStudents
     /**
      * Lock referenced sections, classes, and existing guardians inside the transaction before writing.
      */
-    private function lockTargetStructure(StudentImportValidationResult $validation): void
+    private function lockTargetStructure(string $schoolId, StudentImportValidationResult $validation): void
     {
         $sectionIds = array_values(array_unique(array_map(
             static fn (array $row): string => $row['section_id'],
@@ -290,6 +290,8 @@ class ImportStudents
 
         foreach (array_chunk($sectionIds, self::LOCK_CHUNK_SIZE) as $chunk) {
             $sections = Section::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->whereIn('id', $chunk)
                 ->orderBy('id')
                 ->lockForUpdate()
@@ -303,6 +305,8 @@ class ImportStudents
 
             $classIds = $sections->pluck('class_id')->unique()->sort()->values()->all();
             $hasInactiveClass = SchoolClass::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->whereIn('id', $classIds)
                 ->where('status', SchoolClassStatus::Inactive->value)
                 ->orderBy('id')
@@ -318,6 +322,8 @@ class ImportStudents
 
         foreach (array_chunk(array_keys($existingGuardianIds), self::LOCK_CHUNK_SIZE) as $chunk) {
             $lockedCount = Guardian::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->whereIn('id', $chunk)
                 ->orderBy('id')
                 ->lockForUpdate()

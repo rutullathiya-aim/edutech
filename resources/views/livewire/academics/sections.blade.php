@@ -119,7 +119,10 @@
                         <flux:table.cell>
                             <div class="flex flex-wrap items-center gap-2">
                                 @if ($section->classTeacher !== null)
-                                    <flux:profile :name="$section->classTeacher->name" :chevron="false" class="pointer-events-none !p-0" />
+                                    <div class="flex items-center gap-2.5">
+                                        <flux:avatar size="sm" :src="$section->classTeacher->avatarUrl()" :name="$section->classTeacher->name" color="auto" />
+                                        <span>{{ $section->classTeacher->name }}</span>
+                                    </div>
                                 @else
                                     <flux:text variant="subtle" inline>—</flux:text>
                                 @endif

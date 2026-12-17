@@ -1,11 +1,11 @@
 <flux:dropdown position="bottom" align="end">
     <flux:profile
+        :avatar="auth()->user()->avatarUrl()"
         :initials="auth()->user()->initials()"
         icon:trailing="chevron-down"
         data-test="user-menu-button"
         :name="auth()->user()->name"
         avatar:color="auto"
-        circle
         class="max-sm:[&>span]:hidden"
     />
 

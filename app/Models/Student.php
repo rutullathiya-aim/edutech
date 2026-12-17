@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Str;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -354,6 +355,49 @@ class Student extends Model
         return $this->belongsToMany(Guardian::class, 'student_guardian')
             ->withPivot(['id', 'school_id', 'relationship', 'is_primary'])
             ->withTimestamps();
+    }
+
+    /**
+     * Get the student's initials for avatar placeholders.
+     */
+    public function initials(): string
+    {
+        $initials = Str::initials($this->name, true);
+
+        return Str::length($initials) > 1
+            ? Str::substr($initials, 0, 1).Str::substr($initials, -1)
+            : $initials;
+    }
+
+    /**
+     * Format the student's structured address into a readable single-line summary.
+     */
+    public function fullAddress(): ?string
+    {
+        $parts = array_values(array_filter([
+            $this->address_line,
+            $this->city,
+            $this->state?->value,
+            $this->pincode,
+        ], static fn (mixed $part): bool => is_string($part) && trim($part) !== ''));
+
+        return $parts !== [] ? implode(', ', $parts) : null;
+    }
+
+    /**
+     * Build a deterministic optimistic-concurrency version token for this student record.
+     */
+    public function versionToken(): string
+    {
+        return hash('sha256', implode('|', [
+            (string) ($this->getKey() ?? ''),
+            (string) $this->school_id,
+            $this->admission_no,
+            $this->admission_date->format('Y-m-d'),
+            $this->name,
+            $this->status->value,
+            $this->updated_at?->format('U.u') ?? '',
+        ]));
     }
 
     /**

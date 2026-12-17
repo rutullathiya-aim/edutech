@@ -182,7 +182,7 @@ nav[aria-label="Pagination Navigation"] :is(a, button):active {
 
 /* ==========  Card Css ========== */
 [data-flux-card] {
-    @apply flex flex-col gap-6 p-5;
+    @apply flex flex-col p-5;
 }
 
 /* ==========  Modal Css ========== */

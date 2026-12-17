@@ -4,22 +4,23 @@ namespace App\Livewire\Students;
 
 use App\Actions\Students\AdmitStudent;
 use App\Actions\Students\SuggestAdmissionNumber;
-use App\Enums\Gender;
 use App\Enums\GuardianRelationship;
+use App\Livewire\Forms\StudentForm;
 use App\Livewire\Students\Concerns\InteractsWithStudentScreens;
 use App\Models\AcademicYear;
 use App\Models\Guardian;
 use App\Models\School;
 use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
-use App\Support\IndianDate;
+use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -50,64 +51,32 @@ class Create extends Component
     #[Locked]
     public array $linkedGuardianLabels = [];
 
-    public string $admission_no = '';
+    public StudentForm $form;
 
-    public string $admission_date = '';
+    public mixed $academic_year_id = '';
 
-    public string $name = '';
+    public mixed $class_id = '';
 
-    public string $date_of_birth = '';
+    public mixed $section_id = '';
 
-    public string $gender = Gender::Male->value;
-
-    public string $nationality = 'Indian';
-
-    public string $mother_tongue = '';
-
-    public string $blood_group = '';
-
-    public string $academic_year_id = '';
-
-    public string $class_id = '';
-
-    public string $section_id = '';
-
-    public string $roll_number = '';
+    public mixed $roll_number = '';
 
     /**
      * @var list<array{name: string, mobile: string, email: string, occupation: string, relationship: string, is_primary: bool}>
      */
     public array $guardians = [];
 
-    public string $address_line = '';
-
-    public string $city = '';
-
-    public string $state = '';
-
-    public string $pincode = '';
-
-    public string $previous_school = '';
-
-    public string $previous_tc_no = '';
-
-    public string $social_category = '';
-
-    public string $religion = '';
-
-    public string $apaar_id = '';
-
-    public string $pen = '';
-
-    public string $aadhaar_last4 = '';
-
-    public bool $consent_confirmed = false;
+    public mixed $consent_confirmed = false;
 
     /**
      * Re-authorize student admission access on every Livewire request.
      */
     public function boot(): void
     {
+        if ($schoolId = CurrentSchool::id()) {
+            setPermissionsTeamId($schoolId);
+        }
+
         $this->authorize('create', Student::class);
     }
 
@@ -122,8 +91,10 @@ class Create extends Component
             abort(403);
         }
 
-        $this->admission_no = $suggestAdmissionNumber->handle($actor) ?? '';
-        $this->admission_date = now(IndianDate::TIMEZONE)->format('d/m/Y');
+        $this->form->fillDefaults(
+            suggestedAdmissionNo: $suggestAdmissionNumber->handle($actor) ?? '',
+            defaultAdmissionDate: $this->school->today()->format('d/m/Y'),
+        );
 
         $openYears = $this->openAcademicYears;
         $defaultYear = $openYears->firstWhere('is_current', true) ?? $openYears->first();
@@ -144,19 +115,25 @@ class Create extends Component
     }
 
     /**
-     * Reset section selection when the academic year changes.
+     * Normalize year selection and reset section selection when the academic year changes.
      */
     public function updatedAcademicYearId(): void
     {
+        $this->academic_year_id = is_string($this->academic_year_id) && Str::isUlid(trim($this->academic_year_id))
+            ? trim($this->academic_year_id)
+            : '';
         $this->section_id = '';
         unset($this->sections);
     }
 
     /**
-     * Reset section selection when the class changes.
+     * Normalize class selection and reset section selection when the class changes.
      */
     public function updatedClassId(): void
     {
+        $this->class_id = is_string($this->class_id) && Str::isUlid(trim($this->class_id))
+            ? trim($this->class_id)
+            : '';
         $this->section_id = '';
         unset($this->sections);
     }
@@ -236,8 +213,6 @@ class Create extends Component
 
     /**
      * Link an existing school guardian (re-fetched via school scope) onto the specified guardian row.
-     *
-     * @throws ModelNotFoundException<Guardian>
      */
     public function linkSiblingGuardian(mixed $index, mixed $guardianId): void
     {
@@ -247,13 +222,16 @@ class Create extends Component
             return;
         }
 
-        if (! is_string($guardianId) || ! Str::isUlid($guardianId)) {
-            throw (new ModelNotFoundException)->setModel(Guardian::class, [$guardianId]);
+        $trimmedId = is_string($guardianId) ? trim($guardianId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
         }
 
         $guardian = Guardian::query()
+            ->withoutGlobalScope(SchoolScope::class)
             ->where('school_id', $this->school->id)
-            ->whereKey($guardianId)
+            ->whereKey($trimmedId)
             ->firstOrFail();
 
         $linkedIds = $this->linkedGuardianIds;
@@ -307,33 +285,13 @@ class Create extends Component
             abort(403);
         }
 
-        $admissionDate = $this->parseUiDateOrFail('admission_date', $this->admission_date);
-        $dateOfBirth = $this->parseUiDateOrFail('date_of_birth', $this->date_of_birth);
+        $this->resetValidation();
+        $this->form->resetValidation();
 
-        $studentPayload = [
-            'admission_no' => $this->admission_no,
-            'admission_date' => $admissionDate,
-            'name' => $this->name,
-            'date_of_birth' => $dateOfBirth,
-            'gender' => $this->gender,
-            'nationality' => $this->nationality,
-            'mother_tongue' => $this->mother_tongue,
-            'blood_group' => $this->blood_group,
-            'address_line' => $this->address_line,
-            'city' => $this->city,
-            'state' => $this->state,
-            'pincode' => $this->pincode,
-            'previous_school' => $this->previous_school,
-            'previous_tc_no' => $this->previous_tc_no,
-        ];
+        $admissionDate = $this->parseUiDateOrFail('form.admission_date', $this->form->admission_date);
+        $dateOfBirth = $this->parseUiDateOrFail('form.date_of_birth', $this->form->date_of_birth);
 
-        if ($this->canViewSensitive) {
-            $studentPayload['social_category'] = $this->social_category;
-            $studentPayload['religion'] = $this->religion;
-            $studentPayload['apaar_id'] = $this->apaar_id;
-            $studentPayload['pen'] = $this->pen;
-            $studentPayload['aadhaar_last4'] = $this->aadhaar_last4;
-        }
+        $studentPayload = $this->form->profilePayload($admissionDate, $dateOfBirth, $this->canViewSensitive);
 
         $guardiansPayload = [];
 
@@ -349,26 +307,36 @@ class Create extends Component
             ];
         }
 
-        $selectedYear = $this->academic_year_id !== '' && Str::isUlid($this->academic_year_id)
-            ? AcademicYear::query()->find($this->academic_year_id)
+        $academicYearId = is_string($this->academic_year_id) ? trim($this->academic_year_id) : '';
+        $selectedYear = $academicYearId !== '' && Str::isUlid($academicYearId)
+            ? AcademicYear::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $this->school->id)
+                ->find($academicYearId)
             : null;
         $enrolledOn = $selectedYear instanceof AcademicYear
             ? $selectedYear->resolveEnrollmentDate($admissionDate)->toDateString()
             : $admissionDate;
 
-        $student = $admitStudent->handle(
-            $actor,
-            $studentPayload,
-            $guardiansPayload,
-            [
-                'academic_year_id' => $this->academic_year_id,
-                'class_id' => $this->class_id,
-                'section_id' => $this->section_id,
-                'roll_number' => $this->roll_number,
-                'enrolled_on' => $enrolledOn,
-            ],
-            $this->consent_confirmed,
-        );
+        try {
+            $student = $admitStudent->handle(
+                $actor,
+                $studentPayload,
+                $guardiansPayload,
+                [
+                    'academic_year_id' => $academicYearId,
+                    'class_id' => is_string($this->class_id) ? trim($this->class_id) : '',
+                    'section_id' => is_string($this->section_id) ? trim($this->section_id) : '',
+                    'roll_number' => $this->roll_number,
+                    'enrolled_on' => $enrolledOn,
+                ],
+                (bool) filter_var($this->consent_confirmed, FILTER_VALIDATE_BOOLEAN),
+            );
+        } catch (ValidationException $exception) {
+            $this->applyAdmitValidationException($exception);
+
+            return;
+        }
 
         Flux::toast(variant: 'success', text: __('Student admitted cleanly.'));
 
@@ -379,7 +347,7 @@ class Create extends Component
     }
 
     /**
-     * Get open (non-closed) academic years for enrollment placement.
+     * Get open (non-closed) academic years for enrollment placement with minimal columns.
      *
      * @return Collection<int, AcademicYear>
      */
@@ -387,6 +355,7 @@ class Create extends Component
     public function openAcademicYears(): Collection
     {
         return AcademicYear::query()
+            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current', 'closed_at'])
             ->whereNull('closed_at')
             ->orderByDesc('is_current')
             ->orderByDesc('starts_on')
@@ -394,25 +363,24 @@ class Create extends Component
     }
 
     /**
-     * Get sections matching the selected open academic year and active class.
+     * Get sections matching the selected open academic year and active class with minimal columns.
      *
      * @return Collection<int, Section>
      */
     #[Computed]
     public function sections(): Collection
     {
-        if (
-            $this->academic_year_id === ''
-            || $this->class_id === ''
-            || ! Str::isUlid($this->academic_year_id)
-            || ! Str::isUlid($this->class_id)
-        ) {
+        $yearId = is_string($this->academic_year_id) ? trim($this->academic_year_id) : '';
+        $classId = is_string($this->class_id) ? trim($this->class_id) : '';
+
+        if ($yearId === '' || $classId === '' || ! Str::isUlid($yearId) || ! Str::isUlid($classId)) {
             return new Collection;
         }
 
         return Section::query()
-            ->where('academic_year_id', $this->academic_year_id)
-            ->where('class_id', $this->class_id)
+            ->select(['id', 'school_id', 'academic_year_id', 'class_id', 'name'])
+            ->where('academic_year_id', $yearId)
+            ->where('class_id', $classId)
             ->orderBy('name')
             ->get();
     }
@@ -446,5 +414,26 @@ class Create extends Component
     public function render(): View
     {
         return view('livewire.students.create');
+    }
+
+    /**
+     * Route action validation errors cleanly onto either the nested StudentForm or root placement/guardian fields.
+     */
+    private function applyAdmitValidationException(ValidationException $exception): void
+    {
+        $this->resetValidation();
+        $this->form->resetValidation();
+
+        foreach ($exception->errors() as $field => $messages) {
+            $isProfileField = in_array($field, StudentForm::PROFILE_FIELDS, true);
+
+            foreach ($messages as $message) {
+                if ($isProfileField) {
+                    $this->form->addError($field, $message);
+                } else {
+                    $this->addError($field, $message);
+                }
+            }
+        }
     }
 }

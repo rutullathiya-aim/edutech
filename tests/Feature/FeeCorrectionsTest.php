@@ -22,7 +22,8 @@ use App\Enums\StudentStatus;
 use App\Livewire\Fees\Collect as FeesCollect;
 use App\Livewire\Fees\Setup as FeesSetup;
 use App\Livewire\Students\Edit as StudentEdit;
-use App\Livewire\Students\Show as StudentShow;
+use App\Livewire\Students\Show\Fees as StudentShowFees;
+use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\ConcessionType;
@@ -614,6 +615,10 @@ test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, 
     Livewire::actingAs($admin)
         ->test(StudentShow::class, ['student' => $student])
         ->call('setTab', 'fees')
+        ->assertSee('data-test="fee-ledger-groups"', false);
+
+    Livewire::actingAs($admin)
+        ->test(StudentShowFees::class, ['student' => $student])
         ->call('openManualChargeModal')
         ->set('manualFeeHeadId', $tuition->id)
         ->set('manualAmountInput', '250.00')

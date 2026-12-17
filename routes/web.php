@@ -20,7 +20,7 @@ use App\Livewire\Students\Create as StudentsCreate;
 use App\Livewire\Students\Edit as StudentsEdit;
 use App\Livewire\Students\Import as StudentsImport;
 use App\Livewire\Students\Index as StudentsIndex;
-use App\Livewire\Students\Show as StudentsShow;
+use App\Livewire\Students\Show\Index as StudentsShow;
 use App\Models\AttendanceSession;
 use App\Models\FeeHead;
 use App\Models\FeeReceipt;

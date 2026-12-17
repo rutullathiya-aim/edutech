@@ -3,14 +3,14 @@
 namespace App\Actions\Students;
 
 use App\Actions\Students\Concerns\InteractsWithStudentRecords;
+use App\Models\AcademicYear;
 use App\Models\Enrollment;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -38,20 +38,28 @@ class ChangeSection
             throw (new ModelNotFoundException)->setModel(Section::class, [$section->id]);
         }
 
-        Gate::forUser($actor)->authorize('update', $enrollment);
+        $this->authorizeForSchool($actor, $school->id, 'update', $enrollment);
 
         try {
-            return DB::transaction(function () use ($actor, $school, $enrollment, $section, $rollNumber): Enrollment {
+            return $this->transactionWithBackoff(function () use ($actor, $school, $enrollment, $section, $rollNumber): Enrollment {
                 $lockedSchool = $this->lockSchool($school->id);
-                $this->ensureActiveMember($actor, $lockedSchool->id);
+
+                $lockedAcademicYear = AcademicYear::query()
+                    ->withoutGlobalScope(SchoolScope::class)
+                    ->where('school_id', $lockedSchool->id)
+                    ->whereKey($enrollment->academic_year_id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
                 $lockedEnrollment = Enrollment::query()
+                    ->withoutGlobalScope(SchoolScope::class)
                     ->where('school_id', $lockedSchool->id)
+                    ->where('academic_year_id', $lockedAcademicYear->id)
                     ->whereKey($enrollment->id)
                     ->lockForUpdate()
                     ->firstOrFail();
 
-                Gate::forUser($actor)->authorize('update', $lockedEnrollment);
+                $this->authorizeLockedActor($actor, $lockedSchool->id, 'update', $lockedEnrollment);
 
                 if (! $lockedEnrollment->isActive()) {
                     throw ValidationException::withMessages([
@@ -59,20 +67,22 @@ class ChangeSection
                     ]);
                 }
 
-                $lockedTargetSection = Section::query()
+                $targetSection = Section::query()
+                    ->withoutGlobalScope(SchoolScope::class)
                     ->where('school_id', $lockedSchool->id)
                     ->whereKey($section->id)
                     ->firstOrFail();
 
-                if ($lockedTargetSection->academic_year_id !== $lockedEnrollment->academic_year_id) {
+                if ($targetSection->academic_year_id !== $lockedAcademicYear->id) {
                     throw ValidationException::withMessages([
                         'section_id' => __('Cannot move an enrollment to a section in a different academic year.'),
                     ]);
                 }
 
-                $lockedSection = $this->lockAndVerifyEnrollableSection(
-                    $lockedEnrollment->academic_year_id,
-                    $lockedTargetSection->id,
+                $lockedSection = $this->lockAndVerifySectionWithinLockedYear(
+                    $lockedSchool->id,
+                    $lockedAcademicYear,
+                    $targetSection->id,
                 );
 
                 Validator::make(
@@ -85,7 +95,7 @@ class ChangeSection
                             'min:1',
                             'max:65535',
                             Rule::unique(Enrollment::class, 'roll_number')
-                                ->where(fn ($query) => $query
+                                ->where(static fn ($query) => $query
                                     ->where('school_id', $lockedSchool->id)
                                     ->where('section_id', $lockedSection->id))
                                 ->ignore($lockedEnrollment->id),
@@ -101,7 +111,7 @@ class ChangeSection
                 }
 
                 return $lockedEnrollment->refresh();
-            }, self::TRANSACTION_ATTEMPTS);
+            });
         } catch (QueryException $exception) {
             $this->rethrowFriendlyStudentConstraintException($actor, $exception, '');
         }

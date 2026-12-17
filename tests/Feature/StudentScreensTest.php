@@ -21,7 +21,8 @@ use App\Enums\StudentStatus;
 use App\Livewire\Students\Create as StudentsCreate;
 use App\Livewire\Students\Edit as StudentsEdit;
 use App\Livewire\Students\Index as StudentsIndex;
-use App\Livewire\Students\Show as StudentsShow;
+use App\Livewire\Students\Show\Fees as StudentsShowFees;
+use App\Livewire\Students\Show\Index as StudentsShow;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\Guardian;
@@ -293,10 +294,10 @@ test('cross-school student, guardian, and section IDs are rejected across routes
     // Forged section_id from School B fails scoped placement validation on Create.
     Livewire::actingAs($ownerA)
         ->test(StudentsCreate::class)
-        ->set('admission_no', 'SPS-9991')
-        ->set('admission_date', '01/04/2026')
-        ->set('name', 'Test Child')
-        ->set('date_of_birth', '05/06/2015')
+        ->set('form.admission_no', 'SPS-9991')
+        ->set('form.admission_date', '01/04/2026')
+        ->set('form.name', 'Test Child')
+        ->set('form.date_of_birth', '05/06/2015')
         ->set('academic_year_id', $seededA['year']->id)
         ->set('class_id', $seededA['schoolClass']->id)
         ->set('section_id', $seededB['section']->id)
@@ -334,20 +335,20 @@ test('admission screen prefills suggestion, parses dd/mm/yyyy strictly, links si
     // Invalid calendar date or mm/dd overflow rejected cleanly.
     Livewire::actingAs($owner)
         ->test(StudentsCreate::class)
-        ->assertSet('admission_no', 'SPS-0143')
-        ->set('admission_date', '01/04/2026')
-        ->set('name', 'Bad Date Child')
-        ->set('date_of_birth', '31/02/2015')
+        ->assertSet('form.admission_no', 'SPS-0143')
+        ->set('form.admission_date', '01/04/2026')
+        ->set('form.name', 'Bad Date Child')
+        ->set('form.date_of_birth', '31/02/2015')
         ->call('save')
-        ->assertHasErrors(['date_of_birth']);
+        ->assertHasErrors(['form.date_of_birth']);
 
     // Admitting second child parses 05/06/2015 as 5 June 2015 and links Ramesh Patel via locked sibling ID.
     $createComponent = Livewire::actingAs($owner)
         ->test(StudentsCreate::class)
-        ->set('admission_date', '01/04/2026')
-        ->set('name', 'Diya Patel')
-        ->set('date_of_birth', '05/06/2015')
-        ->set('gender', Gender::Female->value)
+        ->set('form.admission_date', '01/04/2026')
+        ->set('form.name', 'Diya Patel')
+        ->set('form.date_of_birth', '05/06/2015')
+        ->set('form.gender', Gender::Female->value)
         ->set('academic_year_id', $seeded['year']->id)
         ->set('class_id', $seeded['schoolClass']->id)
         ->set('section_id', $seeded['section']->id)
@@ -505,8 +506,8 @@ test('edit screen updates profile, changes section in place, manages guardians, 
 
     $editComponent = Livewire::actingAs($owner)
         ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->set('name', $xssName)
-        ->set('state', IndianState::Maharashtra->value)
+        ->set('form.name', $xssName)
+        ->set('form.state', IndianState::Maharashtra->value)
         ->call('saveProfile')
         ->assertHasNoErrors()
         ->set('section_id', $sectionB->id)
@@ -576,9 +577,9 @@ test('admitting into a future open academic year uses the academic year start da
         // Validation error renders visibly in the form error summary callout.
         Livewire::actingAs($owner)
             ->test(StudentsCreate::class)
-            ->assertSet('admission_date', '26/11/2026')
-            ->set('name', 'Future Student')
-            ->set('date_of_birth', '05/06/2018')
+            ->assertSet('form.admission_date', '26/11/2026')
+            ->set('form.name', 'Future Student')
+            ->set('form.date_of_birth', '05/06/2018')
             ->set('academic_year_id', $futureYear->id)
             ->set('class_id', $seeded['schoolClass']->id)
             ->set('section_id', $futureSection->id)
@@ -592,9 +593,9 @@ test('admitting into a future open academic year uses the academic year start da
         // Confirming consent succeeds cleanly and sets enrolled_on to 2027-04-01 (starts_on of 2027-28).
         Livewire::actingAs($owner)
             ->test(StudentsCreate::class)
-            ->assertSet('admission_date', '26/11/2026')
-            ->set('name', 'Future Student')
-            ->set('date_of_birth', '05/06/2018')
+            ->assertSet('form.admission_date', '26/11/2026')
+            ->set('form.name', 'Future Student')
+            ->set('form.date_of_birth', '05/06/2018')
             ->set('academic_year_id', $futureYear->id)
             ->set('class_id', $seeded['schoolClass']->id)
             ->set('section_id', $futureSection->id)
@@ -651,22 +652,22 @@ test('StudentsShow rejects cross-student fee record IDOR and renders cancel rece
 
     // Cross-student IDOR attempts from studentA's screen fail with 404 without mutating studentB's records.
     Livewire::actingAs($owner)
-        ->test(StudentsShow::class, ['student' => $seededA['student']])
+        ->test(StudentsShowFees::class, ['student' => $seededA['student']])
         ->call('removeEnrollmentConcession', $concessionB->id)
         ->assertNotFound();
 
     Livewire::actingAs($owner)
-        ->test(StudentsShow::class, ['student' => $seededA['student']])
+        ->test(StudentsShowFees::class, ['student' => $seededA['student']])
         ->call('removeOptionalHead', $optionalAssignmentB->id)
         ->assertNotFound();
 
     Livewire::actingAs($owner)
-        ->test(StudentsShow::class, ['student' => $seededA['student']])
+        ->test(StudentsShowFees::class, ['student' => $seededA['student']])
         ->call('openCancelChargeModal', $unpaidChargeB->id)
         ->assertNotFound();
 
     Livewire::actingAs($owner)
-        ->test(StudentsShow::class, ['student' => $seededA['student']])
+        ->test(StudentsShowFees::class, ['student' => $seededA['student']])
         ->call('openCancelReceiptModal', $receiptB->id)
         ->assertNotFound();
 
@@ -675,7 +676,8 @@ test('StudentsShow rejects cross-student fee record IDOR and renders cancel rece
         ->and($unpaidChargeB->fresh()?->isCancelled())->toBeFalse()
         ->and($receiptB->fresh()?->isCancelled())->toBeFalse();
 
-    // Cancel-only role (without fees.manage) sees cancel receipt button AND cancel-receipt-modal.
+    // Cancel-only role (without fees.manage) sees cancel receipt button AND cancel-receipt-modal,
+    // and receives 403 (not 404 oracle) when probing nonexistent/foreign fee charge mutations.
     $cancelRole = Role::firstOrCreate([
         'name' => 'ReceiptCancelAuditor',
         'guard_name' => 'web',
@@ -699,7 +701,126 @@ test('StudentsShow rejects cross-student fee record IDOR and renders cancel rece
         ->test(StudentsShow::class, ['student' => $studentB])
         ->call('setTab', 'fees')
         ->assertSee("data-test=\"cancel-receipt-{$receiptB->id}\"", false)
-        ->assertSee('data-test="cancel-receipt-modal"', false)
+        ->assertSee('data-test="cancel-receipt-modal"', false);
+
+    Livewire::actingAs($cancelClerk)
+        ->test(StudentsShowFees::class, ['student' => $studentB])
         ->call('openCancelReceiptModal', $receiptB->id)
         ->assertSet('showCancelReceiptModal', true);
+
+    Livewire::actingAs($cancelClerk)
+        ->test(StudentsShowFees::class, ['student' => $studentB])
+        ->call('removeEnrollmentConcession', $concessionB->id)
+        ->assertForbidden();
+
+    Livewire::actingAs($cancelClerk)
+        ->test(StudentsShowFees::class, ['student' => $studentB])
+        ->call('removeOptionalHead', $optionalAssignmentB->id)
+        ->assertForbidden();
+
+    Livewire::actingAs($cancelClerk)
+        ->test(StudentsShowFees::class, ['student' => $studentB])
+        ->call('openCancelChargeModal', $unpaidChargeB->id)
+        ->assertForbidden();
+});
+
+test('students index displays stats header, paginates with page clamping, sanitizes tampered filters, and resets filters', function () {
+    $school = School::factory()->active()->create();
+    $owner = createStudentScreenMember($school, SchoolRole::Owner);
+    $seeded = createSeededStudentInSchool($school, ['admission_no' => 'ADM-0001', 'name' => 'Aarav Zero']);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    for ($i = 1; $i <= 26; $i++) {
+        $label = str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+        $student = Student::factory()->for($school)->create([
+            'admission_no' => "ADM-1{$label}",
+            'name' => "Student {$label}",
+            'status' => $i === 26 ? StudentStatus::PassedOut : StudentStatus::Active,
+        ]);
+        Enrollment::factory()->for($school)->for($student)->forSection($seeded['section'])->create([
+            'enrolled_on' => '2026-04-01',
+        ]);
+    }
+
+    $zoya = Student::factory()->for($school)->create([
+        'admission_no' => 'ADM-LEFT-1',
+        'name' => 'Zoya Left',
+        'status' => StudentStatus::Left,
+    ]);
+    Enrollment::factory()->for($school)->for($zoya)->forSection($seeded['section'])->create([
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    $component = Livewire::actingAs($owner)
+        ->test(StudentsIndex::class)
+        ->assertSeeHtml('data-test="school-header"')
+        ->assertSeeHtml('data-test="student-stats"')
+        ->assertSee('Aarav Zero')
+        ->assertDontSee('Student 26')
+        ->call('gotoPage', 99)
+        ->assertSee('Zoya Left');
+
+    expect($component->get('stats'))->toBe([
+        'total_count' => 28,
+        'active_count' => 26,
+        'passed_out_count' => 1,
+        'left_count' => 1,
+    ])->and($component->get('students')->currentPage())->toBe(2);
+
+    // Non-string/malformed filter inputs and oversized search strings are safely normalized.
+    $oversizedSearch = str_repeat('a', 150);
+
+    $component->set('academic_year_id', 'not-a-ulid')
+        ->assertSet('academic_year_id', '')
+        ->set('class_id', ['nested'])
+        ->assertSet('class_id', '')
+        ->set('status', 'bogus-status')
+        ->assertSet('status', '')
+        ->set('search', $oversizedSearch);
+
+    expect(mb_strlen((string) $component->get('search')))->toBe(100);
+
+    $component->call('resetFilters')
+        ->assertSet('search', '')
+        ->assertSet('class_id', '')
+        ->assertSet('status', '')
+        ->assertSet('academic_year_id', $seeded['year']->id)
+        ->assertSet('hasActiveFilters', false);
+});
+
+test('students edit rejects stale saves with optimistic concurrency error and malformed ULID inputs fail cleanly', function () {
+    $school = School::factory()->active()->create();
+    $owner = createStudentScreenMember($school, SchoolRole::Owner);
+    $seeded = createSeededStudentInSchool($school);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $editComponent = Livewire::actingAs($owner)
+        ->test(StudentsEdit::class, ['student' => $seeded['student']]);
+
+    DB::table('students')
+        ->where('id', $seeded['student']->id)
+        ->update(['name' => 'Updated Elsewhere', 'updated_at' => now()->addSeconds(5)]);
+
+    $editComponent
+        ->set('form.name', 'Stale Overwrite Attempt')
+        ->call('saveProfile')
+        ->assertHasErrors(['form.student']);
+
+    expect($seeded['student']->fresh()?->name)->toBe('Updated Elsewhere');
+
+    Livewire::actingAs($owner)
+        ->test(StudentsShow::class, ['student' => $seeded['student']])
+        ->call('setTab', ['bad-array'])
+        ->assertSet('activeTab', 'profile');
+
+    $accountant = createStudentScreenMember($school, SchoolRole::Accountant);
+
+    Livewire::actingAs($accountant)
+        ->test(StudentsShowFees::class, ['student' => $seeded['student']])
+        ->call('openCancelReceiptModal', 'not-a-ulid')
+        ->assertForbidden();
 });

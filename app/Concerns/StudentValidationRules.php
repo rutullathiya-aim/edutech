@@ -10,12 +10,12 @@ use App\Enums\SocialCategory;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\Guardian;
-use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
+use App\Support\IndianDate;
 use App\Support\MobileNumber;
 use App\Tenant\CurrentSchool;
-use BackedEnum;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
@@ -30,68 +30,6 @@ use Throwable;
 trait StudentValidationRules
 {
     /**
-     * Normalize student profile payload before validation and persistence.
-     *
-     * @param  array<string, mixed>  $input
-     * @return array<string, mixed>
-     */
-    protected function normalizeStudentData(array $input): array
-    {
-        $normalized = [];
-
-        foreach ($input as $key => $value) {
-            if ($value instanceof BackedEnum) {
-                $normalized[$key] = $value->value;
-
-                continue;
-            }
-
-            if (is_string($value)) {
-                $trimmed = trim($value);
-                $normalized[$key] = $trimmed !== '' ? $trimmed : null;
-
-                continue;
-            }
-
-            $normalized[$key] = $value;
-        }
-
-        if (! array_key_exists('nationality', $normalized) || $normalized['nationality'] === null) {
-            $normalized['nationality'] = 'Indian';
-        }
-
-        return $normalized;
-    }
-
-    /**
-     * Normalize a single guardian link payload before validation.
-     *
-     * @param  array<string, mixed>  $input
-     * @return array<string, mixed>
-     */
-    protected function normalizeGuardianData(array $input): array
-    {
-        $guardianId = $input['guardian_id'] ?? null;
-        $relationship = $input['relationship'] ?? null;
-        $rawMobile = $input['mobile'] ?? null;
-        $rawEmail = $input['email'] ?? null;
-        $rawOccupation = $input['occupation'] ?? null;
-        $rawName = $input['name'] ?? null;
-
-        return [
-            'guardian_id' => is_string($guardianId) && trim($guardianId) !== '' ? trim($guardianId) : null,
-            'name' => is_string($rawName) && trim($rawName) !== '' ? trim($rawName) : null,
-            'mobile' => is_string($rawMobile) ? MobileNumber::normalize($rawMobile) : null,
-            'email' => is_string($rawEmail) && trim($rawEmail) !== '' ? Str::lower(trim($rawEmail)) : null,
-            'occupation' => is_string($rawOccupation) && trim($rawOccupation) !== '' ? trim($rawOccupation) : null,
-            'relationship' => $relationship instanceof BackedEnum
-                ? $relationship->value
-                : (is_string($relationship) && trim($relationship) !== '' ? trim($relationship) : null),
-            'is_primary' => filter_var($input['is_primary'] ?? false, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false,
-        ];
-    }
-
-    /**
      * Get validation rules for creating or updating a student profile within a school.
      *
      * @return array<string, array<int, Closure|Enum|Unique|ValidationRule|string>>
@@ -102,10 +40,10 @@ trait StudentValidationRules
         mixed $dateOfBirth = null,
     ): array {
         $uniqueAdmissionRule = Rule::unique(Student::class, 'admission_no')
-            ->where(fn ($query) => $query->where('school_id', $schoolId));
+            ->where(static fn ($query) => $query->where('school_id', $schoolId));
 
         $uniqueApaarRule = Rule::unique(Student::class, 'apaar_id')
-            ->where(fn ($query) => $query->where('school_id', $schoolId));
+            ->where(static fn ($query) => $query->where('school_id', $schoolId));
 
         if ($ignoreStudentId !== null) {
             $uniqueAdmissionRule->ignore($ignoreStudentId);
@@ -152,11 +90,11 @@ trait StudentValidationRules
                 }
 
                 $admissionDate = CarbonImmutable::parse($value)->startOfDay();
-                $today = CurrentSchool::get()?->today() ?? CarbonImmutable::today();
+                $today = CurrentSchool::get()?->today() ?? IndianDate::today();
                 $maxAllowedDate = $today->addYear()->startOfDay();
 
                 if ($admissionDate->greaterThan($maxAllowedDate)) {
-                    $fail('The admission date cannot be more than one year in the future.');
+                    $fail(__('The admission date cannot be more than one year in the future.'));
 
                     return;
                 }
@@ -169,7 +107,7 @@ trait StudentValidationRules
                     }
 
                     if ($admissionDate->lessThan($dob)) {
-                        $fail('The admission date must be on or after the date of birth.');
+                        $fail(__('The admission date must be on or after the date of birth.'));
                     }
                 }
             },
@@ -187,17 +125,22 @@ trait StudentValidationRules
             'bail',
             'required',
             'date',
-            'before:today',
             static function (string $attribute, mixed $value, Closure $fail): void {
                 if (! is_string($value) && ! $value instanceof DateTimeInterface) {
                     return;
                 }
 
                 $dob = CarbonImmutable::parse($value)->startOfDay();
-                $today = CurrentSchool::get()?->today() ?? CarbonImmutable::today();
+                $today = CurrentSchool::get()?->today() ?? IndianDate::today();
+
+                if ($dob->greaterThanOrEqualTo($today)) {
+                    $fail(__('The date of birth must be a date before today.'));
+
+                    return;
+                }
 
                 if ($dob->greaterThan($today->subYears(2)) || $dob->lessThan($today->subYears(20))) {
-                    $fail('The date of birth must indicate a student aged between 2 and 20 years.');
+                    $fail(__('The date of birth must indicate a student aged between 2 and 20 years.'));
                 }
             },
         ];
@@ -215,7 +158,12 @@ trait StudentValidationRules
                 'bail',
                 'nullable',
                 'string',
-                Rule::exists(Guardian::class, 'id')->where(fn ($query) => $query->where('school_id', $schoolId)),
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (is_string($value) && ! Str::isUlid($value)) {
+                        $fail(__('The selected guardian is invalid.'));
+                    }
+                },
+                Rule::exists(Guardian::class, 'id')->where(static fn ($query) => $query->where('school_id', $schoolId)),
             ],
             'name' => ['bail', 'required_without:guardian_id', 'nullable', 'string', 'max:150'],
             'mobile' => ['bail', 'nullable', 'string', 'regex:'.MobileNumber::REGEX],
@@ -239,7 +187,7 @@ trait StudentValidationRules
         ?string $ignoreEnrollmentId = null,
     ): array {
         $rollUniqueRule = Rule::unique(Enrollment::class, 'roll_number')
-            ->where(fn ($query) => $query
+            ->where(static fn ($query) => $query
                 ->where('school_id', $schoolId)
                 ->where('section_id', $sectionId ?? ''));
 
@@ -252,14 +200,25 @@ trait StudentValidationRules
                 'bail',
                 'required',
                 'string',
-                Rule::exists(AcademicYear::class, 'id')->where(fn ($query) => $query->where('school_id', $schoolId)),
                 static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (is_string($value) && ! Str::isUlid($value)) {
+                        $fail(__('The selected academic year is invalid.'));
+                    }
+                },
+                Rule::exists(AcademicYear::class, 'id')->where(static fn ($query) => $query->where('school_id', $schoolId)),
+                static function (string $attribute, mixed $value, Closure $fail) use ($schoolId): void {
                     if (! is_string($value)) {
                         return;
                     }
 
-                    if (AcademicYear::find($value)?->isClosed()) {
-                        $fail('Cannot enroll a student in a closed academic year.');
+                    $year = AcademicYear::query()
+                        ->withoutGlobalScope(SchoolScope::class)
+                        ->where('school_id', $schoolId)
+                        ->whereKey($value)
+                        ->first(['id', 'closed_at']);
+
+                    if ($year?->isClosed()) {
+                        $fail(__('Cannot enroll a student in a closed academic year.'));
                     }
                 },
             ],
@@ -267,7 +226,12 @@ trait StudentValidationRules
                 'bail',
                 'required',
                 'string',
-                Rule::exists(Section::class, 'id')->where(function ($query) use ($schoolId, $academicYearId, $classId): void {
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (is_string($value) && ! Str::isUlid($value)) {
+                        $fail(__('The selected section is invalid.'));
+                    }
+                },
+                Rule::exists(Section::class, 'id')->where(static function ($query) use ($schoolId, $academicYearId, $classId): void {
                     $query->where('school_id', $schoolId);
 
                     if ($academicYearId !== null) {
@@ -278,15 +242,20 @@ trait StudentValidationRules
                         $query->where('class_id', $classId);
                     }
                 }),
-                static function (string $attribute, mixed $value, Closure $fail): void {
+                static function (string $attribute, mixed $value, Closure $fail) use ($schoolId): void {
                     if (! is_string($value)) {
                         return;
                     }
 
-                    $section = Section::find($value);
+                    $section = Section::query()
+                        ->withoutGlobalScope(SchoolScope::class)
+                        ->where('school_id', $schoolId)
+                        ->whereKey($value)
+                        ->with('schoolClass:id,school_id,status')
+                        ->first(['id', 'class_id']);
 
-                    if ($section instanceof Section && SchoolClass::find($section->class_id)?->isInactive()) {
-                        $fail('Cannot enroll a student into a section of an inactive class.');
+                    if ($section?->schoolClass?->isInactive()) {
+                        $fail(__('Cannot enroll a student into a section of an inactive class.'));
                     }
                 },
             ],
@@ -295,12 +264,16 @@ trait StudentValidationRules
                 'bail',
                 'required',
                 'date',
-                static function (string $attribute, mixed $value, Closure $fail) use ($academicYearId): void {
-                    if ($academicYearId === null || (! is_string($value) && ! $value instanceof DateTimeInterface)) {
+                static function (string $attribute, mixed $value, Closure $fail) use ($schoolId, $academicYearId): void {
+                    if ($academicYearId === null || ! Str::isUlid($academicYearId) || (! is_string($value) && ! $value instanceof DateTimeInterface)) {
                         return;
                     }
 
-                    $academicYear = AcademicYear::find($academicYearId);
+                    $academicYear = AcademicYear::query()
+                        ->withoutGlobalScope(SchoolScope::class)
+                        ->where('school_id', $schoolId)
+                        ->whereKey($academicYearId)
+                        ->first(['id', 'starts_on', 'ends_on']);
 
                     if (! $academicYear instanceof AcademicYear) {
                         return;
@@ -309,7 +282,7 @@ trait StudentValidationRules
                     $enrolledOn = CarbonImmutable::parse($value)->startOfDay();
 
                     if ($enrolledOn->lessThan($academicYear->starts_on) || $enrolledOn->greaterThan($academicYear->ends_on)) {
-                        $fail('The enrollment date must fall within the selected academic year.');
+                        $fail(__('The enrollment date must fall within the selected academic year.'));
                     }
                 },
             ],

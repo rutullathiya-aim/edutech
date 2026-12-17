@@ -52,6 +52,14 @@ class GuardianPolicy
     }
 
     /**
+     * Guardians cannot be permanently deleted.
+     */
+    public function forceDelete(User $user, Guardian $guardian): bool
+    {
+        return false;
+    }
+
+    /**
      * Scope guardian visibility to mirror student record access rules.
      */
     protected function canViewGuardianRecord(User $user, Guardian $guardian): bool

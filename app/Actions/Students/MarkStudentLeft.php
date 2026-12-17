@@ -10,13 +10,13 @@ use App\Enums\StudentStatus;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\FeeCharge;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -41,6 +41,14 @@ class MarkStudentLeft
             throw (new ModelNotFoundException)->setModel(Enrollment::class, [$enrollment->id]);
         }
 
+        $student = Student::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $school->id)
+            ->whereKey($enrollment->student_id)
+            ->firstOrFail();
+
+        $this->authorizeForSchool($actor, $school->id, 'update', $student);
+
         $rawLeftOn = $leftOn instanceof CarbonInterface ? $leftOn->toDateString() : trim($leftOn);
 
         Validator::make(
@@ -60,23 +68,22 @@ class MarkStudentLeft
             ]);
         }
 
-        $student = Student::query()->findOrFail($enrollment->student_id);
-        Gate::forUser($actor)->authorize('update', $student);
-
         /** @var array{enrollment: Enrollment, year: AcademicYear} $updated */
-        $updated = DB::transaction(function () use ($actor, $school, $enrollment, $student, $parsedLeftOn, $rawLeftOn): array {
+        $updated = $this->transactionWithBackoff(function () use ($actor, $school, $enrollment, $student, $parsedLeftOn, $rawLeftOn): array {
             $lockedSchool = $this->lockSchool($school->id);
-            $this->ensureActiveMember($actor, $lockedSchool->id);
 
             $lockedYear = AcademicYear::query()
+                ->withoutGlobalScope(SchoolScope::class)
                 ->where('school_id', $lockedSchool->id)
                 ->whereKey($enrollment->academic_year_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $lockedStudent = $this->lockAndAuthorizeStudent($actor, $student);
+            $lockedStudent = $this->lockAndAuthorizeStudent($actor, $lockedSchool->id, $student);
 
             $lockedEnrollment = Enrollment::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $lockedSchool->id)
                 ->where('academic_year_id', $lockedYear->id)
                 ->whereKey($enrollment->id)
                 ->lockForUpdate()
@@ -109,6 +116,8 @@ class MarkStudentLeft
             $lockedEnrollment->save();
 
             $hasOtherActiveEnrollments = Enrollment::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $lockedSchool->id)
                 ->where('student_id', $lockedStudent->id)
                 ->where('id', '!=', $lockedEnrollment->id)
                 ->where('status', EnrollmentStatus::Active)
@@ -135,11 +144,20 @@ class MarkStudentLeft
                 'enrollment' => $lockedEnrollment->refresh(),
                 'year' => $lockedYear,
             ];
-        }, self::TRANSACTION_ATTEMPTS);
+        });
 
         $actor->unsetRelation('roles')->unsetRelation('permissions');
 
-        if (! Gate::forUser($actor)->allows('create', FeeCharge::class)) {
+        $previousTeamId = getPermissionsTeamId();
+        setPermissionsTeamId($school->id);
+
+        try {
+            $canSyncFees = Gate::forUser($actor)->allows('create', FeeCharge::class);
+        } finally {
+            setPermissionsTeamId($previousTeamId);
+        }
+
+        if (! $canSyncFees) {
             return new MarkStudentLeftResult(
                 enrollment: $updated['enrollment'],
                 feeSynced: false,

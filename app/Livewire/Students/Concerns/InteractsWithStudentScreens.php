@@ -35,7 +35,7 @@ trait InteractsWithStudentScreens
     }
 
     /**
-     * Get academic years for the current school ordered newest first.
+     * Get academic years for the current school ordered newest first with minimal columns.
      *
      * @return Collection<int, AcademicYear>
      */
@@ -43,13 +43,14 @@ trait InteractsWithStudentScreens
     public function academicYears(): Collection
     {
         return AcademicYear::query()
+            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current'])
             ->orderByDesc('is_current')
             ->orderByDesc('starts_on')
             ->get();
     }
 
     /**
-     * Get active classes for the current school ordered by sort_order.
+     * Get active classes for the current school ordered by sort_order with minimal columns.
      *
      * @return Collection<int, SchoolClass>
      */
@@ -57,6 +58,7 @@ trait InteractsWithStudentScreens
     public function activeClasses(): Collection
     {
         return SchoolClass::query()
+            ->select(['id', 'school_id', 'name', 'sort_order'])
             ->active()
             ->ordered()
             ->get();
@@ -67,9 +69,9 @@ trait InteractsWithStudentScreens
      *
      * @throws ValidationException
      */
-    protected function parseUiDateOrFail(string $field, string $value): string
+    protected function parseUiDateOrFail(string $field, mixed $value): string
     {
-        $parsed = IndianDate::toDatabaseDate($value);
+        $parsed = is_string($value) ? IndianDate::toDatabaseDate($value) : null;
 
         if ($parsed === null) {
             throw ValidationException::withMessages([
@@ -85,8 +87,12 @@ trait InteractsWithStudentScreens
      *
      * @return list<array{id: string, name: string, mobile: string, label: string}>
      */
-    protected function findSiblingGuardianSuggestions(?string $rawMobile): array
+    protected function findSiblingGuardianSuggestions(mixed $rawMobile): array
     {
+        if (! is_string($rawMobile)) {
+            return [];
+        }
+
         $normalizedMobile = MobileNumber::normalize($rawMobile);
 
         if ($normalizedMobile === null || ! MobileNumber::isValid($normalizedMobile)) {
@@ -94,6 +100,7 @@ trait InteractsWithStudentScreens
         }
 
         $guardians = Guardian::query()
+            ->where('school_id', $this->school->id)
             ->where('mobile', $normalizedMobile)
             ->with([
                 'studentGuardians' => static function ($query): void {

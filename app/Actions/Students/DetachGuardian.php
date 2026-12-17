@@ -4,13 +4,12 @@ namespace App\Actions\Students;
 
 use App\Actions\Students\Concerns\InteractsWithStudentRecords;
 use App\Models\Guardian;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 
 class DetachGuardian
@@ -38,13 +37,11 @@ class DetachGuardian
             throw (new ModelNotFoundException)->setModel(Guardian::class, [$newPrimaryGuardian->id]);
         }
 
-        Gate::forUser($actor)->authorize('update', $student);
+        $this->authorizeForSchool($actor, $school->id, 'update', $student);
 
-        DB::transaction(function () use ($actor, $school, $student, $guardian, $newPrimaryGuardian): void {
+        $this->transactionWithBackoff(function () use ($actor, $school, $student, $guardian, $newPrimaryGuardian): void {
             $lockedSchool = $this->lockSchool($school->id);
-            $this->ensureActiveMember($actor, $lockedSchool->id);
-
-            $lockedStudent = $this->lockAndAuthorizeStudent($actor, $student);
+            $lockedStudent = $this->lockAndAuthorizeStudent($actor, $lockedSchool->id, $student);
 
             $guardianIds = [$guardian->id];
 
@@ -56,6 +53,7 @@ class DetachGuardian
             sort($guardianIds);
 
             $lockedGuardians = Guardian::query()
+                ->withoutGlobalScope(SchoolScope::class)
                 ->where('school_id', $lockedSchool->id)
                 ->whereIn('id', $guardianIds)
                 ->orderBy('id')
@@ -70,6 +68,8 @@ class DetachGuardian
             }
 
             $allLinks = StudentGuardian::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $lockedSchool->id)
                 ->where('student_id', $lockedStudent->id)
                 ->orderBy('id')
                 ->lockForUpdate()
@@ -90,10 +90,12 @@ class DetachGuardian
             }
 
             $remainingLinks = $allLinks
-                ->reject(fn (StudentGuardian $link): bool => $link->id === $targetLink->id)
+                ->reject(static fn (StudentGuardian $link): bool => $link->id === $targetLink->id)
                 ->values();
 
             $remainingHasMobile = Guardian::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $lockedSchool->id)
                 ->whereIn('id', $remainingLinks->pluck('guardian_id')->all())
                 ->whereNotNull('mobile')
                 ->exists();
@@ -138,6 +140,6 @@ class DetachGuardian
             }
 
             $targetLink->delete();
-        }, self::TRANSACTION_ATTEMPTS);
+        });
     }
 }

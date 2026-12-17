@@ -3,24 +3,25 @@
 namespace App\Actions\Students;
 
 use App\Actions\Students\Concerns\InteractsWithStudentRecords;
-use App\Concerns\StudentValidationRules;
+use App\Actions\Students\Concerns\ValidatesStudentPayload;
 use App\Enums\EnrollmentStatus;
 use App\Enums\StudentStatus;
 use App\Models\Enrollment;
 use App\Models\Guardian;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 
 class AdmitStudent
 {
-    use InteractsWithStudentRecords, StudentValidationRules;
+    use InteractsWithStudentRecords, ValidatesStudentPayload;
 
     /**
      * Atomically admit a new student, create or link 1 to 3 guardians, record DPDP consent, and enroll them.
@@ -38,62 +39,62 @@ class AdmitStudent
     ): Student {
         $school = CurrentSchool::getOrFail();
 
-        Gate::forUser($actor)->authorize('create', Student::class);
+        $this->authorizeForSchool($actor, $school->id, 'create', Student::class);
 
-        $normalizedStudent = $this->normalizeStudentData($studentData);
-
-        if (! Gate::forUser($actor)->allows('viewSensitive', Student::class)) {
-            $normalizedStudent = Arr::except($normalizedStudent, Student::VIEW_SENSITIVE_FIELDS);
-        }
-
+        $normalizedStudent = $this->normalizeStudentInput($studentData);
         $normalizedGuardians = array_map(
-            fn (array $guardian): array => $this->normalizeGuardianData($guardian),
+            fn (array $guardian): array => $this->normalizeGuardianInput($guardian),
             $guardiansData,
         );
-        $normalizedEnrollment = $this->normalizeEnrollmentData($enrollmentData, $normalizedStudent);
-
-        $academicYearId = is_string($normalizedEnrollment['academic_year_id'] ?? null)
-            ? $normalizedEnrollment['academic_year_id']
-            : null;
-        $sectionId = is_string($normalizedEnrollment['section_id'] ?? null)
-            ? $normalizedEnrollment['section_id']
-            : null;
-        $classId = is_string($normalizedEnrollment['class_id'] ?? null)
-            ? $normalizedEnrollment['class_id']
-            : null;
-
-        $rules = array_merge(
-            $this->studentProfileRules($school->id, null, $normalizedStudent['date_of_birth'] ?? null),
-            $this->enrollmentPlacementRules($school->id, $academicYearId, $sectionId, $classId),
-            $this->admitGuardiansRules($school->id),
-            ['consent_confirmed' => ['bail', 'required', 'accepted']],
-        );
-
-        $payload = array_merge($normalizedStudent, $normalizedEnrollment, [
-            'guardians' => $normalizedGuardians,
-            'consent_confirmed' => $consentConfirmed,
-        ]);
-
+        $normalizedEnrollment = $this->normalizeEnrollmentInput($enrollmentData, $normalizedStudent);
         $attemptedAdmissionNo = (string) ($normalizedStudent['admission_no'] ?? '');
-        $validated = $this->validateWithFriendlyAdmissionSuggestion($actor, $payload, $rules, $attemptedAdmissionNo);
-        $this->assertGuardianInvariants($normalizedGuardians);
 
         try {
-            return DB::transaction(function () use ($actor, $school, $validated, $normalizedGuardians): Student {
+            return $this->transactionWithBackoff(function () use (
+                $actor,
+                $school,
+                $normalizedStudent,
+                $normalizedGuardians,
+                $normalizedEnrollment,
+                $consentConfirmed,
+                $attemptedAdmissionNo,
+            ): Student {
                 $lockedSchool = $this->lockSchool($school->id);
-                $this->ensureActiveMember($actor, $lockedSchool->id);
+                $this->authorizeLockedActor($actor, $lockedSchool->id, 'create', Student::class);
 
-                Gate::forUser($actor)->authorize('create', Student::class);
+                $canViewSensitive = Gate::forUser($actor)->allows('viewSensitive', Student::class);
+                $scopedStudentInput = $canViewSensitive
+                    ? $normalizedStudent
+                    : Arr::except($normalizedStudent, Student::VIEW_SENSITIVE_FIELDS);
 
-                $studentAttributes = $this->extractStudentAttributes($validated);
+                $academicYearId = $normalizedEnrollment['academic_year_id'];
+                $sectionId = $normalizedEnrollment['section_id'];
+                $classId = $normalizedEnrollment['class_id'];
 
-                if (! Gate::forUser($actor)->allows('viewSensitive', Student::class)) {
-                    $studentAttributes = Arr::except($studentAttributes, Student::VIEW_SENSITIVE_FIELDS);
-                }
+                $rules = array_merge(
+                    $this->studentProfileRules($lockedSchool->id, null, $scopedStudentInput['date_of_birth'] ?? null),
+                    $this->enrollmentPlacementRules($lockedSchool->id, $academicYearId, $sectionId, $classId),
+                    $this->admitGuardiansRules($lockedSchool->id),
+                    ['consent_confirmed' => ['bail', 'required', 'accepted']],
+                );
+
+                $payload = array_merge($scopedStudentInput, $normalizedEnrollment, [
+                    'guardians' => $normalizedGuardians,
+                    'consent_confirmed' => $consentConfirmed,
+                ]);
+
+                $validated = $this->validateWithFriendlyAdmissionSuggestion(
+                    $actor,
+                    $lockedSchool->id,
+                    $payload,
+                    $rules,
+                    $attemptedAdmissionNo,
+                );
 
                 $enrolledOn = (string) $validated['enrolled_on'];
 
                 $section = $this->lockAndVerifyEnrollableSection(
+                    $lockedSchool->id,
                     (string) $validated['academic_year_id'],
                     (string) $validated['section_id'],
                     $enrolledOn,
@@ -109,6 +110,7 @@ class AdmitStudent
 
                 $lockedGuardians = $linkedIds !== []
                     ? Guardian::query()
+                        ->withoutGlobalScope(SchoolScope::class)
                         ->where('school_id', $lockedSchool->id)
                         ->whereIn('id', $linkedIds)
                         ->orderBy('id')
@@ -117,7 +119,16 @@ class AdmitStudent
                         ->keyBy('id')
                     : collect();
 
+                $this->assertGuardianInvariants($lockedSchool->id, $normalizedGuardians, $lockedGuardians);
+
+                $studentAttributes = $this->extractStudentAttributes($validated);
+
+                if (! $canViewSensitive) {
+                    $studentAttributes = Arr::except($studentAttributes, Student::VIEW_SENSITIVE_FIELDS);
+                }
+
                 $student = new Student($studentAttributes);
+                $student->school_id = $lockedSchool->id;
                 $student->status = StudentStatus::Active;
                 $student->consent_recorded_at = now();
                 $student->consent_recorded_by = $actor->id;
@@ -131,6 +142,7 @@ class AdmitStudent
 
                         if (! $guardian instanceof Guardian) {
                             $guardian = Guardian::query()
+                                ->withoutGlobalScope(SchoolScope::class)
                                 ->where('school_id', $lockedSchool->id)
                                 ->whereKey($guardianId)
                                 ->lockForUpdate()
@@ -168,39 +180,10 @@ class AdmitStudent
                     'studentGuardians.guardian',
                     'guardians',
                 ]);
-            }, self::TRANSACTION_ATTEMPTS);
+            });
         } catch (QueryException $exception) {
             $this->rethrowFriendlyStudentConstraintException($actor, $exception, $attemptedAdmissionNo);
         }
-    }
-
-    /**
-     * Normalize enrollment placement fields for validation.
-     *
-     * @param  array<string, mixed>  $enrollmentData
-     * @param  array<string, mixed>  $normalizedStudent
-     * @return array<string, mixed>
-     */
-    private function normalizeEnrollmentData(array $enrollmentData, array $normalizedStudent): array
-    {
-        $academicYearId = $enrollmentData['academic_year_id'] ?? null;
-        $sectionId = $enrollmentData['section_id'] ?? null;
-        $classId = $enrollmentData['class_id'] ?? null;
-        $rollNumber = $enrollmentData['roll_number'] ?? null;
-        $enrolledOn = $enrollmentData['enrolled_on'] ?? ($normalizedStudent['admission_date'] ?? null);
-
-        if (is_string($rollNumber)) {
-            $trimmedRoll = trim($rollNumber);
-            $rollNumber = $trimmedRoll !== '' ? (ctype_digit($trimmedRoll) ? (int) $trimmedRoll : $trimmedRoll) : null;
-        }
-
-        return [
-            'academic_year_id' => is_string($academicYearId) && trim($academicYearId) !== '' ? trim($academicYearId) : null,
-            'section_id' => is_string($sectionId) && trim($sectionId) !== '' ? trim($sectionId) : null,
-            'class_id' => is_string($classId) && trim($classId) !== '' ? trim($classId) : null,
-            'roll_number' => $rollNumber,
-            'enrolled_on' => $enrolledOn,
-        ];
     }
 
     /**
@@ -213,9 +196,9 @@ class AdmitStudent
         $linkRules = $this->guardianLinkRules($schoolId);
 
         return [
-            'guardians' => ['required', 'array', 'min:1', 'max:3'],
+            'guardians' => ['bail', 'required', 'array', 'min:1', 'max:3'],
             'guardians.*.guardian_id' => $linkRules['guardian_id'],
-            'guardians.*.name' => ['required_without:guardians.*.guardian_id', 'nullable', 'string', 'max:150'],
+            'guardians.*.name' => ['bail', 'required_without:guardians.*.guardian_id', 'nullable', 'string', 'max:150'],
             'guardians.*.mobile' => $linkRules['mobile'],
             'guardians.*.email' => $linkRules['email'],
             'guardians.*.occupation' => $linkRules['occupation'],
@@ -225,14 +208,15 @@ class AdmitStudent
     }
 
     /**
-     * Verify primary guardian, duplicate guardian link, and primary-mobile invariants.
+     * Verify primary guardian, duplicate guardian link, and primary-mobile invariants using locked guardian records.
      *
      * @param  list<array<string, mixed>>  $normalizedGuardians
+     * @param  Collection<string, Guardian>  $lockedGuardians
      */
-    private function assertGuardianInvariants(array $normalizedGuardians): void
+    private function assertGuardianInvariants(string $schoolId, array $normalizedGuardians, Collection $lockedGuardians): void
     {
         $primaryGuardians = collect($normalizedGuardians)
-            ->filter(fn (array $guardian): bool => (bool) ($guardian['is_primary'] ?? false))
+            ->filter(static fn (array $guardian): bool => (bool) ($guardian['is_primary'] ?? false))
             ->values();
 
         if ($primaryGuardians->count() !== 1) {
@@ -243,7 +227,7 @@ class AdmitStudent
 
         $linkedGuardianIds = collect($normalizedGuardians)
             ->pluck('guardian_id')
-            ->filter(fn (mixed $id): bool => is_string($id) && $id !== '')
+            ->filter(static fn (mixed $id): bool => is_string($id) && $id !== '')
             ->values();
 
         if ($linkedGuardianIds->count() !== $linkedGuardianIds->unique()->count()) {
@@ -256,9 +240,18 @@ class AdmitStudent
         $primaryGuardian = $primaryGuardians->first();
         $primaryGuardianId = $primaryGuardian['guardian_id'] ?? null;
 
-        $primaryHasMobile = is_string($primaryGuardianId) && $primaryGuardianId !== ''
-            ? Guardian::query()->whereKey($primaryGuardianId)->whereNotNull('mobile')->exists()
-            : is_string($primaryGuardian['mobile'] ?? null) && $primaryGuardian['mobile'] !== '';
+        if (is_string($primaryGuardianId) && $primaryGuardianId !== '') {
+            $lockedPrimary = $lockedGuardians->get($primaryGuardianId)
+                ?? Guardian::query()
+                    ->withoutGlobalScope(SchoolScope::class)
+                    ->where('school_id', $schoolId)
+                    ->whereKey($primaryGuardianId)
+                    ->first(['id', 'mobile']);
+
+            $primaryHasMobile = $lockedPrimary instanceof Guardian && $lockedPrimary->mobile !== null;
+        } else {
+            $primaryHasMobile = is_string($primaryGuardian['mobile'] ?? null) && $primaryGuardian['mobile'] !== '';
+        }
 
         if (! $primaryHasMobile) {
             throw ValidationException::withMessages([

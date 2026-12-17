@@ -125,6 +125,7 @@ test('policies allow Teacher and Accountant to view students without sensitive a
         ->and($user->can('update', $studentA))->toBe($canManage)
         ->and($user->can('import', Student::class))->toBe($canImport)
         ->and($user->can('delete', $studentA))->toBeFalse()
+        ->and($user->can('forceDelete', $studentA))->toBeFalse()
         ->and($user->can('view', $studentB))->toBeFalse()
         ->and($user->can('viewSensitive', $studentB))->toBeFalse()
         ->and($user->can('update', $studentB))->toBeFalse();
@@ -134,6 +135,7 @@ test('policies allow Teacher and Accountant to view students without sensitive a
         ->and($user->can('create', Guardian::class))->toBe($canManage)
         ->and($user->can('update', $guardianA))->toBe($canManage)
         ->and($user->can('delete', $guardianA))->toBeFalse()
+        ->and($user->can('forceDelete', $guardianA))->toBeFalse()
         ->and($user->can('view', $guardianB))->toBeFalse()
         ->and($user->can('update', $guardianB))->toBeFalse();
 
@@ -142,6 +144,7 @@ test('policies allow Teacher and Accountant to view students without sensitive a
         ->and($user->can('create', Enrollment::class))->toBe($canManage)
         ->and($user->can('update', $enrollmentA))->toBe($canManage)
         ->and($user->can('delete', $enrollmentA))->toBeFalse()
+        ->and($user->can('forceDelete', $enrollmentA))->toBeFalse()
         ->and($user->can('view', $enrollmentB))->toBeFalse()
         ->and($user->can('update', $enrollmentB))->toBeFalse();
 })->with([
@@ -984,4 +987,35 @@ test('admit student strips sensitive fields when actor holds students.manage wit
         ->and($stored?->apaar_id)->toBeNull()
         ->and($stored?->pen)->toBeNull()
         ->and($stored?->aadhaar_last4)->toBeNull();
+});
+
+test('update student enforces expected_version optimistic concurrency when provided', function () {
+    $school = School::factory()->create();
+    $owner = createStudentActionActor($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $student = Student::factory()->for($school)->create([
+        'admission_no' => 'VER-001',
+        'name' => 'Initial Name',
+    ]);
+
+    $staleToken = $student->versionToken();
+
+    (new UpdateStudent)->handle($owner, $student, validStudentPayload([
+        'admission_no' => 'VER-001',
+        'name' => 'Concurrent Update',
+        'apaar_id' => null,
+        'expected_version' => $staleToken,
+    ]));
+
+    expect(fn () => (new UpdateStudent)->handle($owner, $student->fresh(), validStudentPayload([
+        'admission_no' => 'VER-001',
+        'name' => 'Stale Save',
+        'apaar_id' => null,
+        'expected_version' => $staleToken,
+    ])))->toThrow(ValidationException::class);
+
+    expect($student->fresh()?->name)->toBe('Concurrent Update');
 });

@@ -39,25 +39,25 @@
             <flux:heading size="lg">{{ __('Profile details') }}</flux:heading>
 
             <div class="grid gap-4 sm:grid-cols-2">
-                <flux:input wire:model="admission_no" :label="__('Admission number')" required label:required="true" data-test="edit-admission-no" />
-                <flux:input wire:model="admission_date" :label="__('Admission date (dd/mm/yyyy)')" required label:required="true" data-test="edit-admission-date" />
+                <flux:input wire:model="form.admission_no" :label="__('Admission number')" required label:required="true" data-test="edit-admission-no" />
+                <flux:input wire:model="form.admission_date" :label="__('Admission date (dd/mm/yyyy)')" required label:required="true" data-test="edit-admission-date" />
 
                 <div class="sm:col-span-2">
-                    <flux:input wire:model="name" :label="__('Full name')" required label:required="true" data-test="edit-name" />
+                    <flux:input wire:model="form.name" :label="__('Full name')" required label:required="true" data-test="edit-name" />
                 </div>
 
-                <flux:input wire:model="date_of_birth" :label="__('Date of birth (dd/mm/yyyy)')" required label:required="true" data-test="edit-dob" />
+                <flux:input wire:model="form.date_of_birth" :label="__('Date of birth (dd/mm/yyyy)')" required label:required="true" data-test="edit-dob" />
 
-                <flux:select wire:model="gender" :label="__('Gender')" required label:required="true" data-test="edit-gender">
+                <flux:select wire:model="form.gender" :label="__('Gender')" required label:required="true" data-test="edit-gender">
                     @foreach (\App\Enums\Gender::cases() as $genderCase)
                         <flux:select.option :value="$genderCase->value">{{ $genderCase->label() }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                <flux:input wire:model="nationality" :label="__('Nationality')" />
-                <flux:input wire:model="mother_tongue" :label="__('Mother tongue')" />
+                <flux:input wire:model="form.nationality" :label="__('Nationality')" />
+                <flux:input wire:model="form.mother_tongue" :label="__('Mother tongue')" />
 
-                <flux:select wire:model="blood_group" :label="__('Blood group')">
+                <flux:select wire:model="form.blood_group" :label="__('Blood group')">
                     <flux:select.option value="">{{ __('None') }}</flux:select.option>
                     @foreach (\App\Enums\BloodGroup::cases() as $bloodGroupCase)
                         <flux:select.option :value="$bloodGroupCase->value">{{ $bloodGroupCase->label() }}</flux:select.option>
@@ -65,21 +65,21 @@
                 </flux:select>
 
                 <div class="sm:col-span-2">
-                    <flux:input wire:model="address_line" :label="__('Address line')" />
+                    <flux:input wire:model="form.address_line" :label="__('Address line')" />
                 </div>
 
-                <flux:input wire:model="city" :label="__('City / Village')" />
+                <flux:input wire:model="form.city" :label="__('City / Village')" />
 
-                <flux:select wire:model="state" :label="__('State / UT')">
+                <flux:select wire:model="form.state" :label="__('State / UT')">
                     <flux:select.option value="">{{ __('Select state (optional)') }}</flux:select.option>
                     @foreach (\App\Enums\IndianState::cases() as $stateCase)
                         <flux:select.option :value="$stateCase->value">{{ $stateCase->value }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                <flux:input wire:model="pincode" :label="__('PIN code')" />
-                <flux:input wire:model="previous_school" :label="__('Previous school')" />
-                <flux:input wire:model="previous_tc_no" :label="__('Previous TC number')" />
+                <flux:input wire:model="form.pincode" :label="__('PIN code')" />
+                <flux:input wire:model="form.previous_school" :label="__('Previous school')" />
+                <flux:input wire:model="form.previous_tc_no" :label="__('Previous TC number')" />
             </div>
 
             @if ($this->canViewSensitive)
@@ -87,20 +87,22 @@
                     <flux:heading size="sm" class="mb-3">{{ __('Statutory and sensitive details') }}</flux:heading>
 
                     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                        <flux:select wire:model="social_category" :label="__('Social category')" data-test="edit-social-category">
+                        <flux:select wire:model="form.social_category" :label="__('Social category')" data-test="edit-social-category">
                             <flux:select.option value="">{{ __('None') }}</flux:select.option>
                             @foreach (\App\Enums\SocialCategory::cases() as $categoryCase)
                                 <flux:select.option :value="$categoryCase->value">{{ $categoryCase->label() }}</flux:select.option>
                             @endforeach
                         </flux:select>
 
-                        <flux:input wire:model="religion" :label="__('Religion')" data-test="edit-religion" />
-                        <flux:input wire:model="apaar_id" :label="__('APAAR ID')" data-test="edit-apaar-id" />
-                        <flux:input wire:model="pen" :label="__('UDISE+ PEN')" data-test="edit-pen" />
-                        <flux:input wire:model="aadhaar_last4" :label="__('Aadhaar (last 4 digits)')" maxlength="4" data-test="edit-aadhaar-last4" />
+                        <flux:input wire:model="form.religion" :label="__('Religion')" data-test="edit-religion" />
+                        <flux:input wire:model="form.apaar_id" :label="__('APAAR ID')" data-test="edit-apaar-id" />
+                        <flux:input wire:model="form.pen" :label="__('UDISE+ PEN')" data-test="edit-pen" />
+                        <flux:input wire:model="form.aadhaar_last4" :label="__('Aadhaar (last 4 digits)')" maxlength="4" data-test="edit-aadhaar-last4" />
                     </div>
                 </div>
             @endif
+
+            <flux:error name="form.student" />
 
             <div class="flex justify-end pt-2">
                 <flux:button type="submit" variant="primary" data-test="save-profile-button">
@@ -329,34 +331,40 @@
         </flux:card>
     @endif
 
-    <flux:modal name="detach-primary-guardian-modal" wire:model="showDetachPrimaryModal" class="w-full max-w-md">
-        <form wire:submit="confirmDetachPrimary" class="space-y-5">
-            <div>
-                <flux:heading size="lg">{{ __('Choose a new primary guardian') }}</flux:heading>
-                <flux:subheading>{{ __('Select which remaining guardian (with a mobile number) should become the primary contact before removing this link.') }}</flux:subheading>
-            </div>
+    @if ($this->canManage)
+        <flux:modal name="detach-primary-guardian-modal" wire:model="showDetachPrimaryModal" @close="resetDetachModal" class="w-full max-w-md">
+            @if ($showDetachPrimaryModal)
+                <form wire:submit="confirmDetachPrimary" class="space-y-5">
+                    <div>
+                        <flux:heading size="lg">{{ __('Choose a new primary guardian') }}</flux:heading>
+                        <flux:subheading>{{ __('Select which remaining guardian (with a mobile number) should become the primary contact before removing this link.') }}</flux:subheading>
+                    </div>
 
-            <flux:select wire:model="replacementPrimaryGuardianId" :label="__('New primary guardian')" required label:required="true">
-                <flux:select.option value="">{{ __('Select guardian') }}</flux:select.option>
-                @foreach ($links as $candidateLink)
-                    @if ($candidateLink->guardian_id !== $detachingPrimaryGuardianId && $candidateLink->guardian->mobile !== null)
-                        <flux:select.option :value="$candidateLink->guardian_id">
-                            {{ $candidateLink->guardian->name }} ({{ $candidateLink->guardian->mobile }})
-                        </flux:select.option>
-                    @endif
-                @endforeach
-            </flux:select>
+                    <flux:select wire:model="replacementPrimaryGuardianId" :label="__('New primary guardian')" required label:required="true">
+                        <flux:select.option value="">{{ __('Select guardian') }}</flux:select.option>
+                        @foreach ($links as $candidateLink)
+                            @if ($candidateLink->guardian_id !== $detachingPrimaryGuardianId && $candidateLink->guardian->mobile !== null)
+                                <flux:select.option :value="$candidateLink->guardian_id" wire:key="detach-candidate-{{ $candidateLink->guardian_id }}">
+                                    {{ $candidateLink->guardian->name }} ({{ $candidateLink->guardian->mobile }})
+                                </flux:select.option>
+                            @endif
+                        @endforeach
+                    </flux:select>
 
-            <flux:error name="new_primary_guardian_id" />
+                    <flux:error name="new_primary_guardian_id" />
 
-            <div class="flex justify-end gap-2">
-                <flux:button type="button" variant="ghost" wire:click="$set('showDetachPrimaryModal', false)">
-                    {{ __('Cancel') }}
-                </flux:button>
-                <flux:button type="submit" variant="danger">
-                    {{ __('Replace primary and remove') }}
-                </flux:button>
-            </div>
-        </form>
-    </flux:modal>
+                    <div class="flex justify-end gap-2">
+                        <flux:modal.close>
+                            <flux:button type="button" variant="ghost">
+                                {{ __('Cancel') }}
+                            </flux:button>
+                        </flux:modal.close>
+                        <flux:button type="submit" variant="danger">
+                            {{ __('Replace primary and remove') }}
+                        </flux:button>
+                    </div>
+                </form>
+            @endif
+        </flux:modal>
+    @endif
 </div>

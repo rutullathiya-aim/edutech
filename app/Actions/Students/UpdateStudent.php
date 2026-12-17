@@ -3,18 +3,17 @@
 namespace App\Actions\Students;
 
 use App\Actions\Students\Concerns\InteractsWithStudentRecords;
-use App\Concerns\StudentValidationRules;
+use App\Actions\Students\Concerns\ValidatesStudentPayload;
 use App\Models\Student;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
 class UpdateStudent
 {
-    use InteractsWithStudentRecords, StudentValidationRules;
+    use InteractsWithStudentRecords, ValidatesStudentPayload;
 
     /**
      * Update a student's profile attributes (including editable admission number) inside the current school.
@@ -26,17 +25,25 @@ class UpdateStudent
         $school = CurrentSchool::getOrFail();
 
         $this->ensureStudentBelongsToSchool($student, $school->id);
-        Gate::forUser($actor)->authorize('update', $student);
+        $this->authorizeForSchool($actor, $school->id, 'update', $student);
 
-        $normalized = $this->normalizeStudentData($data);
+        $expectedVersion = $data['expected_version'] ?? null;
+        $normalized = $this->normalizeStudentInput(Arr::except($data, ['expected_version']));
         $attemptedAdmissionNo = (string) ($normalized['admission_no'] ?? '');
 
         try {
-            return DB::transaction(function () use ($actor, $student, $school, $normalized, $attemptedAdmissionNo): Student {
+            return $this->transactionWithBackoff(function () use (
+                $actor,
+                $student,
+                $school,
+                $normalized,
+                $attemptedAdmissionNo,
+                $expectedVersion,
+            ): Student {
                 $lockedSchool = $this->lockSchool($school->id);
-                $this->ensureActiveMember($actor, $lockedSchool->id);
+                $lockedStudent = $this->lockAndAuthorizeStudent($actor, $lockedSchool->id, $student);
 
-                $lockedStudent = $this->lockAndAuthorizeStudent($actor, $student);
+                $this->ensureExpectedVersion($lockedStudent, $expectedVersion);
 
                 $payload = Gate::forUser($actor)->allows('viewSensitive', $lockedStudent)
                     ? $normalized
@@ -44,6 +51,7 @@ class UpdateStudent
 
                 $validated = $this->validateWithFriendlyAdmissionSuggestion(
                     $actor,
+                    $lockedSchool->id,
                     $payload,
                     $this->studentProfileRules(
                         $lockedSchool->id,
@@ -61,7 +69,7 @@ class UpdateStudent
                 }
 
                 return $lockedStudent->refresh();
-            }, self::TRANSACTION_ATTEMPTS);
+            });
         } catch (QueryException $exception) {
             $this->rethrowFriendlyStudentConstraintException($actor, $exception, $attemptedAdmissionNo);
         }

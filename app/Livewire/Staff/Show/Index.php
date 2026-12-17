@@ -2,8 +2,6 @@
 
 namespace App\Livewire\Staff\Show;
 
-use App\Actions\Staff\DisableMembership;
-use App\Actions\Staff\EnableMembership;
 use App\Enums\SchoolRole;
 use App\Enums\StaffTab;
 use App\Livewire\Staff\Concerns\InteractsWithStaffModal;
@@ -12,11 +10,8 @@ use App\Models\School;
 use App\Models\Scopes\SchoolScope;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
-use Flux\Flux;
 use Illuminate\Contracts\View\View;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -83,62 +78,6 @@ class Index extends Component
     public function setTab(mixed $tab): void
     {
         $this->activeTab = StaffTab::resolve($tab)->value;
-    }
-
-    /**
-     * Disable this active staff membership from the detail header menu.
-     */
-    public function disableMember(DisableMembership $disableMembership): void
-    {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        try {
-            $disableMembership->handle($actor, $this->membership);
-        } catch (ModelNotFoundException) {
-            Flux::toast(variant: 'danger', text: __('This staff member is no longer available.'));
-
-            return;
-        } catch (ValidationException $exception) {
-            $message = $exception->validator->errors()->first() ?: __('Unable to disable this staff member.');
-            Flux::toast(variant: 'danger', text: $message);
-
-            return;
-        }
-
-        $this->clearComputedCaches();
-        Flux::toast(variant: 'success', text: __('Staff member disabled.'));
-    }
-
-    /**
-     * Re-enable this disabled staff membership from the detail header menu.
-     */
-    public function enableMember(EnableMembership $enableMembership): void
-    {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        try {
-            $enableMembership->handle($actor, $this->membership);
-        } catch (ModelNotFoundException) {
-            Flux::toast(variant: 'danger', text: __('This staff member is no longer available.'));
-
-            return;
-        } catch (ValidationException $exception) {
-            $message = $exception->validator->errors()->first() ?: __('Unable to re-enable this staff member.');
-            Flux::toast(variant: 'danger', text: $message);
-
-            return;
-        }
-
-        $this->clearComputedCaches();
-        Flux::toast(variant: 'success', text: __('Staff member re-enabled.'));
     }
 
     /**

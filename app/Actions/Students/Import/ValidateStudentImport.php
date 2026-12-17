@@ -4,12 +4,14 @@ namespace App\Actions\Students\Import;
 
 use App\Actions\Students\Import\Data\ParsedStudentImport;
 use App\Actions\Students\Import\Data\StudentImportValidationResult;
+use App\Concerns\InteractsWithTenantActions;
 use App\Enums\Gender;
 use App\Enums\GuardianRelationship;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\Guardian;
 use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
@@ -23,6 +25,8 @@ use Illuminate\Validation\ValidationException;
 
 class ValidateStudentImport
 {
+    use InteractsWithTenantActions;
+
     /**
      * Number of items per IN-clause chunk for bulk lookups.
      */
@@ -36,7 +40,8 @@ class ValidateStudentImport
         AcademicYear $academicYear,
         ParsedStudentImport $parsed,
     ): StudentImportValidationResult {
-        $schoolId = CurrentSchool::idOrFail();
+        $school = CurrentSchool::getOrFail();
+        $schoolId = $school->id;
 
         if ($academicYear->school_id !== $schoolId) {
             throw ValidationException::withMessages([
@@ -44,7 +49,7 @@ class ValidateStudentImport
             ]);
         }
 
-        Gate::forUser($actor)->authorize('import', Student::class);
+        $this->authorizeForSchool($actor, $schoolId, 'import', Student::class);
 
         if ($academicYear->isClosed()) {
             throw ValidationException::withMessages([
@@ -52,19 +57,23 @@ class ValidateStudentImport
             ]);
         }
 
-        $canViewSensitive = $actor->can('viewSensitive', Student::class);
-        $today = CurrentSchool::getOrFail()->today();
+        $canViewSensitive = Gate::forUser($actor)->allows('viewSensitive', Student::class);
+        $today = $school->today();
         $maxAdmissionDate = $today->addYear()->startOfDay();
         $minDob = $today->subYears(20)->startOfDay();
         $maxDob = $today->subYears(2)->startOfDay();
 
-        $allClasses = SchoolClass::query()->ordered()->get();
+        $allClasses = SchoolClass::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->ordered()
+            ->get();
         $activeClasses = $allClasses->filter(static fn (SchoolClass $schoolClass): bool => $schoolClass->isActive())->values();
         $inactiveClasses = $allClasses->filter(static fn (SchoolClass $schoolClass): bool => $schoolClass->isInactive())->values();
 
         $activeClassLookup = StudentImportColumns::buildClassLookup($activeClasses);
         $inactiveClassLookup = StudentImportColumns::buildClassLookup($inactiveClasses);
-        $sectionsByClassAndName = $this->loadYearSections($academicYear->id);
+        $sectionsByClassAndName = $this->loadYearSections($schoolId, $academicYear->id);
 
         $rowErrors = [];
         $parsedDrafts = [];
@@ -400,17 +409,17 @@ class ValidateStudentImport
         }
 
         // Bulk-load DB collisions & matching guardians chunked by 500 for constant query counts.
-        $existingAdmissionKeys = $this->findExistingAdmissions(array_values(array_unique(array_filter(
-            array_map(static fn (array $draft): ?string => $draft['admission_no'], $parsedDrafts),
+        $existingAdmissionKeys = $this->findExistingAdmissions($schoolId, array_values(array_unique(array_filter(
+            array_map(static fn (array $draft): ?string => $draft['admission_key'], $parsedDrafts),
             static fn (?string $val): bool => $val !== null,
         ))));
 
         $existingApaarIds = $canViewSensitive
-            ? $this->findExistingApaarIds(array_values(array_unique(array_map('strval', array_keys($apaarOccurrences)))))
+            ? $this->findExistingApaarIds($schoolId, array_values(array_unique(array_map('strval', array_keys($apaarOccurrences)))))
             : [];
 
-        $existingRollKeys = $this->findExistingRollKeys(array_values(array_unique(array_map('strval', array_keys($candidateSectionIds)))));
-        $existingGuardians = $this->findExistingGuardians(array_values(array_unique(array_map('strval', array_keys($candidateMobiles)))));
+        $existingRollKeys = $this->findExistingRollKeys($schoolId, array_values(array_unique(array_map('strval', array_keys($candidateSectionIds)))));
+        $existingGuardians = $this->findExistingGuardians($schoolId, array_values(array_unique(array_map('strval', array_keys($candidateMobiles)))));
 
         foreach ($parsedDrafts as $draft) {
             $rowNumber = $draft['row_number'];
@@ -517,9 +526,11 @@ class ValidateStudentImport
      *
      * @return array<string, array<string, list<Section>>>
      */
-    private function loadYearSections(string $academicYearId): array
+    private function loadYearSections(string $schoolId, string $academicYearId): array
     {
         $sections = Section::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
             ->where('academic_year_id', $academicYearId)
             ->get();
 
@@ -698,18 +709,21 @@ class ValidateStudentImport
     }
 
     /**
-     * Bulk check existing admission numbers for the active school in 500-item chunks.
+     * Bulk check existing case-insensitive admission numbers for the active school in 500-item chunks.
      *
-     * @param  list<string>  $admissionNumbers
+     * @param  list<string>  $lowercasedAdmissionNumbers
      * @return array<string, true>
      */
-    private function findExistingAdmissions(array $admissionNumbers): array
+    private function findExistingAdmissions(string $schoolId, array $lowercasedAdmissionNumbers): array
     {
         $found = [];
 
-        foreach (array_chunk($admissionNumbers, self::LOOKUP_CHUNK_SIZE) as $chunk) {
+        foreach (array_chunk($lowercasedAdmissionNumbers, self::LOOKUP_CHUNK_SIZE) as $chunk) {
+            $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
             $matches = Student::query()
-                ->whereIn('admission_no', $chunk)
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
+                ->whereRaw("LOWER(admission_no) IN ({$placeholders})", $chunk)
                 ->pluck('admission_no');
 
             foreach ($matches as $admissionNo) {
@@ -726,12 +740,14 @@ class ValidateStudentImport
      * @param  list<string>  $apaarIds
      * @return array<string, true>
      */
-    private function findExistingApaarIds(array $apaarIds): array
+    private function findExistingApaarIds(string $schoolId, array $apaarIds): array
     {
         $found = [];
 
         foreach (array_chunk($apaarIds, self::LOOKUP_CHUNK_SIZE) as $chunk) {
             $matches = Student::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->whereIn('apaar_id', $chunk)
                 ->pluck('apaar_id');
 
@@ -749,13 +765,15 @@ class ValidateStudentImport
      * @param  list<string>  $sectionIds
      * @return array<string, true>
      */
-    private function findExistingRollKeys(array $sectionIds): array
+    private function findExistingRollKeys(string $schoolId, array $sectionIds): array
     {
         $found = [];
 
         foreach (array_chunk($sectionIds, self::LOOKUP_CHUNK_SIZE) as $chunk) {
             /** @var Collection<int, Enrollment> $enrollments */
             $enrollments = Enrollment::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->whereIn('section_id', $chunk)
                 ->whereNotNull('roll_number')
                 ->get(['section_id', 'roll_number']);
@@ -776,13 +794,15 @@ class ValidateStudentImport
      * @param  list<string>  $mobiles
      * @return array<string, string>
      */
-    private function findExistingGuardians(array $mobiles): array
+    private function findExistingGuardians(string $schoolId, array $mobiles): array
     {
         $found = [];
 
         foreach (array_chunk($mobiles, self::LOOKUP_CHUNK_SIZE) as $chunk) {
             /** @var Collection<int, Guardian> $guardians */
             $guardians = Guardian::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
                 ->whereIn('mobile', $chunk)
                 ->orderBy('created_at')
                 ->orderBy('id')

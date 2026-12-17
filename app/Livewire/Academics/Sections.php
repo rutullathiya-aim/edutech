@@ -214,7 +214,7 @@ class Sections extends Component
             ->where('academic_year_id', $selectedYear->id)
             ->with([
                 'schoolClass:id,name,sort_order,status',
-                'classTeacher:id,name',
+                'classTeacher:id,name,avatar_path',
             ])
             ->ordered()
             ->get()

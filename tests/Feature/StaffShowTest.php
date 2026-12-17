@@ -209,14 +209,18 @@ it('updates school-owned employment fields from staff details and validates uniq
         ->and($teacherA->fresh()->staff_code)->toBe('STF-0010');
 
     Livewire::test(StaffShow::class, ['membership' => $teacherB])
-        ->call('disableMember')
-        ->assertSet('membership.status', MembershipStatus::Disabled);
+        ->call('openEditModal', $teacherB->id)
+        ->set('form.status', MembershipStatus::Disabled->value)
+        ->call('save')
+        ->assertHasNoErrors();
 
     expect($teacherB->fresh()->isDisabled())->toBeTrue();
 
     Livewire::test(StaffShow::class, ['membership' => $teacherB])
-        ->call('enableMember')
-        ->assertSet('membership.status', MembershipStatus::Active);
+        ->call('openEditModal', $teacherB->id)
+        ->set('form.status', MembershipStatus::Active->value)
+        ->call('save')
+        ->assertHasNoErrors();
 
     expect($teacherB->fresh()->isActive())->toBeTrue();
 });

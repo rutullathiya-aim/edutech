@@ -16,7 +16,8 @@ use App\Enums\FeeHeadAppliesTo;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Livewire\Fees\Setup as FeesSetup;
-use App\Livewire\Students\Show as StudentShow;
+use App\Livewire\Students\Show\Fees as StudentShowFees;
+use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\ConcessionType;
@@ -569,14 +570,16 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
         ->assertSee('₹40,000.00')
         ->assertDontSee('data-test="assign-concession-button"', false)
         ->assertDontSee('data-test="sync-student-charges-button"', false)
-        ->assertDontSee('data-test="assign-optional-head-button"', false)
+        ->assertDontSee('data-test="assign-optional-head-button"', false);
+
+    Livewire::actingAs($accountant)
+        ->test(StudentShowFees::class, ['student' => $student])
         ->call('openAssignConcessionModal')
         ->assertForbidden();
 
     // 4) Owner sees yearly preview when setting optional override, assigns concession & optional head, and syncs charges.
     $showOwner = Livewire::actingAs($owner)
-        ->test(StudentShow::class, ['student' => $student])
-        ->call('setTab', 'fees')
+        ->test(StudentShowFees::class, ['student' => $student])
         ->call('openAssignConcessionModal')
         ->set('assignConcessionTypeId', $concession->id)
         ->set('assignConcessionReason', 'Staff child approval')

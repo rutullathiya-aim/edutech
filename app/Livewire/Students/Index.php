@@ -9,8 +9,8 @@ use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Models\Student;
-use App\Support\LikePattern;
-use App\Support\MobileNumber;
+use App\Queries\StudentDirectoryQuery;
+use App\Tenant\CurrentSchool;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -23,10 +23,17 @@ use Livewire\WithPagination;
 
 /**
  * @property-read School $school
+ * @property-read AcademicYear|null $currentAcademicYear
+ * @property-read bool $canCreate
+ * @property-read bool $canImport
  * @property-read bool $canManage
  * @property-read Collection<int, AcademicYear> $academicYears
  * @property-read Collection<int, SchoolClass> $classes
  * @property-read Collection<int, Section> $sections
+ * @property-read list<StudentStatus> $filterStatusOptions
+ * @property-read bool $hasSearchFilter
+ * @property-read bool $hasActiveFilters
+ * @property-read array{total_count: int, active_count: int, passed_out_count: int, left_count: int} $stats
  * @property-read LengthAwarePaginator<int, Student> $students
  */
 #[Title('Students')]
@@ -34,21 +41,29 @@ class Index extends Component
 {
     use InteractsWithStudentScreens, WithPagination;
 
-    public string $academic_year_id = '';
+    private const int PER_PAGE = 25;
 
-    public string $class_id = '';
+    private const int MAX_SEARCH_LENGTH = 100;
 
-    public string $section_id = '';
+    public mixed $academic_year_id = '';
 
-    public string $status = '';
+    public mixed $class_id = '';
 
-    public string $search = '';
+    public mixed $section_id = '';
+
+    public mixed $status = '';
+
+    public mixed $search = '';
 
     /**
      * Re-authorize students directory access on every Livewire request.
      */
     public function boot(): void
     {
+        if ($schoolId = CurrentSchool::id()) {
+            setPermissionsTeamId($schoolId);
+        }
+
         $this->authorize('viewAny', Student::class);
     }
 
@@ -57,70 +72,110 @@ class Index extends Component
      */
     public function mount(): void
     {
-        $years = $this->academicYears;
-        $defaultYear = $years->firstWhere('is_current', true) ?? $years->first();
-
-        $this->academic_year_id = $defaultYear !== null ? $defaultYear->id : '';
+        $this->academic_year_id = $this->defaultAcademicYearId();
     }
 
     /**
-     * Reset dependent section filter and pagination when the academic year changes.
+     * Normalize year filter, clear dependent section filter, and reset pagination.
      */
     public function updatedAcademicYearId(): void
     {
+        $this->academic_year_id = $this->normalizedUlid($this->academic_year_id) ?? '';
         $this->section_id = '';
         $this->resetPage();
-        $this->clearComputedCaches();
+        $this->clearFilterCaches();
     }
 
     /**
-     * Reset dependent section filter and pagination when the class changes.
+     * Normalize class filter, clear dependent section filter, and reset pagination.
      */
     public function updatedClassId(): void
     {
+        $this->class_id = $this->normalizedUlid($this->class_id) ?? '';
         $this->section_id = '';
         $this->resetPage();
-        $this->clearComputedCaches();
+        $this->clearFilterCaches();
     }
 
     /**
-     * Reset pagination when section filter changes.
+     * Normalize section filter and reset pagination.
      */
     public function updatedSectionId(): void
     {
+        $this->section_id = $this->normalizedUlid($this->section_id) ?? '';
         $this->resetPage();
-        unset($this->students);
+        $this->clearFilterCaches();
     }
 
     /**
-     * Reset pagination when status filter changes.
+     * Normalize status filter and reset pagination.
      */
     public function updatedStatus(): void
     {
+        $this->status = $this->normalizedStatusFilter()?->value ?? '';
         $this->resetPage();
-        unset($this->students);
+        $this->clearFilterCaches();
     }
 
     /**
-     * Reset pagination when search query changes.
+     * Normalize search query, clamp length, and reset pagination.
      */
     public function updatedSearch(): void
     {
+        $this->search = $this->clampSearch($this->search);
         $this->resetPage();
-        unset($this->students);
+        $this->clearFilterCaches();
+    }
+
+    /**
+     * Clear active search/class/section/status filters and restore the default academic year filter.
+     */
+    public function resetFilters(): void
+    {
+        $this->reset(['class_id', 'section_id', 'status', 'search']);
+        $this->academic_year_id = $this->defaultAcademicYearId();
+        $this->resetPage();
+        $this->clearFilterCaches();
+    }
+
+    /**
+     * Resolve the current academic year from the loaded school years list without an extra query.
+     */
+    #[Computed]
+    public function currentAcademicYear(): ?AcademicYear
+    {
+        return $this->academicYears->firstWhere('is_current', true);
     }
 
     /**
      * Determine whether the signed-in user may admit or edit students.
      */
     #[Computed]
-    public function canManage(): bool
+    public function canCreate(): bool
     {
         return auth()->user()?->can('create', Student::class) ?? false;
     }
 
     /**
-     * Get all classes in this school for the filter dropdown.
+     * Determine whether the signed-in user may bulk-import students.
+     */
+    #[Computed]
+    public function canImport(): bool
+    {
+        return auth()->user()?->can('import', Student::class) ?? false;
+    }
+
+    /**
+     * Determine whether the signed-in user may manage students (backwards-compatible alias for directory view).
+     */
+    #[Computed]
+    public function canManage(): bool
+    {
+        return $this->canCreate;
+    }
+
+    /**
+     * Get all classes in this school for the filter dropdown with minimal columns.
      *
      * @return Collection<int, SchoolClass>
      */
@@ -128,117 +183,105 @@ class Index extends Component
     public function classes(): Collection
     {
         return SchoolClass::query()
+            ->select(['id', 'school_id', 'name', 'sort_order'])
             ->ordered()
             ->get();
     }
 
     /**
-     * Get sections filtered by selected academic year and optional class.
+     * Get sections filtered by selected academic year and optional class with minimal columns.
      *
      * @return Collection<int, Section>
      */
     #[Computed]
     public function sections(): Collection
     {
-        if ($this->academic_year_id === '' || ! Str::isUlid($this->academic_year_id)) {
+        $yearId = $this->normalizedUlid($this->academic_year_id);
+
+        if ($yearId === null) {
             return new Collection;
         }
 
-        $classFilter = $this->class_id !== '' && Str::isUlid($this->class_id) ? $this->class_id : null;
+        $classId = $this->normalizedUlid($this->class_id);
 
         return Section::query()
-            ->where('academic_year_id', $this->academic_year_id)
-            ->when($classFilter !== null, fn (Builder $query) => $query->where('class_id', $classFilter))
+            ->select(['id', 'school_id', 'academic_year_id', 'class_id', 'name'])
+            ->where('academic_year_id', $yearId)
+            ->when($classId !== null, static fn (Builder $query) => $query->where('class_id', $classId))
             ->with('schoolClass:id,school_id,name,sort_order')
             ->orderBy('name')
             ->get();
     }
 
     /**
-     * Load paginated non-sensitive student rows with constant query count regardless of student volume.
+     * Get lifecycle status options for the filter selector.
+     *
+     * @return list<StudentStatus>
+     */
+    #[Computed]
+    public function filterStatusOptions(): array
+    {
+        return StudentStatus::cases();
+    }
+
+    /**
+     * Determine whether a search query is currently entered.
+     */
+    #[Computed]
+    public function hasSearchFilter(): bool
+    {
+        return trim($this->clampSearch($this->search)) !== '';
+    }
+
+    /**
+     * Determine whether any table search or non-default filter is active.
+     */
+    #[Computed]
+    public function hasActiveFilters(): bool
+    {
+        $yearId = $this->normalizedUlid($this->academic_year_id) ?? '';
+
+        return $this->hasSearchFilter
+            || $this->normalizedUlid($this->class_id) !== null
+            || $this->normalizedUlid($this->section_id) !== null
+            || $this->normalizedStatusFilter() instanceof StudentStatus
+            || $yearId !== $this->defaultAcademicYearId();
+    }
+
+    /**
+     * Compute student directory summary counts via lightweight SQL aggregates.
+     *
+     * @return array{total_count: int, active_count: int, passed_out_count: int, left_count: int}
+     */
+    #[Computed]
+    public function stats(): array
+    {
+        return app(StudentDirectoryQuery::class)->stats($this->school->id);
+    }
+
+    /**
+     * Load SQL-paginated non-sensitive student rows for the current page with constant query count.
      *
      * @return LengthAwarePaginator<int, Student>
      */
     #[Computed]
     public function students(): LengthAwarePaginator
     {
-        $like = LikePattern::escaped($this->search);
-        $mobileLike = $this->resolveMobileLikePattern();
-        $yearFilter = $this->academic_year_id !== '' && Str::isUlid($this->academic_year_id) ? $this->academic_year_id : null;
-        $classFilter = $this->class_id !== '' && Str::isUlid($this->class_id) ? $this->class_id : null;
-        $sectionFilter = $this->section_id !== '' && Str::isUlid($this->section_id) ? $this->section_id : null;
-
-        return Student::query()
-            ->select([
-                'students.id',
-                'students.school_id',
-                'students.admission_no',
-                'students.admission_date',
-                'students.name',
-                'students.gender',
-                'students.status',
-            ])
-            ->when(
-                $yearFilter !== null || $classFilter !== null || $sectionFilter !== null,
-                function (Builder $query) use ($yearFilter, $classFilter, $sectionFilter): void {
-                    $query->whereHas('enrollments', function (Builder $enrollmentQuery) use ($yearFilter, $classFilter, $sectionFilter): void {
-                        if ($yearFilter !== null) {
-                            $enrollmentQuery->where('academic_year_id', $yearFilter);
-                        }
-
-                        if ($sectionFilter !== null) {
-                            $enrollmentQuery->where('section_id', $sectionFilter);
-                        } elseif ($classFilter !== null) {
-                            $enrollmentQuery->whereHas('section', function (Builder $sectionQuery) use ($classFilter): void {
-                                $sectionQuery->where('class_id', $classFilter);
-                            });
-                        }
-                    });
-                },
-            )
-            ->when(
-                $this->status !== '' && StudentStatus::tryFrom($this->status) !== null,
-                fn (Builder $query) => $query->where('students.status', $this->status),
-            )
-            ->when($like !== null || $mobileLike !== null, function (Builder $query) use ($like, $mobileLike): void {
-                $query->where(static function (Builder $searchQuery) use ($like, $mobileLike): void {
-                    if ($like !== null) {
-                        $searchQuery->whereRaw("students.name LIKE ? ESCAPE '!'", [$like])
-                            ->orWhereRaw("students.admission_no LIKE ? ESCAPE '!'", [$like]);
-                    }
-
-                    if ($mobileLike !== null) {
-                        $method = $like !== null ? 'orWhereHas' : 'whereHas';
-                        $searchQuery->{$method}('guardians', static function (Builder $guardianQuery) use ($mobileLike): void {
-                            $guardianQuery->whereRaw("guardians.mobile LIKE ? ESCAPE '!'", [$mobileLike]);
-                        });
-                    }
-                });
-            })
-            ->with([
-                'enrollments' => static function ($query) use ($yearFilter): void {
-                    if ($yearFilter !== null) {
-                        $query->where('academic_year_id', $yearFilter);
-                    }
-
-                    $query->with([
-                        'academicYear:id,school_id,is_current,starts_on',
-                        'section:id,school_id,class_id,academic_year_id,name',
-                        'section.schoolClass:id,school_id,name,sort_order',
-                    ]);
-                },
-                'studentGuardians' => static function ($query): void {
-                    $query->where('is_primary', true)
-                        ->with('guardian:id,school_id,name,mobile');
-                },
-            ])
-            ->orderBy('students.name')
-            ->orderBy('students.id')
-            ->paginate(25);
+        return app(StudentDirectoryQuery::class)->paginate(
+            schoolId: $this->school->id,
+            search: $this->clampSearch($this->search),
+            academicYearId: $this->normalizedUlid($this->academic_year_id),
+            classId: $this->normalizedUlid($this->class_id),
+            sectionId: $this->normalizedUlid($this->section_id),
+            statusFilter: $this->normalizedStatusFilter(),
+            page: (int) $this->getPage(),
+            perPage: self::PER_PAGE,
+            onPageClamped: fn (int $clampedPage): mixed => $this->setPage($clampedPage),
+        );
     }
 
     /**
-     * Render the students list view.
+     * Render the students directory view.
      */
     public function render(): View
     {
@@ -246,36 +289,56 @@ class Index extends Component
     }
 
     /**
-     * Normalize user mobile search input before escaping for LIKE lookup on guardians.mobile.
+     * Invalidate filter-dependent computed caches when search or filter state changes.
      */
-    private function resolveMobileLikePattern(): ?string
+    protected function clearFilterCaches(): void
     {
-        $trimmed = trim($this->search);
-
-        if ($trimmed === '') {
-            return null;
-        }
-
-        $normalized = MobileNumber::normalize($trimmed);
-
-        if ($normalized !== null && MobileNumber::isValid($normalized)) {
-            return LikePattern::escaped($normalized);
-        }
-
-        $digits = preg_replace('/\D+/', '', $trimmed);
-
-        if (is_string($digits) && strlen($digits) >= 4) {
-            return LikePattern::escaped($digits);
-        }
-
-        return null;
+        unset(
+            $this->sections,
+            $this->students,
+            $this->hasSearchFilter,
+            $this->hasActiveFilters,
+        );
     }
 
     /**
-     * Clear memoized filter and directory caches.
+     * Bound client-supplied search input cleanly to a safe maximum length.
      */
-    private function clearComputedCaches(): void
+    private function clampSearch(mixed $value): string
     {
-        unset($this->sections, $this->students);
+        return is_string($value) ? mb_substr($value, 0, self::MAX_SEARCH_LENGTH) : '';
+    }
+
+    /**
+     * Normalize a potential ULID string filter value safely or return null when empty/invalid.
+     */
+    private function normalizedUlid(mixed $value): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $trimmed = trim($value);
+
+        return $trimmed !== '' && Str::isUlid($trimmed) ? $trimmed : null;
+    }
+
+    /**
+     * Normalize any client-supplied status filter safely to a StudentStatus enum case.
+     */
+    private function normalizedStatusFilter(): ?StudentStatus
+    {
+        return is_string($this->status) ? StudentStatus::tryFrom(trim($this->status)) : null;
+    }
+
+    /**
+     * Determine the default academic year ID (current year first, otherwise most recent year).
+     */
+    private function defaultAcademicYearId(): string
+    {
+        $years = $this->academicYears;
+        $defaultYear = $years->firstWhere('is_current', true) ?? $years->first();
+
+        return $defaultYear !== null ? $defaultYear->id : '';
     }
 }

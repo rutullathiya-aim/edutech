@@ -2,34 +2,39 @@
 
 namespace App\Actions\Students;
 
+use App\Concerns\InteractsWithTenantActions;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\User;
 use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
-use Illuminate\Support\Facades\Gate;
 
 class SuggestAdmissionNumber
 {
+    use InteractsWithTenantActions;
+
     /**
      * Suggest the next sequential admission number for the current school based on its latest admission number or a seed.
      */
     public function handle(User $actor, ?string $seedAdmissionNo = null): ?string
     {
-        CurrentSchool::getOrFail();
+        $school = CurrentSchool::getOrFail();
 
-        Gate::forUser($actor)->authorize('create', Student::class);
+        $this->authorizeForSchool($actor, $school->id, 'create', Student::class);
 
         $baseAdmissionNo = $seedAdmissionNo !== null && trim($seedAdmissionNo) !== ''
             ? trim($seedAdmissionNo)
             : Student::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $school->id)
                 ->latest('created_at')
                 ->latest('id')
                 ->value('admission_no');
 
         if (! is_string($baseAdmissionNo) || trim($baseAdmissionNo) === '') {
-            $year = now(IndianDate::TIMEZONE)->format('Y');
+            $year = $school->today()->format('Y') ?: IndianDate::today()->format('Y');
 
-            return $this->nextAvailableCandidate("ADM-{$year}-", 1, 4);
+            return $this->nextAvailableCandidate($school->id, "ADM-{$year}-", 1, 4);
         }
 
         if (preg_match('/^(.*?)(\d+)$/', trim($baseAdmissionNo), $matches) !== 1) {
@@ -45,13 +50,13 @@ class SuggestAdmissionNumber
         $padWidth = strlen($digits);
         $nextNumber = (int) $digits + 1;
 
-        return $this->nextAvailableCandidate($prefix, $nextNumber, $padWidth);
+        return $this->nextAvailableCandidate($school->id, $prefix, $nextNumber, $padWidth);
     }
 
     /**
-     * Find the first unused formatted candidate starting from the given number.
+     * Find the first unused formatted candidate starting from the given number within the school.
      */
-    private function nextAvailableCandidate(string $prefix, int $startNumber, int $padWidth): ?string
+    private function nextAvailableCandidate(string $schoolId, string $prefix, int $startNumber, int $padWidth): ?string
     {
         $number = $startNumber;
 
@@ -63,7 +68,13 @@ class SuggestAdmissionNumber
                 return null;
             }
 
-            if (! Student::query()->where('admission_no', $candidate)->exists()) {
+            $exists = Student::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $schoolId)
+                ->where('admission_no', $candidate)
+                ->exists();
+
+            if (! $exists) {
                 return $candidate;
             }
 

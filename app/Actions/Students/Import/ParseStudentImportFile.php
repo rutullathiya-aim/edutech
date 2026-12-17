@@ -3,6 +3,7 @@
 namespace App\Actions\Students\Import;
 
 use App\Actions\Students\Import\Data\ParsedStudentImport;
+use App\Concerns\InteractsWithTenantActions;
 use App\Models\Student;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
@@ -19,14 +20,16 @@ use Throwable;
 
 class ParseStudentImportFile
 {
+    use InteractsWithTenantActions;
+
     /**
      * Parse an uploaded XLSX or CSV spreadsheet using explicit reader type without loading unsafe metadata or > 1,000 rows.
      */
     public function handle(User $actor, string $filePath, string $extension): ParsedStudentImport
     {
-        CurrentSchool::getOrFail();
+        $school = CurrentSchool::getOrFail();
 
-        Gate::forUser($actor)->authorize('import', Student::class);
+        $this->authorizeForSchool($actor, $school->id, 'import', Student::class);
 
         $normalizedExtension = Str::lower(trim($extension));
 
@@ -50,7 +53,7 @@ class ParseStudentImportFile
             ]);
         }
 
-        $canViewSensitive = $actor->can('viewSensitive', Student::class);
+        $canViewSensitive = Gate::forUser($actor)->allows('viewSensitive', Student::class);
         $reader = null;
 
         try {

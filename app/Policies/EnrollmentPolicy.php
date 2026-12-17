@@ -52,6 +52,14 @@ class EnrollmentPolicy
     }
 
     /**
+     * Enrollments cannot be permanently deleted.
+     */
+    public function forceDelete(User $user, Enrollment $enrollment): bool
+    {
+        return false;
+    }
+
+    /**
      * Scope enrollment visibility; narrow Teacher access to assigned sections once class teachers exist.
      */
     protected function canViewEnrollmentRecord(User $user, Enrollment $enrollment): bool
