@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Livewire\Schools;
+namespace App\Livewire\Academics;
 
 use App\Actions\Attendance\UpdateWeeklyOffDays;
 use App\Models\School;
@@ -9,14 +9,14 @@ use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Computed;
-use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
+ * Configure school-level attendance and calendar settings inside Academics.
+ *
  * @property-read School $school
  * @property-read array<int, string> $weekdayOptions
  */
-#[Title('Attendance settings')]
 class Settings extends Component
 {
     /**
@@ -31,11 +31,11 @@ class Settings extends Component
      */
     public function boot(): void
     {
-        $this->authorize('manageSettings', $this->school);
+        $this->authorize('manageSettings', School::class);
     }
 
     /**
-     * Authorize school settings management and load the school's current weekly off days.
+     * Load the school's current weekly off days on initial mount.
      */
     public function mount(): void
     {
@@ -47,7 +47,7 @@ class Settings extends Component
      */
     public function save(UpdateWeeklyOffDays $updateWeeklyOffDays): void
     {
-        $this->authorize('manageSettings', $this->school);
+        $this->authorize('manageSettings', School::class);
 
         $actor = auth()->user();
 
@@ -103,11 +103,11 @@ class Settings extends Component
     }
 
     /**
-     * Render the school attendance settings view.
+     * Render the academics settings view.
      */
     public function render(): View
     {
-        return view('livewire.schools.settings');
+        return view('livewire.academics.settings');
     }
 
     /**

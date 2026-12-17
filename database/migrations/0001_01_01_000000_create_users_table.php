@@ -18,8 +18,17 @@ return new class extends Migration
             $table->timestamp('email_verified_at')->nullable();
             $table->string('mobile', 20)->nullable()->unique();
             $table->timestamp('mobile_verified_at')->nullable();
+            $table->string('avatar_path', 255)->nullable();
+            $table->string('gender', 20)->nullable();
+            $table->date('date_of_birth')->nullable();
+            $table->string('blood_group', 5)->nullable();
+            $table->string('address_line', 255)->nullable();
+            $table->string('city', 100)->nullable();
+            $table->string('state', 100)->nullable();
+            $table->char('pincode', 6)->nullable();
             $table->string('password')->nullable();
             $table->boolean('is_platform_admin')->default(false);
+            $table->timestamp('last_login_at')->nullable();
             $table->rememberToken();
             $table->timestamps();
         });

@@ -181,7 +181,7 @@
                                         type="text"
                                         inputmode="decimal"
                                         wire:model.live.debounce.200ms="amountInput"
-                                        :readonly="$allocationMode === 'manual'"
+                                        :disabled="$allocationMode === 'manual'"
                                         data-test="collect-amount-input"
                                     />
                                     <flux:error name="amountInput" />
@@ -189,9 +189,9 @@
 
                                 <flux:field>
                                     <flux:label :required="true">{{ __('Payment date') }}</flux:label>
-                                    <flux:input
-                                        type="date"
+                                    <x-date-picker
                                         wire:model="paidOn"
+                                        required
                                         data-test="collect-paid-on-input"
                                     />
                                     <flux:error name="paidOn" />
@@ -241,8 +241,7 @@
                                     @if ($modeEnum->requiresInstrumentDetails())
                                         <flux:field>
                                             <flux:label>{{ __('Cheque / DD date') }}</flux:label>
-                                            <flux:input
-                                                type="date"
+                                            <x-date-picker
                                                 wire:model="chequeDate"
                                                 data-test="collect-cheque-date-input"
                                             />
@@ -407,7 +406,7 @@
                                                         <flux:button
                                                             size="sm"
                                                             variant="ghost"
-                                                            wire:click="openCancelReceiptModal(@js($receipt->id))"
+                                                            wire:click="openCancelReceiptModal({{ \Illuminate\Support\Js::from($receipt->id) }})"
                                                             data-test="cancel-receipt-{{ $receipt->id }}"
                                                         >
                                                             {{ __('Cancel') }}

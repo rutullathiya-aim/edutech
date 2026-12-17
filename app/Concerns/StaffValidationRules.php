@@ -4,7 +4,9 @@ namespace App\Concerns;
 
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
+use App\Models\Membership;
 use App\Models\User;
+use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
 use Illuminate\Validation\Rule;
 
@@ -114,6 +116,44 @@ trait StaffValidationRules
     }
 
     /**
+     * Get validation rules for a school staff code.
+     *
+     * @return array<int, mixed>
+     */
+    protected function staffCodeRules(string $schoolId, ?string $ignoreMembershipId = null): array
+    {
+        $uniqueRule = Rule::unique(Membership::class, 'staff_code')
+            ->where(static fn ($query) => $query->where('school_id', $schoolId));
+
+        if ($ignoreMembershipId !== null) {
+            $uniqueRule->ignore($ignoreMembershipId);
+        }
+
+        return [
+            'bail',
+            'required',
+            'string',
+            'max:30',
+            $uniqueRule,
+        ];
+    }
+
+    /**
+     * Get validation rules for staff joining date.
+     *
+     * @return array<int, mixed>
+     */
+    protected function staffJoinedAtRules(): array
+    {
+        return [
+            'bail',
+            'required',
+            'date',
+            'before_or_equal:'.IndianDate::today()->toDateString(),
+        ];
+    }
+
+    /**
      * Get shared validation error messages for staff membership inputs.
      *
      * @return array<string, string>
@@ -141,6 +181,8 @@ trait StaffValidationRules
             'email' => __('email address'),
             'role' => __('role'),
             'status' => __('status'),
+            'staff_code' => __('staff ID'),
+            'joined_at' => __('date of joining'),
         ];
     }
 }

@@ -210,7 +210,7 @@ class Admin extends Component
         }
 
         $rawHoliday = Holiday::query()
-            ->where('date', $todayStr)
+            ->coveringDate($todayStr)
             ->value('name');
 
         $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;

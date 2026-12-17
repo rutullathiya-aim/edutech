@@ -3,8 +3,10 @@
 namespace App\Models;
 
 use App\Casts\DateOnly;
+use App\Enums\HolidayType;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\ScopedBySchool;
+use App\Support\IndianDate;
 use Carbon\CarbonImmutable;
 use Database\Factories\HolidayFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -19,13 +21,15 @@ use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * Represents a declared school holiday within an academic year.
+ * Represents a declared single-day or multi-day school holiday within an academic year.
  *
  * @property string $id
  * @property string $school_id
  * @property string $academic_year_id
- * @property CarbonImmutable $date
+ * @property CarbonImmutable $starts_on
+ * @property CarbonImmutable $ends_on
  * @property string $name
+ * @property HolidayType $type
  * @property CarbonImmutable|null $created_at
  * @property CarbonImmutable|null $updated_at
  * @property-read School $school
@@ -33,13 +37,24 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 #[Fillable([
     'academic_year_id',
-    'date',
+    'starts_on',
+    'ends_on',
     'name',
+    'type',
 ])]
 class Holiday extends Model
 {
     /** @use HasFactory<HolidayFactory> */
     use BelongsToSchool, HasFactory, HasUlids, LogsActivity, ScopedBySchool;
+
+    /**
+     * The model's default values for attributes.
+     *
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'type' => HolidayType::General->value,
+    ];
 
     /**
      * The "booted" method of the model.
@@ -62,14 +77,32 @@ class Holiday extends Model
 
             $attributes = $holiday->getAttributes();
             $rawName = $attributes['name'] ?? null;
-            $rawDate = $attributes['date'] ?? null;
+            $rawStartsOn = $attributes['starts_on'] ?? null;
+            $rawEndsOn = $attributes['ends_on'] ?? null;
+            $rawType = $attributes['type'] ?? null;
 
             if (! is_string($rawName) || trim($rawName) === '') {
                 throw new InvalidArgumentException('A holiday name is required.');
             }
 
-            if ($rawDate === null || (is_string($rawDate) && trim($rawDate) === '')) {
-                throw new InvalidArgumentException('A holiday date is required.');
+            if (
+                $rawStartsOn === null
+                || (is_string($rawStartsOn) && trim($rawStartsOn) === '')
+                || $rawEndsOn === null
+                || (is_string($rawEndsOn) && trim($rawEndsOn) === '')
+            ) {
+                throw new InvalidArgumentException('Both start date and end date are required for a holiday.');
+            }
+
+            if ($holiday->ends_on->lessThan($holiday->starts_on)) {
+                throw new InvalidArgumentException('The holiday end date must be on or after the start date.');
+            }
+
+            if (
+                ! $rawType instanceof HolidayType
+                && (! is_string($rawType) || HolidayType::tryFrom($rawType) === null)
+            ) {
+                throw new InvalidArgumentException('A valid holiday type is required.');
             }
         });
 
@@ -91,7 +124,9 @@ class Holiday extends Model
     protected function casts(): array
     {
         return [
-            'date' => DateOnly::class,
+            'starts_on' => DateOnly::class,
+            'ends_on' => DateOnly::class,
+            'type' => HolidayType::class,
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',
         ];
@@ -104,7 +139,7 @@ class Holiday extends Model
     {
         return LogOptions::defaults()
             ->useLogName('holiday')
-            ->logOnly(['academic_year_id', 'date', 'name'])
+            ->logOnly(['academic_year_id', 'starts_on', 'ends_on', 'name', 'type'])
             ->logOnlyDirty()
             ->dontLogEmptyChanges();
     }
@@ -120,6 +155,62 @@ class Holiday extends Model
     }
 
     /**
+     * Determine whether this holiday is classified as a general holiday.
+     */
+    public function isGeneral(): bool
+    {
+        return $this->type === HolidayType::General;
+    }
+
+    /**
+     * Determine whether this holiday is classified as a vacation.
+     */
+    public function isVacation(): bool
+    {
+        return $this->type === HolidayType::Vacation;
+    }
+
+    /**
+     * Determine whether this holiday spans multiple calendar days.
+     */
+    public function isMultiDay(): bool
+    {
+        return ! $this->starts_on->isSameDay($this->ends_on);
+    }
+
+    /**
+     * Count the inclusive number of calendar days covered by this holiday.
+     */
+    public function dayCount(): int
+    {
+        return (int) $this->starts_on->diffInDays($this->ends_on) + 1;
+    }
+
+    /**
+     * Format the holiday date or inclusive date range using Indian dd/mm/yyyy format.
+     */
+    public function formattedDateRange(): string
+    {
+        $start = IndianDate::format($this->starts_on);
+
+        if (! $this->isMultiDay()) {
+            return $start;
+        }
+
+        return "{$start} – ".IndianDate::format($this->ends_on);
+    }
+
+    /**
+     * Format the inclusive holiday duration as a singular or plural day count.
+     */
+    public function formattedDuration(): string
+    {
+        $days = $this->dayCount();
+
+        return trans_choice('{1} :count day|[2,*] :count days', $days, ['count' => $days]);
+    }
+
+    /**
      * Build a deterministic optimistic-concurrency version token for this persisted holiday state.
      */
     public function versionToken(): string
@@ -127,19 +218,43 @@ class Holiday extends Model
         return hash('sha256', json_encode([
             (string) ($this->getKey() ?? ''),
             $this->academic_year_id,
-            $this->date->toDateString(),
+            $this->starts_on->toDateString(),
+            $this->ends_on->toDateString(),
             $this->name,
+            $this->type->value,
             $this->updated_at?->format('U.u') ?? '',
         ], JSON_THROW_ON_ERROR));
     }
 
     /**
-     * Scope a query to order holidays chronologically by date and name.
+     * Scope a query to order holidays chronologically by start date, end date, and name.
      *
      * @param  Builder<Holiday>  $query
      */
     public function scopeOrdered(Builder $query): void
     {
-        $query->orderBy('date')->orderBy('name')->orderBy('id');
+        $query->orderBy('starts_on')->orderBy('ends_on')->orderBy('name')->orderBy('id');
+    }
+
+    /**
+     * Scope a query to holidays covering a given YYYY-MM-DD calendar date.
+     *
+     * @param  Builder<Holiday>  $query
+     */
+    public function scopeCoveringDate(Builder $query, string $dateString): void
+    {
+        $query->where('starts_on', '<=', $dateString)
+            ->where('ends_on', '>=', $dateString);
+    }
+
+    /**
+     * Scope a query to holidays overlapping the inclusive [startsOn, endsOn] date range.
+     *
+     * @param  Builder<Holiday>  $query
+     */
+    public function scopeOverlappingRange(Builder $query, string $startsOn, string $endsOn): void
+    {
+        $query->where('starts_on', '<=', $endsOn)
+            ->where('ends_on', '>=', $startsOn);
     }
 }

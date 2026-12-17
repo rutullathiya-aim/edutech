@@ -392,7 +392,8 @@ test('Dashboard shows No attendance today instead of pending count on Sundays an
     Holiday::factory()->create([
         'school_id' => $school->id,
         'academic_year_id' => $structure['year']->id,
-        'date' => '2026-11-26',
+        'starts_on' => '2026-11-26',
+        'ends_on' => '2026-11-26',
         'name' => 'Diwali',
     ]);
     CurrentSchool::forget();

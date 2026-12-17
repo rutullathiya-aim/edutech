@@ -3,10 +3,10 @@
         :school="$this->school"
         :academic-year="$this->currentAcademicYear"
         :title="__('Academics')"
-        :text="__('Manage academic years, classes, sections, subjects, curriculum, and holidays.')"
+        :text="__('Manage academic years, classes, sections, subjects, holidays, and settings.')"
     />
-    <div class="border-b border-zinc-200 dark:border-zinc-700 -mt-4">
-        <flux:navbar scrollable aria-label="{{ __('Academics sections') }}" class="academics-tabs py-0!">
+    <div class="border-b border-zinc-200 dark:border-zinc-700">
+        <flux:navbar scrollable aria-label="{{ __('Academics sections') }}" class="page-tabs py-0!">
             @foreach ($this->visibleTabs as $tabOption)
                 <flux:navbar.item
                     wire:key="academics-tab-{{ $tabOption->value }}"
@@ -32,9 +32,9 @@
         <livewire:academics.sections :key="'academics-tab-panel-sections'" />
     @elseif ($activeTab === \App\Enums\AcademicsTab::Subjects->value)
         <livewire:academics.subjects :key="'academics-tab-panel-subjects'" />
-    @elseif ($activeTab === \App\Enums\AcademicsTab::Curriculum->value)
-        <livewire:academics.curriculum :key="'academics-tab-panel-curriculum'" />
     @elseif ($activeTab === \App\Enums\AcademicsTab::Holidays->value)
         <livewire:academics.holidays :key="'academics-tab-panel-holidays'" />
+    @elseif ($activeTab === \App\Enums\AcademicsTab::Settings->value)
+        <livewire:academics.settings :key="'academics-tab-panel-settings'" />
     @endif
 </div>

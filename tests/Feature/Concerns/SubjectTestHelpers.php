@@ -41,16 +41,3 @@ if (! function_exists('actInSchoolForSubjects')) {
         $user->unsetRelation('roles')->unsetRelation('permissions');
     }
 }
-
-if (! function_exists('actInSchoolForCurriculum')) {
-    /**
-     * Enter a school's authorization context for curriculum component testing.
-     */
-    function actInSchoolForCurriculum(User $user, School $school): void
-    {
-        test()->actingAs($user);
-        CurrentSchool::set($school);
-        setPermissionsTeamId($school->id);
-        $user->unsetRelation('roles')->unsetRelation('permissions');
-    }
-}

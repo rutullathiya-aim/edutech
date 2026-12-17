@@ -59,13 +59,13 @@
                 <div class="flex flex-wrap items-end gap-4">
                     <flux:field>
                         <flux:label>{{ __('From date') }}</flux:label>
-                        <flux:input type="date" wire:model.live="dayBookStart" data-test="day-book-start-input" />
+                        <x-date-picker wire:model.live="dayBookStart" data-test="day-book-start-input" />
                         <flux:error name="dayBookStart" />
                     </flux:field>
 
                     <flux:field>
                         <flux:label>{{ __('To date') }}</flux:label>
-                        <flux:input type="date" wire:model.live="dayBookEnd" data-test="day-book-end-input" />
+                        <x-date-picker wire:model.live="dayBookEnd" data-test="day-book-end-input" />
                         <flux:error name="dayBookEnd" />
                     </flux:field>
 
@@ -288,7 +288,7 @@
 
                     <flux:field>
                         <flux:label>{{ __('As of date') }}</flux:label>
-                        <flux:input type="date" wire:model.live="defaultersAsOfDate" data-test="defaulters-as-of-input" />
+                        <x-date-picker wire:model.live="defaultersAsOfDate" data-test="defaulters-as-of-input" />
                         <flux:error name="defaultersAsOfDate" />
                     </flux:field>
 

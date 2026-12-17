@@ -126,7 +126,8 @@ test('Monthly register export generates XLSX in private tmp with mid-month leave
     Holiday::factory()->create([
         'school_id' => $school->id,
         'academic_year_id' => $year->id,
-        'date' => '2026-11-11',
+        'starts_on' => '2026-11-11',
+        'ends_on' => '2026-11-11',
         'name' => 'Annual Day',
     ]);
 
@@ -369,7 +370,8 @@ test('Monthly register export uses at most 3 data queries regardless of student 
         Holiday::factory()->create([
             'school_id' => $school->id,
             'academic_year_id' => $year->id,
-            'date' => '2026-11-11',
+            'starts_on' => '2026-11-11',
+            'ends_on' => '2026-11-11',
             'name' => 'Festival',
         ]);
 

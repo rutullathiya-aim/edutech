@@ -8,11 +8,10 @@ use App\Models\Holiday;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Update an existing planned holiday within an open academic year of the active school.
+ * Update an existing single-day or multi-day holiday within an open academic year of the active school.
  *
  * @phpstan-import-type HolidayInput from ValidatesHolidayPayload
  */
@@ -26,7 +25,7 @@ class UpdateHoliday
     public const string CLOSED_YEAR_MESSAGE = 'Holidays in a closed academic year cannot be edited.';
 
     /**
-     * Authorize, lock school/year/holiday rows, enforce date and concurrency rules, and update the holiday.
+     * Authorize, lock school/year/holiday rows, enforce date-range and concurrency rules, and update the holiday.
      *
      * @param  HolidayInput  $input
      */
@@ -40,67 +39,65 @@ class UpdateHoliday
 
         $this->authorizeForSchool($actor, $school->id, 'update', $holiday);
 
-        try {
-            /** @var array{holiday: Holiday, saved: bool} $result */
-            $result = $this->transactionWithBackoff(function () use ($actor, $school, $holiday, $input): array {
-                $this->lockSchool($school->id);
-                $lockedYear = $this->lockAcademicYearForHoliday($school->id, $holiday->academic_year_id);
-                $lockedHoliday = $this->lockHoliday($school->id, $holiday->id);
-                $this->authorizeLockedActor($actor, $school->id, 'update', $lockedHoliday);
+        /** @var array{holiday: Holiday, saved: bool} $result */
+        $result = $this->transactionWithBackoff(function () use ($actor, $school, $holiday, $input): array {
+            $this->lockSchool($school->id);
+            $lockedYear = $this->lockAcademicYearForHoliday($school->id, $holiday->academic_year_id);
+            $lockedHoliday = $this->lockHoliday($school->id, $holiday->id);
+            $this->authorizeLockedActor($actor, $school->id, 'update', $lockedHoliday);
 
-                if ($lockedYear->isClosed()) {
-                    throw ValidationException::withMessages([
-                        'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
-                    ]);
-                }
-
-                $this->ensureExpectedVersion($lockedHoliday, $input['expected_version'] ?? null);
-
-                // Academic year stays immutable on update so holidays remain bounded to their original year.
-                $updateInput = $input;
-                $updateInput['academic_year_id'] = $lockedHoliday->academic_year_id;
-
-                $normalized = $this->normalizeHolidayInput(
-                    $updateInput,
-                    defaultAcademicYearId: $lockedHoliday->academic_year_id,
-                    defaultDate: $lockedHoliday->date->toDateString(),
-                    defaultName: $lockedHoliday->name,
-                );
-
-                $dateChanged = array_key_exists('date', $input) && $normalized['date'] !== $lockedHoliday->date->toDateString();
-
-                $validated = $this->validateNormalizedHolidayPayload(
-                    $normalized,
-                    ignoreHolidayId: $lockedHoliday->id,
-                    schoolId: $school->id,
-                    checkAcademicYear: false,
-                    checkDateUniqueness: $dateChanged,
-                );
-
-                if ($dateChanged) {
-                    $this->ensureDateWithinAcademicYear($lockedYear, $validated['date']);
-                    $this->ensureHolidayDateAvailable($school->id, $validated['date'], $lockedHoliday->id);
-                }
-
-                $lockedHoliday->fill([
-                    'date' => $validated['date'],
-                    'name' => $validated['name'],
+            if ($lockedYear->isClosed()) {
+                throw ValidationException::withMessages([
+                    'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
                 ]);
+            }
 
-                $wasSaved = false;
+            $this->ensureExpectedVersion($lockedHoliday, $input['expected_version'] ?? null);
 
-                if ($lockedHoliday->isDirty()) {
-                    $lockedHoliday->save();
-                    $wasSaved = true;
-                }
+            // Academic year stays immutable on update so holidays remain bounded to their original year.
+            $updateInput = $input;
+            $updateInput['academic_year_id'] = $lockedHoliday->academic_year_id;
 
-                return ['holiday' => $lockedHoliday, 'saved' => $wasSaved];
-            });
-        } catch (UniqueConstraintViolationException) {
-            throw ValidationException::withMessages([
-                'date' => __('A holiday is already recorded for this date.'),
+            $normalized = $this->normalizeHolidayInput(
+                $updateInput,
+                defaultAcademicYearId: $lockedHoliday->academic_year_id,
+                defaultStartsOn: $lockedHoliday->starts_on->toDateString(),
+                defaultEndsOn: $lockedHoliday->ends_on->toDateString(),
+                useDefaultEndsOn: true,
+                defaultName: $lockedHoliday->name,
+                defaultType: $lockedHoliday->type->value,
+            );
+
+            $rangeChanged = $normalized['starts_on'] !== $lockedHoliday->starts_on->toDateString()
+                || $normalized['ends_on'] !== $lockedHoliday->ends_on->toDateString();
+
+            $validated = $this->validateNormalizedHolidayPayload(
+                $normalized,
+                schoolId: $school->id,
+                checkAcademicYear: false,
+            );
+
+            if ($rangeChanged) {
+                $this->ensureRangeWithinAcademicYear($lockedYear, $validated['starts_on'], $validated['ends_on']);
+                $this->ensureHolidayRangeAvailable($school->id, $validated['starts_on'], $validated['ends_on'], $lockedHoliday->id);
+            }
+
+            $lockedHoliday->fill([
+                'starts_on' => $validated['starts_on'],
+                'ends_on' => $validated['ends_on'],
+                'name' => $validated['name'],
+                'type' => $validated['type'],
             ]);
-        }
+
+            $wasSaved = false;
+
+            if ($lockedHoliday->isDirty()) {
+                $lockedHoliday->save();
+                $wasSaved = true;
+            }
+
+            return ['holiday' => $lockedHoliday, 'saved' => $wasSaved];
+        });
 
         return $result['saved'] ? $result['holiday']->refresh() : $result['holiday'];
     }

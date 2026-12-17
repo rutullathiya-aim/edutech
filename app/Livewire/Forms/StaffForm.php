@@ -7,6 +7,7 @@ use App\Concerns\AppliesActionValidation;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Models\Membership;
+use App\Support\IndianDate;
 use Livewire\Form;
 
 /**
@@ -27,6 +28,12 @@ class StaffForm extends Form
     /** Staff role value. Not locked because it is bound with wire:model. */
     public mixed $role = '';
 
+    /** School staff code (e.g. STF-0001). Not locked because it is bound with wire:model. */
+    public mixed $staff_code = '';
+
+    /** Date of joining (YYYY-MM-DD in school timezone). Not locked because it is bound with wire:model. */
+    public mixed $joined_at = '';
+
     /** Membership lifecycle status. Not locked because it is bound with wire:model.live. */
     public mixed $status = MembershipStatus::Active->value;
 
@@ -40,6 +47,8 @@ class StaffForm extends Form
         $this->email = $membership->user->email ?? '';
         $staffRole = $membership->staffRole();
         $this->role = $staffRole instanceof SchoolRole ? $staffRole->value : '';
+        $this->staff_code = $membership->staff_code ?? '';
+        $this->joined_at = $membership->joined_at->timezone(IndianDate::TIMEZONE)->format('Y-m-d');
         $this->status = $membership->status()->value;
     }
 
@@ -59,6 +68,8 @@ class StaffForm extends Form
 
         if ($expectedVersion !== null) {
             $payload['expected_version'] = $expectedVersion;
+            $payload['staff_code'] = $this->staff_code;
+            $payload['joined_at'] = $this->joined_at;
         }
 
         return $payload;

@@ -2,6 +2,9 @@
 
 namespace App\Concerns;
 
+use App\Enums\BloodGroup;
+use App\Enums\Gender;
+use App\Enums\IndianState;
 use App\Models\User;
 use App\Support\MobileNumber;
 use Illuminate\Contracts\Validation\ValidationRule;
@@ -21,6 +24,14 @@ trait ProfileValidationRules
             'name' => $this->nameRules(),
             'email' => $this->emailRules($userId),
             'mobile' => $this->mobileRules($userId),
+            'photo' => ['bail', 'nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'gender' => ['bail', 'nullable', 'string', Rule::enum(Gender::class)],
+            'date_of_birth' => ['bail', 'nullable', 'date', 'before:today'],
+            'blood_group' => ['bail', 'nullable', 'string', Rule::enum(BloodGroup::class)],
+            'address_line' => ['bail', 'nullable', 'string', 'max:255'],
+            'city' => ['bail', 'nullable', 'string', 'max:100'],
+            'state' => ['bail', 'nullable', 'string', Rule::enum(IndianState::class)],
+            'pincode' => ['bail', 'nullable', 'string', 'regex:/^[1-9][0-9]{5}$/'],
         ];
     }
 

@@ -4,6 +4,7 @@ namespace App\Enums;
 
 use App\Models\AcademicYear;
 use App\Models\Holiday;
+use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Models\Subject;
@@ -16,8 +17,8 @@ enum AcademicsTab: string
     case Classes = 'classes';
     case Sections = 'sections';
     case Subjects = 'subjects';
-    case Curriculum = 'curriculum';
     case Holidays = 'holidays';
+    case Settings = 'settings';
 
     /**
      * Gate ability granted when the user may open at least one academics tab.
@@ -55,14 +56,14 @@ enum AcademicsTab: string
      */
     public static function visibleTo(User $user): array
     {
-        $authorizedModels = [];
+        $authorizedChecks = [];
 
         return array_values(array_filter(
             self::cases(),
-            static function (self $tab) use ($user, &$authorizedModels): bool {
-                $model = $tab->authorizationModel();
+            static function (self $tab) use ($user, &$authorizedChecks): bool {
+                $cacheKey = $tab->authorizationAbility().':'.$tab->authorizationModel();
 
-                return $authorizedModels[$model] ??= $tab->isVisibleTo($user);
+                return $authorizedChecks[$cacheKey] ??= $tab->isVisibleTo($user);
             },
         ));
     }
@@ -72,12 +73,12 @@ enum AcademicsTab: string
      */
     public static function anyVisibleTo(User $user): bool
     {
-        $checkedModels = [];
+        $checkedKeys = [];
 
         foreach (self::cases() as $tab) {
-            $model = $tab->authorizationModel();
+            $cacheKey = $tab->authorizationAbility().':'.$tab->authorizationModel();
 
-            if (array_key_exists($model, $checkedModels)) {
+            if (array_key_exists($cacheKey, $checkedKeys)) {
                 continue;
             }
 
@@ -85,22 +86,33 @@ enum AcademicsTab: string
                 return true;
             }
 
-            $checkedModels[$model] = false;
+            $checkedKeys[$cacheKey] = false;
         }
 
         return false;
     }
 
     /**
-     * Determine whether the user may open this tab, using the same `viewAny` policy that guards the tab's component.
+     * Determine whether the user may open this tab, using the same policy ability that guards the tab's component.
      */
     public function isVisibleTo(User $user): bool
     {
-        return $user->can('viewAny', $this->authorizationModel());
+        return $user->can($this->authorizationAbility(), $this->authorizationModel());
     }
 
     /**
-     * Get the model whose `viewAny` policy guards this tab.
+     * Get the policy ability checked to authorize access to this tab.
+     */
+    public function authorizationAbility(): string
+    {
+        return match ($this) {
+            self::Settings => 'manageSettings',
+            default => 'viewAny',
+        };
+    }
+
+    /**
+     * Get the model whose policy guards this tab.
      *
      * @return class-string<Model>
      */
@@ -110,8 +122,9 @@ enum AcademicsTab: string
             self::AcademicYears => AcademicYear::class,
             self::Classes => SchoolClass::class,
             self::Sections => Section::class,
-            self::Subjects, self::Curriculum => Subject::class,
+            self::Subjects => Subject::class,
             self::Holidays => Holiday::class,
+            self::Settings => School::class,
         };
     }
 
@@ -125,8 +138,8 @@ enum AcademicsTab: string
             self::Classes => __('Classes'),
             self::Sections => __('Sections'),
             self::Subjects => __('Subjects'),
-            self::Curriculum => __('Class curriculum'),
             self::Holidays => __('Holidays'),
+            self::Settings => __('Settings'),
         };
     }
 
@@ -140,8 +153,8 @@ enum AcademicsTab: string
             self::Classes => 'academic-cap',
             self::Sections => 'squares-2x2',
             self::Subjects => 'book-open',
-            self::Curriculum => 'clipboard-document-list',
             self::Holidays => 'calendar',
+            self::Settings => 'cog-6-tooth',
         };
     }
 }

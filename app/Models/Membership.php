@@ -24,6 +24,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property string $id
  * @property string $school_id
  * @property string $user_id
+ * @property string|null $staff_code
  * @property MembershipStatus $status
  * @property CarbonImmutable $joined_at
  * @property CarbonImmutable|null $disabled_at
@@ -33,6 +34,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property-read User $user
  */
 #[Fillable([
+    'staff_code',
     'joined_at',
 ])]
 class Membership extends Model
@@ -74,6 +76,16 @@ class Membership extends Model
      */
     protected static function booted(): void
     {
+        static::creating(function (Membership $membership): void {
+            if (
+                trim((string) ($membership->staff_code ?? '')) === ''
+                && is_string($membership->school_id)
+                && $membership->school_id !== ''
+            ) {
+                $membership->staff_code = self::generateNextStaffCode($membership->school_id);
+            }
+        });
+
         static::saving(function (Membership $membership): void {
             if (
                 $membership->exists
@@ -114,6 +126,27 @@ class Membership extends Model
             'created_at' => 'datetime',
             'updated_at' => 'datetime',
         ];
+    }
+
+    /**
+     * Generate the next sequential STF-XXXX code for the given school.
+     */
+    public static function generateNextStaffCode(string $schoolId): string
+    {
+        $codes = self::query()
+            ->where('school_id', $schoolId)
+            ->whereNotNull('staff_code')
+            ->pluck('staff_code');
+
+        $maxNumber = 0;
+
+        foreach ($codes as $code) {
+            if (is_string($code) && preg_match('/^STF-(\d+)$/i', trim($code), $matches) === 1) {
+                $maxNumber = max($maxNumber, (int) $matches[1]);
+            }
+        }
+
+        return 'STF-'.str_pad((string) ($maxNumber + 1), 4, '0', STR_PAD_LEFT);
     }
 
     /**
@@ -317,6 +350,8 @@ class Membership extends Model
         return hash('sha256', implode('|', [
             (string) ($this->getKey() ?? ''),
             $this->user_id,
+            $this->staff_code ?? '',
+            $this->joined_at->format('U.u'),
             $this->status->value,
             $this->updated_at?->format('U.u') ?? '',
         ]));

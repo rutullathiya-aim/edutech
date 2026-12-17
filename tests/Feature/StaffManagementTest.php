@@ -171,8 +171,11 @@ it('allows inviting, resending, and revoking via the staff screen while enforcin
     $component->assertSee('data-test="edit-staff-', false);
     $component->assertSee('RohanXTeacher');
 
-    // Debug: check what memberships are loaded
-    $membershipNames = $component->get('memberships')->pluck('user.name')->toArray();
+    $membershipNames = collect($component->get('staffs')->items())
+        ->filter(static fn (array $row): bool => $row['membership'] !== null)
+        ->pluck('name')
+        ->values()
+        ->toArray();
     test()->assertEquals([
         $owner->name,
         'School Admin',
@@ -598,7 +601,12 @@ it('handles disabled-edit validation errors cleanly, avoids duplicate status aud
     // Selecting Disabled status in modal renders the live warning banner with the member name.
     $component
         ->call('openEditModal', $teacherMembership->id)
-        ->assertSeeHtml('readonly')
+        ->assertSeeHtml('disabled');
+
+    expect($component->html())
+        ->not->toMatch('/data-test="staff-(?:name|email)-input"[^>]*\breadonly\b/');
+
+    $component
         ->set('form.status', MembershipStatus::Disabled->value)
         ->assertSeeHtml('data-test="disable-staff-warning"')
         ->assertSee('Disabling Aarti Patel will immediately revoke their access to this school.')
@@ -675,4 +683,126 @@ it('handles disabled-edit validation errors cleanly, avoids duplicate status aud
     expect($teacherMembership->fresh()->isActive())->toBeTrue();
     expect(Activity::where('subject_id', $teacherMembership->id)->orderBy('id')->pluck('event')->all())
         ->toBe(['created', 'membership_disabled', 'membership_enabled']);
+});
+
+it('filters staff memberships and invitations by role, combines with status and search, and rejects non-staff roles', function () {
+    $school = School::factory()->active()->create();
+    ['user' => $owner] = createStaffMember($school, SchoolRole::Owner, userAttributes: ['name' => 'Rajesh Owner']);
+    ['user' => $admin] = createStaffMember($school, SchoolRole::Admin, userAttributes: ['name' => 'Kavita Admin']);
+    ['user' => $accountant] = createStaffMember($school, SchoolRole::Accountant, userAttributes: ['name' => 'Ramesh Accountant']);
+    ['user' => $activeTeacher] = createStaffMember($school, SchoolRole::Teacher, userAttributes: ['name' => 'Sneha Teacher']);
+    createStaffMember($school, SchoolRole::Teacher, MembershipStatus::Disabled, userAttributes: ['name' => 'Suresh Former Teacher']);
+
+    Invitation::factory()->for($school)->create([
+        'name' => 'Priya Invited Teacher',
+        'email' => 'priya.invite@school.in',
+        'role' => SchoolRole::Teacher,
+    ]);
+    Invitation::factory()->for($school)->create([
+        'name' => 'Deepak Invited Accountant',
+        'email' => 'deepak.invite@school.in',
+        'role' => SchoolRole::Accountant,
+    ]);
+
+    actInSchoolForStaff($owner, $school);
+
+    $component = Livewire::test(StaffIndex::class)
+        ->assertSeeHtml('data-test="staff-role-filter"')
+        ->assertSeeHtml('staff-filter-role-Owner')
+        ->assertSeeHtml('staff-filter-role-Admin')
+        ->assertSeeHtml('staff-filter-role-Accountant')
+        ->assertSeeHtml('staff-filter-role-Teacher')
+        ->assertDontSeeHtml('staff-filter-role-Parent')
+        ->assertDontSeeHtml('staff-filter-role-Student')
+        ->set('roleFilter', SchoolRole::Teacher->value)
+        ->assertSet('hasActiveFilters', true)
+        ->assertSee('Sneha Teacher')
+        ->assertSee('Suresh Former Teacher')
+        ->assertSee('Priya Invited Teacher')
+        ->assertDontSee('Rajesh Owner')
+        ->assertDontSee('Kavita Admin')
+        ->assertDontSee('Ramesh Accountant')
+        ->assertDontSee('Deepak Invited Accountant')
+        ->set('statusFilter', MembershipStatus::Active->value)
+        ->assertSee('Sneha Teacher')
+        ->assertDontSee('Suresh Former Teacher')
+        ->assertDontSee('Priya Invited Teacher')
+        ->set('statusFilter', 'pending')
+        ->assertSee('Priya Invited Teacher')
+        ->assertDontSee('Sneha Teacher')
+        ->assertDontSee('Deepak Invited Accountant')
+        ->set('roleFilter', SchoolRole::Accountant->value)
+        ->assertSee('Deepak Invited Accountant')
+        ->assertDontSee('Priya Invited Teacher')
+        ->set('statusFilter', '')
+        ->set('search', 'Ramesh')
+        ->assertSee('Ramesh Accountant')
+        ->assertDontSee('Deepak Invited Accountant')
+        ->call('resetFilters')
+        ->assertSet('roleFilter', '')
+        ->assertSet('statusFilter', '')
+        ->assertSet('search', '')
+        ->assertSet('hasActiveFilters', false)
+        ->assertSee('Rajesh Owner')
+        ->assertSee('Priya Invited Teacher');
+
+    foreach ([SchoolRole::Parent->value, SchoolRole::Student->value, 'bogus', null, ['nested']] as $invalidRole) {
+        $component->set('roleFilter', $invalidRole)
+            ->assertSet('roleFilter', '')
+            ->assertSee('Rajesh Owner')
+            ->assertSee('Priya Invited Teacher');
+    }
+
+    expect($activeTeacher)->not->toBeNull()
+        ->and($admin)->not->toBeNull()
+        ->and($accountant)->not->toBeNull();
+});
+
+it('renders valid JavaScript action expressions without raw @js directives on staff actions', function () {
+    $school = School::factory()->active()->create();
+    ['user' => $owner] = createStaffMember($school, SchoolRole::Owner);
+    ['membership' => $teacherMembership] = createStaffMember($school, SchoolRole::Teacher);
+    $invitation = Invitation::factory()->for($school)->create([
+        'role' => SchoolRole::Teacher,
+    ]);
+
+    actInSchoolForStaff($owner, $school);
+
+    $this->get(route('staff.index', $school))
+        ->assertOk()
+        ->assertDontSee('@js(', false)
+        ->assertSee("openEditModal('{$teacherMembership->id}')", false)
+        ->assertSee("resendInvitation('{$invitation->id}')", false)
+        ->assertSee("revokeInvitation('{$invitation->id}')", false);
+});
+
+it('paginates combined staff members and invitations and resets page when filtering', function () {
+    $school = School::factory()->active()->create();
+    ['user' => $owner] = createStaffMember($school, SchoolRole::Owner, userAttributes: ['name' => 'Aa Owner']);
+
+    $baseJoined = now()->subDays(40);
+    for ($index = 1; $index <= 26; $index++) {
+        $label = str_pad((string) $index, 2, '0', STR_PAD_LEFT);
+        ['membership' => $teacherMembership] = createStaffMember(
+            $school,
+            SchoolRole::Teacher,
+            userAttributes: ['name' => "Teacher {$label}"],
+        );
+        $teacherMembership->joined_at = $baseJoined->copy()->addMinutes($index);
+        $teacherMembership->save();
+    }
+
+    actInSchoolForStaff($owner, $school);
+
+    $component = Livewire::test(StaffIndex::class)
+        ->assertSee('Teacher 01')
+        ->assertDontSee('Teacher 26')
+        ->call('gotoPage', 2)
+        ->assertSee('Teacher 26')
+        ->assertDontSee('Teacher 01')
+        ->set('search', 'Teacher 01')
+        ->assertSee('Teacher 01');
+
+    expect($component->get('staffs')->total())->toBe(1)
+        ->and($component->get('staffs')->currentPage())->toBe(1);
 });

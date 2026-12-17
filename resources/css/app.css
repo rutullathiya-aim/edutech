@@ -45,6 +45,11 @@
     ::file-selector-button {
         border-color: var(--color-gray-200, currentColor);
     }
+
+    button:not(:disabled),
+    [role="button"]:not(:disabled) {
+        @apply cursor-pointer;
+    }
 }
 
 [data-flux-field]:not(ui-radio, ui-checkbox) {
@@ -109,9 +114,23 @@ select:focus[data-flux-control] {
 
 /* ==========  Pagination ========== */
 [aria-current="page"]>span {
-    background-color: var(--color-accent) !important;
-    border-color: var(--color-accent) !important;
-    color: var(--color-accent-foreground) !important;
+    @apply !bg-accent !border-accent !text-accent-foreground;
+}
+
+nav[aria-label="Pagination Navigation"] :is(a, button):focus {
+    @apply !shadow-none !ring-0 !border-gray-300;
+}
+
+.dark nav[aria-label="Pagination Navigation"] :is(a, button):focus {
+    @apply !border-gray-600;
+}
+
+nav[aria-label="Pagination Navigation"] :is(a, button):active {
+    @apply !bg-white !text-gray-500;
+}
+
+.dark nav[aria-label="Pagination Navigation"] :is(a, button):active {
+    @apply !bg-gray-800 !text-gray-400;
 }
 
 /* ==========  Sidebar Css ========== */
@@ -148,15 +167,25 @@ select:focus[data-flux-control] {
 }
 
 /* ==========  Navbar Css ========== */
-.academics-tabs [data-flux-navbar-items] {
-    @apply h-12 px-5 rounded-t-md rounded-b-none border-b-2 border-transparent;
+.page-tabs [data-flux-navbar-items] {
+    @apply h-14 px-5 rounded-t-md rounded-b-none border-b-2 border-transparent;
 }
 
-.academics-tabs [data-flux-navbar-items] [data-content] {
+.page-tabs [data-flux-navbar-items] [data-content] {
     @apply font-bold;
 }
 
-.academics-tabs [data-flux-navbar-items]:hover,
-.academics-tabs [data-flux-navbar-items][data-current] {
+.page-tabs [data-flux-navbar-items]:hover,
+.page-tabs [data-flux-navbar-items][data-current] {
     @apply bg-transparent text-(--color-accent) border-accent;
+}
+
+/* ==========  Card Css ========== */
+[data-flux-card] {
+    @apply flex flex-col gap-6 p-5;
+}
+
+/* ==========  Modal Css ========== */
+[data-flux-modal] {
+    @apply contents;
 }

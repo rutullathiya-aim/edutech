@@ -17,4 +17,15 @@ enum SubjectKind: string
             self::CoScholastic => __('Co-Scholastic'),
         };
     }
+
+    /**
+     * Get the Flux badge color representing this subject kind.
+     */
+    public function badgeColor(): string
+    {
+        return match ($this) {
+            self::Scholastic => 'sky',
+            self::CoScholastic => 'purple',
+        };
+    }
 }

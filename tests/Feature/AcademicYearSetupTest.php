@@ -663,7 +663,7 @@ it('displays the Academics shell, renders AcademicYears child component, and ref
         ->assertSee('data-test="school-header"', false)
         ->assertSee('href="'.route('dashboard', ['school' => $school->id]).'"', false)
         ->assertSeeInOrder(['Dashboard', 'Academics'])
-        ->assertSee('Manage academic years, classes, sections, subjects, curriculum, and holidays.')
+        ->assertSee('Manage academic years, classes, sections, subjects, holidays, and settings.')
         ->assertDontSee('>Academic setup<', false)
         ->assertDontSee('>Academic Setup<', false)
         ->assertSee('Academic years')
@@ -792,7 +792,8 @@ it('locks name and enforces dated-record bounds when editing a populated academi
     ]);
     Holiday::factory()->for($school)->create([
         'academic_year_id' => $year->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-15',
     ]);
 
     actInSchoolForAcademicYears($owner, $school);
@@ -853,12 +854,12 @@ it('rejects tampered non-string Livewire payloads without TypeError 500s and kee
 
     expect($view)->toBeString()
         ->and(str_ends_with(rtrim($view), '</div>'))->toBeTrue()
-        ->and($view)->toContain(':readonly="$isNameLocked || $this->isClosingSelected"')
+        ->and($view)->toContain(':disabled="$isNameLocked || $this->isClosingSelected"')
         ->and($view)->toContain('wire:model="form.name"')
         ->and($view)->toContain('wire:model.live="form.status"')
         ->and($view)->toContain('wire:model="form.close_confirmation"')
         ->and($view)->toContain('<flux:error name="form.academic_year" />')
-        ->and($view)->toContain('@js($academicYear->id)')
+        ->and($view)->toContain('openEditModal({{ \Illuminate\Support\Js::from($academicYear->id) }})')
         ->and($view)->toContain('$this->canCreate')
         ->and($view)->toContain('wire:loading.attr="disabled"')
         ->and($view)->toContain('wire:target="save"')
@@ -1582,8 +1583,8 @@ it('isolates visible AcademicsTabs per school for the same user and avoids dupli
         AcademicsTab::Classes,
         AcademicsTab::Sections,
         AcademicsTab::Subjects,
-        AcademicsTab::Curriculum,
         AcademicsTab::Holidays,
+        AcademicsTab::Settings,
     ]);
 
     actInSchoolForAcademicYears($user, $schoolB);
@@ -1724,4 +1725,19 @@ it('renders uniform card spacing, status select test selector, and hidden client
         ->call('openCreateModal')
         ->assertSeeHtml('data-test="academic-year-status-select"')
         ->assertSeeHtml('<div wire:key="ended-year-warning-client" x-show="isEndedWarningVisible()" style="display: none">');
+});
+
+it('renders compiled JavaScript expressions without raw @js directives on Flux buttons', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithAcademicYearRole($school, SchoolRole::Owner);
+    $academicYear = AcademicYear::factory()->for($school)->create();
+
+    actInSchoolForAcademicYears($owner, $school);
+
+    Livewire::test(AcademicYears::class)
+        ->assertDontSeeHtml('@js(')
+        ->assertSeeHtml("openEditModal('{$academicYear->id}')")
+        ->call('openCreateModal')
+        ->assertDontSeeHtml('@js(')
+        ->assertSeeHtml('$wire.form.status === \'closed\'');
 });

@@ -313,7 +313,7 @@
                                         <flux:button
                                             size="sm"
                                             variant="ghost"
-                                            wire:click="openEditHeadModal(@js($head->id))"
+                                            wire:click="openEditHeadModal({{ \Illuminate\Support\Js::from($head->id) }})"
                                             data-test="edit-fee-head-{{ $head->id }}"
                                         >
                                             {{ __('Edit') }}
@@ -322,7 +322,7 @@
                                         <flux:button
                                             size="sm"
                                             variant="outline"
-                                            wire:click="toggleHeadActive(@js($head->id))"
+                                            wire:click="toggleHeadActive({{ \Illuminate\Support\Js::from($head->id) }})"
                                             data-test="toggle-fee-head-{{ $head->id }}"
                                         >
                                             {{ $head->is_active ? __('Deactivate') : __('Activate') }}
@@ -332,7 +332,7 @@
                                             <flux:button
                                                 size="sm"
                                                 variant="ghost"
-                                                wire:click="deleteHead(@js($head->id))"
+                                                wire:click="deleteHead({{ \Illuminate\Support\Js::from($head->id) }})"
                                                 wire:confirm="{{ __('Delete fee head :name?', ['name' => $head->name]) }}"
                                                 data-test="delete-fee-head-{{ $head->id }}"
                                             >
@@ -446,7 +446,7 @@
                                             <flux:button
                                                 size="sm"
                                                 variant="ghost"
-                                                wire:click="openEditInstallmentModal(@js($installment->id))"
+                                                wire:click="openEditInstallmentModal({{ \Illuminate\Support\Js::from($installment->id) }})"
                                                 data-test="edit-installment-{{ $installment->id }}"
                                             >
                                                 {{ __('Edit') }}
@@ -456,7 +456,7 @@
                                                 <flux:button
                                                     size="sm"
                                                     variant="ghost"
-                                                    wire:click="deleteInstallment(@js($installment->id))"
+                                                    wire:click="deleteInstallment({{ \Illuminate\Support\Js::from($installment->id) }})"
                                                     wire:confirm="{{ __('Delete instalment :name?', ['name' => $installment->name]) }}"
                                                     data-test="delete-installment-{{ $installment->id }}"
                                                 >
@@ -540,7 +540,7 @@
                                         <flux:button
                                             size="sm"
                                             variant="ghost"
-                                            wire:click="openEditConcessionModal(@js($concession->id))"
+                                            wire:click="openEditConcessionModal({{ \Illuminate\Support\Js::from($concession->id) }})"
                                             data-test="edit-concession-{{ $concession->id }}"
                                         >
                                             {{ __('Edit') }}
@@ -549,7 +549,7 @@
                                         <flux:button
                                             size="sm"
                                             variant="outline"
-                                            wire:click="toggleConcessionActive(@js($concession->id))"
+                                            wire:click="toggleConcessionActive({{ \Illuminate\Support\Js::from($concession->id) }})"
                                             data-test="toggle-concession-{{ $concession->id }}"
                                         >
                                             {{ $concession->is_active ? __('Deactivate') : __('Activate') }}
@@ -651,7 +651,7 @@
 
                 <flux:field>
                     <flux:label :required="true">{{ __('Due date') }}</flux:label>
-                    <flux:input type="date" wire:model="installmentDueDate" :disabled="$installmentScheduleLocked" data-test="installment-due-date-input" />
+                    <x-date-picker wire:model="installmentDueDate" :disabled="$installmentScheduleLocked" required data-test="installment-due-date-input" />
                     <flux:error name="installmentDueDate" />
                 </flux:field>
 
@@ -899,7 +899,7 @@
 
                 <flux:field>
                     <flux:label :required="true">{{ __('As of date') }}</flux:label>
-                    <flux:input type="date" wire:model.live="lateFeeAsOfDate" data-test="late-fee-as-of-input" />
+                    <x-date-picker wire:model.live="lateFeeAsOfDate" required data-test="late-fee-as-of-input" />
                     <flux:error name="lateFeeAsOfDate" />
                 </flux:field>
             </div>

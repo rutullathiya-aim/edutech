@@ -80,7 +80,7 @@ trait AcademicYearValidationRules
      */
     protected function academicYearStartsOnRules(): array
     {
-        return ['bail', 'required', 'date_format:Y-m-d'];
+        return ['bail', 'required', 'string', 'date_format:Y-m-d'];
     }
 
     /**
@@ -93,6 +93,7 @@ trait AcademicYearValidationRules
         return [
             'bail',
             'required',
+            'string',
             'date_format:Y-m-d',
             'after:starts_on',
             new AcademicYearDateRange($academicYearId, $schoolId, $checkOverlap),

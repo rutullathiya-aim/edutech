@@ -2,6 +2,7 @@
 
 namespace Database\Factories;
 
+use App\Enums\HolidayType;
 use App\Models\AcademicYear;
 use App\Models\Holiday;
 use App\Models\School;
@@ -37,7 +38,7 @@ class HolidayFactory extends Factory
             'academic_year_id' => fn (array $attributes) => AcademicYear::factory()->state([
                 'school_id' => $attributes['school_id'],
             ]),
-            'date' => function (array $attributes) use ($offset): string {
+            'starts_on' => function (array $attributes) use ($offset): string {
                 if (isset($attributes['academic_year_id']) && is_string($attributes['academic_year_id'])) {
                     $year = AcademicYear::withoutGlobalScope(SchoolScope::class)
                         ->find($attributes['academic_year_id']);
@@ -51,7 +52,19 @@ class HolidayFactory extends Factory
 
                 return '2026-08-15';
             },
+            'ends_on' => fn (array $attributes): mixed => $attributes['starts_on'],
             'name' => 'School Holiday '.($offset + 1),
+            'type' => HolidayType::General->value,
         ];
+    }
+
+    /**
+     * Mark the generated holiday as a vacation break.
+     */
+    public function vacation(): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'type' => HolidayType::Vacation->value,
+        ]);
     }
 }

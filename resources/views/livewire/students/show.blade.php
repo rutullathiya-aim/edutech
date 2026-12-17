@@ -573,7 +573,7 @@
                                                                 <flux:button
                                                                     size="sm"
                                                                     variant="ghost"
-                                                                    wire:click="openCancelChargeModal(@js($charge->id))"
+                                                                    wire:click="openCancelChargeModal({{ \Illuminate\Support\Js::from($charge->id) }})"
                                                                     data-test="cancel-charge-{{ $charge->id }}"
                                                                 >
                                                                     {{ __('Cancel') }}
@@ -629,7 +629,7 @@
                                             <flux:button
                                                 size="sm"
                                                 variant="ghost"
-                                                wire:click="removeEnrollmentConcession(@js($assignment->id))"
+                                                wire:click="removeEnrollmentConcession({{ \Illuminate\Support\Js::from($assignment->id) }})"
                                                 wire:confirm="{{ __('Remove concession :name from this student?', ['name' => $assignment->concessionType->name]) }}"
                                                 data-test="remove-concession-{{ $assignment->id }}"
                                             >
@@ -681,7 +681,7 @@
                                             <flux:button
                                                 size="sm"
                                                 variant="ghost"
-                                                wire:click="removeOptionalHead(@js($optionalAssignment->id))"
+                                                wire:click="removeOptionalHead({{ \Illuminate\Support\Js::from($optionalAssignment->id) }})"
                                                 wire:confirm="{{ __('Remove optional head :name from this student?', ['name' => $optionalAssignment->feeHead->name]) }}"
                                                 data-test="remove-optional-head-{{ $optionalAssignment->id }}"
                                             >
@@ -762,7 +762,7 @@
                                                         <flux:button
                                                             size="sm"
                                                             variant="ghost"
-                                                            wire:click="openCancelReceiptModal(@js($receipt->id))"
+                                                            wire:click="openCancelReceiptModal({{ \Illuminate\Support\Js::from($receipt->id) }})"
                                                             data-test="cancel-receipt-{{ $receipt->id }}"
                                                         >
                                                             {{ __('Cancel') }}
@@ -933,7 +933,7 @@
 
                     <flux:field>
                         <flux:label>{{ __('Due date') }}</flux:label>
-                        <flux:input type="date" wire:model="manualDueDate" data-test="manual-charge-due-date-input" />
+                        <x-date-picker wire:model="manualDueDate" data-test="manual-charge-due-date-input" />
                         <flux:error name="manualDueDate" />
                     </flux:field>
 

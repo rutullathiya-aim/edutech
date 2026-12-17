@@ -10,7 +10,6 @@ use App\Models\AcademicYear;
 use App\Models\Holiday;
 use App\Models\Scopes\SchoolScope;
 use App\Models\User;
-use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Collection;
@@ -170,7 +169,7 @@ trait InteractsWithHolidayModal
         }
 
         $this->deletingId = $holiday->id;
-        $this->deletingLabel = "{$holiday->name} (".IndianDate::format($holiday->date).')';
+        $this->deletingLabel = "{$holiday->name} ({$holiday->formattedDateRange()})";
         $this->deletingVersion = $holiday->versionToken();
         $this->showDeleteModal = true;
     }

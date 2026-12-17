@@ -4,10 +4,11 @@ use App\Actions\Attendance\UpdateWeeklyOffDays;
 use App\Actions\Holidays\CreateHoliday;
 use App\Actions\Holidays\DeleteHoliday;
 use App\Actions\Holidays\UpdateHoliday;
+use App\Enums\HolidayType;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Livewire\Academics\Holidays as SetupHolidays;
-use App\Livewire\Schools\Settings as SchoolsSettings;
+use App\Livewire\Academics\Settings as AcademicsSettings;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\AttendanceSession;
@@ -170,27 +171,32 @@ test('holidays schema composite FKs prevent cross-school years, enforce school+d
     CurrentSchool::set($schoolA);
     $crossHoliday = new Holiday([
         'academic_year_id' => $yearB->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-15',
         'name' => 'Cross School Independence Day',
     ]);
     expect(fn () => $crossHoliday->save())->toThrow(QueryException::class);
 
-    // Same calendar date succeeds once per school and rejects duplicates within the same school.
+    // Inverted range fails model validation, and valid range succeeds across different schools.
     $holidayA = Holiday::factory()->for($schoolA)->for($yearA)->create([
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-15',
         'name' => 'Independence Day',
     ]);
     expect(fn () => Holiday::factory()->for($schoolA)->for($yearA)->create([
-        'date' => '2026-08-15',
-        'name' => 'Duplicate Date',
-    ]))->toThrow(QueryException::class);
+        'starts_on' => '2026-08-16',
+        'ends_on' => '2026-08-15',
+        'name' => 'Inverted Holiday',
+    ]))->toThrow(InvalidArgumentException::class);
 
     CurrentSchool::set($schoolB);
     $holidayB = Holiday::factory()->for($schoolB)->for($yearB)->create([
-        'date' => '2026-08-15',
-        'name' => 'Independence Day',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-17',
+        'name' => 'Independence Break',
     ]);
-    expect($holidayB->date->toDateString())->toBe('2026-08-15');
+    expect($holidayB->starts_on->toDateString())->toBe('2026-08-15')
+        ->and($holidayB->ends_on->toDateString())->toBe('2026-08-17');
 
     // Referential integrity blocks deleting a non-current academic year while holidays exist.
     CurrentSchool::set($schoolA);
@@ -199,7 +205,8 @@ test('holidays schema composite FKs prevent cross-school years, enforce school+d
         'ends_on' => '2028-03-31',
     ]);
     Holiday::factory()->for($schoolA)->for($deletableCandidateYear)->create([
-        'date' => '2027-08-15',
+        'starts_on' => '2027-08-15',
+        'ends_on' => '2027-08-15',
         'name' => 'FK Guard Holiday',
     ]);
     expect(fn () => $deletableCandidateYear->delete())->toThrow(QueryException::class);
@@ -207,7 +214,8 @@ test('holidays schema composite FKs prevent cross-school years, enforce school+d
     // Model guard rejects creating or saving a holiday in a closed academic year.
     expect(fn () => Holiday::create([
         'academic_year_id' => $closedYearA->id,
-        'date' => '2025-08-15',
+        'starts_on' => '2025-08-15',
+        'ends_on' => '2025-08-15',
         'name' => 'Closed Year Holiday',
     ]))->toThrow(LogicException::class);
 
@@ -253,7 +261,7 @@ test('CreateHoliday, UpdateHoliday, and DeleteHoliday enforce attendance.manage,
         setPermissionsTeamId($school->id);
         expect(fn () => $createHoliday->handle($unauthorized, [
             'academic_year_id' => $openYear->id,
-            'date' => '2026-08-15',
+            'starts_on' => '2026-08-15',
             'name' => 'Independence Day',
         ]))->toThrow(AuthorizationException::class);
     }
@@ -263,66 +271,77 @@ test('CreateHoliday, UpdateHoliday, and DeleteHoliday enforce attendance.manage,
     // Date outside academic year bounds is rejected.
     expect(fn () => $createHoliday->handle($owner, [
         'academic_year_id' => $openYear->id,
-        'date' => '2026-03-31',
+        'starts_on' => '2026-03-31',
         'name' => 'Too Early',
     ]))->toThrow(ValidationException::class);
 
     expect(fn () => $createHoliday->handle($owner, [
         'academic_year_id' => $openYear->id,
-        'date' => '2027-04-01',
+        'starts_on' => '2027-03-30',
+        'ends_on' => '2027-04-01',
         'name' => 'Too Late',
     ]))->toThrow(ValidationException::class);
 
     // Closed academic year is rejected.
     expect(fn () => $createHoliday->handle($owner, [
         'academic_year_id' => $closedYear->id,
-        'date' => '2025-08-15',
+        'starts_on' => '2025-08-15',
         'name' => 'Closed Year Holiday',
     ]))->toThrow(ValidationException::class);
 
     // Disallowed leading '=' or '@' formula characters are rejected.
     expect(fn () => $createHoliday->handle($owner, [
         'academic_year_id' => $openYear->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
         'name' => '=cmd|calc',
     ]))->toThrow(ValidationException::class);
 
     // Cross-school year lookup fails validation cleanly.
     expect(fn () => $createHoliday->handle($owner, [
         'academic_year_id' => $otherYear->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
         'name' => 'Other School Holiday',
     ]))->toThrow(ValidationException::class);
 
-    // Owner creates holiday cleanly inside year bounds (including inclusive start/end dates).
+    // Owner creates single-day and multi-day holidays cleanly inside year bounds (including inclusive start/end dates).
     $holiday = $createHoliday->handle($owner, [
         'academic_year_id' => $openYear->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
         'name' => '  Independence Day  ',
+    ]);
+    $vacation = $createHoliday->handle($admin, [
+        'academic_year_id' => $openYear->id,
+        'starts_on' => '2026-12-25',
+        'ends_on' => '2027-01-01',
+        'name' => 'Christmas Vacation',
     ]);
     $boundaryHoliday = $createHoliday->handle($admin, [
         'academic_year_id' => $openYear->id,
-        'date' => '2027-03-31',
+        'starts_on' => '2027-03-31',
         'name' => 'Year End Holiday',
     ]);
 
     expect($holiday->name)->toBe('Independence Day')
-        ->and($holiday->date->toDateString())->toBe('2026-08-15')
-        ->and($boundaryHoliday->date->toDateString())->toBe('2027-03-31');
+        ->and($holiday->starts_on->toDateString())->toBe('2026-08-15')
+        ->and($holiday->ends_on->toDateString())->toBe('2026-08-15')
+        ->and($vacation->starts_on->toDateString())->toBe('2026-12-25')
+        ->and($vacation->ends_on->toDateString())->toBe('2027-01-01')
+        ->and($boundaryHoliday->starts_on->toDateString())->toBe('2027-03-31');
 
     // Admin updates holiday cleanly.
     $updatedHoliday = $updateHoliday->handle($admin, $holiday, [
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
         'name' => 'Independence Day (India)',
         'expected_version' => $holiday->versionToken(),
     ]);
     expect($updatedHoliday->name)->toBe('Independence Day (India)');
 
-    // Duplicate date fails cleanly.
+    // Overlapping date or vacation span fails cleanly.
     expect(fn () => $createHoliday->handle($admin, [
         'academic_year_id' => $openYear->id,
-        'date' => '2026-08-15',
-        'name' => 'Another Holiday',
+        'starts_on' => '2026-12-28',
+        'ends_on' => '2027-01-03',
+        'name' => 'Overlapping Break',
     ]))->toThrow(ValidationException::class);
 
     // Unauthorized actors cannot delete holidays.
@@ -347,7 +366,7 @@ test('CreateHoliday, UpdateHoliday, and DeleteHoliday enforce attendance.manage,
     ]);
     $removable = $createHoliday->handle($admin, [
         'academic_year_id' => $secondOpenYear->id,
-        'date' => '2027-10-02',
+        'starts_on' => '2027-10-02',
         'name' => 'Gandhi Jayanti',
     ]);
     $deleteHoliday->handle($admin, $removable);
@@ -359,7 +378,7 @@ test('CreateHoliday, UpdateHoliday, and DeleteHoliday enforce attendance.manage,
     setPermissionsTeamId($otherSchool->id);
     $otherHoliday = $createHoliday->handle($otherOwner, [
         'academic_year_id' => $otherYear->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
         'name' => 'Other Holiday',
     ]);
 
@@ -374,7 +393,7 @@ test('CreateHoliday, UpdateHoliday, and DeleteHoliday enforce attendance.manage,
         ->assertNotFound();
 });
 
-test('CreateHoliday rejects a date where attendance_sessions already exist', function () {
+test('CreateHoliday rejects a range where attendance_sessions already exist', function () {
     $school = School::factory()->active()->create();
     $owner = createWorkingDaysMember($school, SchoolRole::Owner);
 
@@ -402,19 +421,22 @@ test('CreateHoliday rejects a date where attendance_sessions already exist', fun
 
     expect(fn () => $createHoliday->handle($owner, [
         'academic_year_id' => $year->id,
-        'date' => '2026-08-14',
+        'starts_on' => '2026-08-12',
+        'ends_on' => '2026-08-16',
         'name' => 'Surprise Closure',
     ]))->toThrow(ValidationException::class);
 
     $validHoliday = $createHoliday->handle($owner, [
         'academic_year_id' => $year->id,
-        'date' => '2026-08-15',
-        'name' => 'Independence Day',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-16',
+        'name' => 'Independence Weekend',
     ]);
-    expect($validHoliday->date->toDateString())->toBe('2026-08-15');
+    expect($validHoliday->starts_on->toDateString())->toBe('2026-08-15')
+        ->and($validHoliday->ends_on->toDateString())->toBe('2026-08-16');
 });
 
-test('Settings and Holidays screens enforce route permissions, sidebar visibility, and full UI workflows', function () {
+test('Academics Settings and Holidays tabs enforce permissions, remove the standalone sidebar link, and support full UI workflows', function () {
     $school = School::factory()->active()->create([
         'name' => 'Sunrise Public School',
     ]);
@@ -440,46 +462,77 @@ test('Settings and Holidays screens enforce route permissions, sidebar visibilit
         'ends_on' => '2026-03-31',
     ]);
 
-    $settingsUrl = route('schools.settings', ['school' => $school->id]);
+    $settingsUrl = route('academics.index', ['school' => $school->id, 'tab' => 'settings']);
     $holidaysUrl = route('academics.index', ['school' => $school->id, 'tab' => 'holidays']);
     $academicsUrl = route('academics.index', ['school' => $school->id]);
 
-    expect(Route::has('setup.holidays'))->toBeFalse();
+    expect(Route::has('setup.holidays'))->toBeFalse()
+        ->and(Route::has('schools.settings'))->toBeFalse();
 
-    // Owner and Admin access both screens, see Academics in the sidebar, and no longer see a standalone Holidays menu link.
+    // Owner and Admin access both tabs in Academics, see the Settings tab, and no longer see standalone Settings/Holidays sidebar links.
     $this->actingAs($owner)->get($settingsUrl)
         ->assertOk()
+        ->assertSeeLivewire(AcademicsSettings::class)
         ->assertSee('Attendance settings')
-        ->assertSee('Working week')
+        ->assertSee('Configure weekly off days and calendar settings')
+        ->assertDontSee('Today is')
         ->assertDontSee('Asia/Kolkata')
         ->assertSee($academicsUrl, false)
-        ->assertDontSee('/setup/holidays', false)
-        ->assertDontSee('>Holidays<', false);
+        ->assertDontSee('data-test="sidebar-attendance-settings"', false)
+        ->assertDontSee('data-test="sidebar-holidays"', false)
+        ->assertDontSee('/setup/holidays', false);
 
     $this->actingAs($admin)->get($holidaysUrl)
         ->assertOk()
         ->assertSee('Holidays')
-        ->assertSee($settingsUrl, false);
+        ->assertSee('data-test="tab-settings"', false)
+        ->assertDontSee('data-test="sidebar-attendance-settings"', false);
 
-    // Teacher can view Holidays (read-only) without School settings link, and is 403 on Settings.
+    // Teacher can view Holidays (read-only) without Settings tab, and ?tab=settings falls back cleanly; Settings component returns 403.
     $this->actingAs($teacher)->get($holidaysUrl)
         ->assertOk()
         ->assertSee('Holidays')
-        ->assertDontSee($settingsUrl, false)
+        ->assertDontSee('data-test="tab-settings"', false)
+        ->assertDontSee('data-test="sidebar-attendance-settings"', false)
         ->assertDontSee('data-test="add-holiday-button"', false);
 
-    $this->actingAs($teacher)->get($settingsUrl)->assertForbidden();
+    $this->actingAs($teacher)->get($settingsUrl)
+        ->assertOk()
+        ->assertDontSee('data-test="tab-settings"', false)
+        ->assertDontSeeLivewire(AcademicsSettings::class);
 
-    // Accountant lacks AttendanceView so Academics omits the Holidays tab and falls back cleanly; Holidays component still returns 403.
-    $this->actingAs($accountant)->get($settingsUrl)->assertForbidden();
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    Livewire::actingAs($teacher)
+        ->test(AcademicsSettings::class)
+        ->assertForbidden();
+
+    // Accountant lacks AttendanceView and AttendanceManage so Academics omits Holidays & Settings tabs and falls back cleanly.
+    CurrentSchool::forget();
+    $this->actingAs($accountant)->get($settingsUrl)
+        ->assertOk()
+        ->assertDontSee('data-test="tab-settings"', false)
+        ->assertDontSeeLivewire(AcademicsSettings::class);
+
     $this->actingAs($accountant)->get($holidaysUrl)
         ->assertOk()
         ->assertDontSee('data-test="tab-holidays"', false)
+        ->assertDontSee('data-test="tab-settings"', false)
         ->assertDontSee('Plan public and school holidays');
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
 
     Livewire::actingAs($accountant)
         ->test(SetupHolidays::class)
         ->assertForbidden();
+
+    Livewire::actingAs($accountant)
+        ->test(AcademicsSettings::class)
+        ->assertForbidden();
+
+    CurrentSchool::forget();
 
     // Parent and Student are 403 on both; outsider is 404.
     foreach ([$parent, $student] as $denied) {
@@ -490,12 +543,12 @@ test('Settings and Holidays screens enforce route permissions, sidebar visibilit
     $this->actingAs($outsider)->get($settingsUrl)->assertNotFound();
     $this->actingAs($outsider)->get($holidaysUrl)->assertNotFound();
 
-    // Livewire Schools\Settings workflow.
+    // Livewire Academics\Settings workflow.
     CurrentSchool::set($school);
     setPermissionsTeamId($school->id);
 
     Livewire::actingAs($owner)
-        ->test(SchoolsSettings::class)
+        ->test(AcademicsSettings::class)
         ->assertSet('weeklyOffMap.7', true)
         ->assertSet('weeklyOffMap.6', false)
         ->set('weeklyOffMap.6', true)
@@ -505,37 +558,38 @@ test('Settings and Holidays screens enforce route permissions, sidebar visibilit
     expect($school->fresh()->weeklyOffDays())->toBe([6, 7]);
 
     // Selecting all 7 weekdays as off shows validation error.
-    $allOffLw = Livewire::actingAs($owner)->test(SchoolsSettings::class);
+    $allOffLw = Livewire::actingAs($owner)->test(AcademicsSettings::class);
     foreach (range(1, 7) as $day) {
         $allOffLw->set("weeklyOffMap.{$day}", true);
     }
     $allOffLw->call('save')->assertHasErrors(['weekly_off_days']);
 
-    // Livewire Setup\Holidays modal workflow: add, validate date bounds, edit, remove, and closed-year read-only mode.
+    // Livewire Setup\Holidays modal workflow: add single/multi-day, validate bounds, edit, remove, and closed-year read-only mode.
     $holidayLw = Livewire::actingAs($owner)
         ->test(SetupHolidays::class)
         ->assertSee('2026-27')
         ->call('openCreateModal')
-        ->set('form.date', '2026-03-15')
+        ->set('form.starts_on', '2026-03-15')
         ->set('form.name', 'Outside Year')
         ->call('save')
-        ->assertHasErrors(['form.date'])
-        ->set('form.date', '2026-08-15')
+        ->assertHasErrors(['form.starts_on'])
+        ->set('form.starts_on', '2026-08-15')
+        ->set('form.ends_on', '')
         ->set('form.name', 'Independence Day')
         ->call('save')
         ->assertHasNoErrors()
-        ->assertSee('15/08/2026')
-        ->assertSee('Saturday')
-        ->assertSee('Independence Day');
+        ->assertSeeHtmlInOrder(['Independence Day', '15/08/2026', '1 day', 'General']);
 
     $createdHoliday = Holiday::query()->where('name', 'Independence Day')->firstOrFail();
 
-    // Edit modal renames holiday cleanly.
+    // Edit modal extends single-day holiday into multi-day break cleanly.
     $holidayLw->call('openEditModal', $createdHoliday->id)
-        ->set('form.name', 'Independence Day Holiday')
+        ->set('form.ends_on', '2026-08-17')
+        ->set('form.name', 'Independence Day Break')
+        ->set('form.type', HolidayType::Vacation->value)
         ->call('save')
         ->assertHasNoErrors()
-        ->assertSee('Independence Day Holiday');
+        ->assertSeeHtmlInOrder(['Independence Day Break', '15/08/2026 – 17/08/2026', '3 days', 'Vacation']);
 
     // Switching to closed year displays read-only notice and hides add/edit/delete controls.
     $holidayLw->set('academic_year_id', $closedYear->id)
@@ -554,7 +608,7 @@ test('Settings and Holidays screens enforce route permissions, sidebar visibilit
     // Teacher cannot invoke Livewire holiday mutations directly.
     Livewire::actingAs($teacher)
         ->test(SetupHolidays::class)
-        ->set('form.date', '2026-10-02')
+        ->set('form.starts_on', '2026-10-02')
         ->set('form.name', 'Gandhi Jayanti')
         ->call('save')
         ->assertForbidden();

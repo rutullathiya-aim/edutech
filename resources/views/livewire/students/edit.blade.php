@@ -191,7 +191,7 @@
                             <flux:button
                                 size="sm"
                                 variant="outline"
-                                wire:click="setPrimaryGuardian(@js($guardian->id))"
+                                wire:click="setPrimaryGuardian({{ \Illuminate\Support\Js::from($guardian->id) }})"
                                 data-test="make-primary-{{ $guardian->id }}"
                             >
                                 {{ __('Make primary') }}
@@ -203,7 +203,7 @@
                                 <flux:button
                                     size="sm"
                                     variant="danger"
-                                    wire:click="openDetachPrimaryModal(@js($guardian->id))"
+                                    wire:click="openDetachPrimaryModal({{ \Illuminate\Support\Js::from($guardian->id) }})"
                                     data-test="detach-primary-{{ $guardian->id }}"
                                 >
                                     {{ __('Remove') }}
@@ -212,7 +212,7 @@
                                 <flux:button
                                     size="sm"
                                     variant="danger"
-                                    wire:click="detachGuardian(@js($guardian->id))"
+                                    wire:click="detachGuardian({{ \Illuminate\Support\Js::from($guardian->id) }})"
                                     wire:confirm="{{ __('Remove :name from this student?', ['name' => $guardian->name]) }}"
                                     data-test="detach-guardian-{{ $guardian->id }}"
                                 >
@@ -268,7 +268,7 @@
                                     type="button"
                                     size="xs"
                                     variant="outline"
-                                    wire:click="linkExistingGuardian(@js($suggestion['id']))"
+                                    wire:click="linkExistingGuardian({{ \Illuminate\Support\Js::from($suggestion['id']) }})"
                                 >
                                     {{ __('Link instead?') }}
                                 </flux:button>
@@ -312,7 +312,7 @@
             <form wire:submit="markStudentLeft" class="flex flex-wrap items-end gap-4">
                 <flux:field class="min-w-48">
                     <flux:label>{{ __('Leaving date') }}</flux:label>
-                    <flux:input type="date" wire:model="leaveDate" data-test="leave-date-input" />
+                    <x-date-picker wire:model="leaveDate" data-test="leave-date-input" />
                     <flux:error name="leaveDate" />
                     <flux:error name="academic_year_id" />
                 </flux:field>

@@ -1,6 +1,5 @@
 <?php
 
-use App\Models\ClassSubject;
 use App\Models\FeeStructureLine;
 use App\Models\School;
 use App\Models\SchoolClass;
@@ -44,27 +43,22 @@ it('detects linked records across all referenced tables and clears memoized stat
     CurrentSchool::set($school);
 
     $classForSection = SchoolClass::factory()->for($school)->create(['name' => 'Class 1', 'sort_order' => 1]);
-    $classForSubject = SchoolClass::factory()->for($school)->create(['name' => 'Class 2', 'sort_order' => 2]);
-    $classForFee = SchoolClass::factory()->for($school)->create(['name' => 'Class 3', 'sort_order' => 3]);
+    $classForFee = SchoolClass::factory()->for($school)->create(['name' => 'Class 2', 'sort_order' => 2]);
 
     expect($classForSection->hasLinkedData())->toBeFalse()
-        ->and($classForSubject->hasLinkedData())->toBeFalse()
         ->and($classForFee->hasLinkedData())->toBeFalse();
 
     Section::factory()->for($school)->create(['class_id' => $classForSection->id]);
-    ClassSubject::factory()->for($school)->create(['class_id' => $classForSubject->id]);
     FeeStructureLine::factory()->for($school)->create(['class_id' => $classForFee->id]);
 
     // Cached false value refreshes cleanly via refresh() and refreshForUpdate()
     expect($classForSection->hasLinkedData())->toBeFalse()
         ->and($classForSection->refresh()->hasLinkedData())->toBeTrue();
 
-    expect($classForSubject->hasLinkedData())->toBeFalse();
-    DB::transaction(function () use ($classForSubject): void {
-        expect($classForSubject->refreshForUpdate()->hasLinkedData())->toBeTrue();
+    expect($classForFee->hasLinkedData())->toBeFalse();
+    DB::transaction(function () use ($classForFee): void {
+        expect($classForFee->refreshForUpdate()->hasLinkedData())->toBeTrue();
     });
-
-    expect($classForFee->refresh()->hasLinkedData())->toBeTrue();
 });
 
 it('computes a stable versionToken that changes when persisted class state changes', function () {

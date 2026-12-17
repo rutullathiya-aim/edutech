@@ -4,10 +4,14 @@ namespace App\Models;
 
 use App\Casts\NormalizedEmail;
 use App\Casts\NormalizedMobile;
+use App\Enums\BloodGroup;
+use App\Enums\Gender;
+use App\Enums\IndianState;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Notifications\ResetPasswordNotification;
 use App\Notifications\VerifyEmailNotification;
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Database\Factories\UserFactory;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
@@ -21,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Collection as SupportCollection;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Fortify\Contracts\PasskeyUser;
 use Laravel\Fortify\PasskeyAuthenticatable;
@@ -35,8 +40,17 @@ use Spatie\Permission\Traits\HasRoles;
  * @property CarbonInterface|null $email_verified_at
  * @property string|null $mobile
  * @property CarbonInterface|null $mobile_verified_at
+ * @property string|null $avatar_path
+ * @property Gender|null $gender
+ * @property CarbonImmutable|null $date_of_birth
+ * @property BloodGroup|null $blood_group
+ * @property string|null $address_line
+ * @property string|null $city
+ * @property IndianState|null $state
+ * @property string|null $pincode
  * @property string|null $password
  * @property bool $is_platform_admin
+ * @property CarbonImmutable|null $last_login_at
  * @property string|null $two_factor_secret
  * @property string|null $two_factor_recovery_codes
  * @property CarbonInterface|null $two_factor_confirmed_at
@@ -49,6 +63,14 @@ use Spatie\Permission\Traits\HasRoles;
     'email',
     'password',
     'mobile',
+    'avatar_path',
+    'gender',
+    'date_of_birth',
+    'blood_group',
+    'address_line',
+    'city',
+    'state',
+    'pincode',
 ])]
 #[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
 class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
@@ -102,6 +124,15 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
      * @var array<string, mixed>
      */
     protected $attributes = [
+        'avatar_path' => null,
+        'gender' => null,
+        'date_of_birth' => null,
+        'blood_group' => null,
+        'address_line' => null,
+        'city' => null,
+        'state' => null,
+        'pincode' => null,
+        'last_login_at' => null,
         'is_platform_admin' => false,
     ];
 
@@ -117,6 +148,11 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
             'mobile' => NormalizedMobile::class,
             'email_verified_at' => 'datetime',
             'mobile_verified_at' => 'datetime',
+            'gender' => Gender::class,
+            'date_of_birth' => 'immutable_date',
+            'blood_group' => BloodGroup::class,
+            'state' => IndianState::class,
+            'last_login_at' => 'immutable_datetime',
             'password' => 'hashed',
             'is_platform_admin' => 'boolean',
         ];
@@ -132,6 +168,31 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
         return Str::length($initials) > 1
             ? Str::substr($initials, 0, 1).Str::substr($initials, -1)
             : $initials;
+    }
+
+    /**
+     * Get the public URL for the user's profile avatar when set.
+     */
+    public function avatarUrl(): ?string
+    {
+        return filled($this->avatar_path)
+            ? Storage::disk('public')->url($this->avatar_path)
+            : null;
+    }
+
+    /**
+     * Format the user's structured address into a readable single-line summary.
+     */
+    public function fullAddress(): ?string
+    {
+        $parts = array_values(array_filter([
+            $this->address_line,
+            $this->city,
+            $this->state?->value,
+            $this->pincode,
+        ], static fn (mixed $part): bool => is_string($part) && trim($part) !== ''));
+
+        return $parts !== [] ? implode(', ', $parts) : null;
     }
 
     /**

@@ -2,47 +2,43 @@
 
 namespace App\Livewire\Academics;
 
-use App\Actions\Subjects\CreateStandardSubjects;
-use App\Actions\Subjects\SaveSubject;
-use App\Actions\Subjects\SetSubjectArchived;
 use App\Enums\SubjectKind;
+use App\Enums\SubjectStatus;
+use App\Livewire\Academics\Concerns\InteractsWithSubjectModal;
 use App\Models\Subject;
 use App\Models\User;
-use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
-use Livewire\Attributes\Locked;
-use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
- * Manage school subjects - scholastic and co-scholastic.
+ * Manage school subjects, categories, and active or inactive status.
  *
  * @property-read Collection<int, Subject> $subjects
- * @property-read list<SubjectKind> $subjectKinds
+ * @property-read Collection<int, Subject> $filteredSubjects
+ * @property-read bool $hasActiveFilters
  * @property-read bool $canCreate
- * @property-read bool $canActOnRows
  * @property-read bool $canManage
+ * @property-read bool $canActOnRows
+ * @property-read list<SubjectKind> $subjectKinds
+ * @property-read list<SubjectStatus> $statusOptions
+ * @property-read bool $willInactivateSubject
  */
-#[Title('Subjects')]
 class Subjects extends Component
 {
-    #[Locked]
-    public ?string $editingId = null;
+    use InteractsWithSubjectModal;
 
-    public mixed $name = '';
+    private const int MAX_SEARCH_LENGTH = 100;
 
-    public mixed $code = '';
+    public mixed $search = '';
 
-    public mixed $kind = SubjectKind::Scholastic->value;
+    public mixed $kindFilter = '';
 
-    public bool $showFormModal = false;
+    public mixed $statusFilter = '';
 
     /**
-     * Re-verify subject-view permission on mount and every subsequent Livewire hydration request.
+     * Enforce view authorization on initial mount and every subsequent Livewire hydration request.
      */
     public function boot(): void
     {
@@ -50,187 +46,42 @@ class Subjects extends Component
     }
 
     /**
-     * Open the modal to create a new subject.
+     * Normalize non-string search payloads, bound length, and clear filter caches whenever search changes.
      */
-    public function openCreateModal(): void
+    public function updatedSearch(): void
     {
-        $this->authorize('create', Subject::class);
+        $this->search = $this->clampSearch($this->search);
 
-        $this->resetForm();
-        $this->showFormModal = true;
+        $this->clearFilterCaches();
     }
 
     /**
-     * Open the modal to edit an existing subject in the current school.
+     * Normalize non-string category payloads and clear filter caches whenever the category filter changes.
      */
-    public function openEditModal(mixed $subjectId): void
+    public function updatedKindFilter(): void
     {
-        $subject = $this->findSchoolSubjectOrFail($subjectId);
-        $this->authorize('update', $subject);
+        $this->kindFilter = $this->normalizedKindFilter()->value ?? '';
 
-        $this->resetForm();
-        $this->editingId = $subject->id;
-        $this->name = $subject->name;
-        $this->code = $subject->code ?? '';
-        $this->kind = $subject->kind->value;
-        $this->showFormModal = true;
+        $this->clearFilterCaches();
     }
 
     /**
-     * Validate and create or update a subject in the current school via SaveSubject.
+     * Normalize non-string status payloads and clear filter caches whenever the status filter changes.
      */
-    public function save(SaveSubject $saveSubject): void
+    public function updatedStatusFilter(): void
     {
-        $actor = auth()->user();
+        $this->statusFilter = $this->normalizedStatusFilter()->value ?? '';
 
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $input = [
-            'name' => $this->name,
-            'code' => $this->code,
-            'kind' => $this->kind,
-        ];
-
-        if ($this->editingId !== null) {
-            try {
-                $subject = $this->findSchoolSubjectOrFail($this->editingId);
-            } catch (ModelNotFoundException) {
-                $this->resetForm();
-                $this->clearComputedCaches();
-                Flux::toast(variant: 'danger', text: __('This subject no longer exists.'));
-
-                return;
-            }
-
-            $this->authorize('update', $subject);
-
-            try {
-                $saveSubject->handle($actor, $input, $subject);
-            } catch (ModelNotFoundException) {
-                $this->resetForm();
-                $this->clearComputedCaches();
-                Flux::toast(variant: 'danger', text: __('This subject no longer exists.'));
-
-                return;
-            }
-
-            Flux::toast(variant: 'success', text: __('Subject updated.'));
-        } else {
-            $this->authorize('create', Subject::class);
-
-            $saveSubject->handle($actor, $input);
-
-            Flux::toast(variant: 'success', text: __('Subject created.'));
-        }
-
-        $this->resetForm();
-        $this->refreshAfterMutation();
+        $this->clearFilterCaches();
     }
 
     /**
-     * Add missing standard subjects for the current school.
+     * Clear search, category, and status filters for the subjects table.
      */
-    public function createStandardSubjects(CreateStandardSubjects $createStandardSubjects): void
+    public function resetFilters(): void
     {
-        $this->authorize('create', Subject::class);
-
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $created = $createStandardSubjects->handle($actor);
-
-        $this->refreshAfterMutation();
-
-        if ($created->isEmpty()) {
-            Flux::toast(text: __('All standard subjects are already set up.'));
-
-            return;
-        }
-
-        Flux::toast(variant: 'success', text: trans_choice(
-            '{1} Added :count standard subject.|[2,*] Added :count standard subjects.',
-            $created->count(),
-            ['count' => $created->count()],
-        ));
-    }
-
-    /**
-     * Archive an active subject in the current school.
-     */
-    public function archive(mixed $subjectId, SetSubjectArchived $setSubjectArchived): void
-    {
-        $subject = $this->findSchoolSubjectOrFail($subjectId);
-        $this->authorize('archive', $subject);
-
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        try {
-            $setSubjectArchived->handle($actor, $subject, true);
-        } catch (ModelNotFoundException) {
-            $this->refreshAfterMutation();
-            Flux::toast(variant: 'danger', text: __('This subject no longer exists.'));
-
-            return;
-        }
-
-        $this->refreshAfterMutation();
-
-        Flux::toast(variant: 'success', text: __('Subject archived.'));
-    }
-
-    /**
-     * Restore a previously archived subject in the current school.
-     */
-    public function restore(mixed $subjectId, SetSubjectArchived $setSubjectArchived): void
-    {
-        $subject = $this->findSchoolSubjectOrFail($subjectId);
-        $this->authorize('restore', $subject);
-
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        try {
-            $setSubjectArchived->handle($actor, $subject, false);
-        } catch (ModelNotFoundException) {
-            $this->refreshAfterMutation();
-            Flux::toast(variant: 'danger', text: __('This subject no longer exists.'));
-
-            return;
-        }
-
-        $this->refreshAfterMutation();
-
-        Flux::toast(variant: 'success', text: __('Subject restored.'));
-    }
-
-    /**
-     * Cancel and reset the subject modal form state.
-     */
-    public function cancel(): void
-    {
-        $this->resetForm();
-    }
-
-    /**
-     * Clear subject form inputs, editing target, and validation state.
-     */
-    public function resetForm(): void
-    {
-        $this->reset(['editingId', 'name', 'code', 'kind']);
-        $this->showFormModal = false;
-        $this->resetValidation();
+        $this->reset(['search', 'kindFilter', 'statusFilter']);
+        $this->clearFilterCaches();
     }
 
     /**
@@ -242,19 +93,53 @@ class Subjects extends Component
     public function subjects(): Collection
     {
         return Subject::query()
+            ->select(['id', 'school_id', 'name', 'code', 'kind', 'status'])
             ->ordered()
             ->get();
     }
 
     /**
-     * Get all subject kind enum options.
+     * Filter the current school's subjects for table display by search query, category, and status.
      *
-     * @return list<SubjectKind>
+     * @return Collection<int, Subject>
      */
     #[Computed]
-    public function subjectKinds(): array
+    public function filteredSubjects(): Collection
     {
-        return SubjectKind::cases();
+        $trimmedSearch = $this->normalizedSearch();
+        $normalizedKind = $this->normalizedKindFilter();
+        $normalizedStatus = $this->normalizedStatusFilter();
+
+        return $this->subjects
+            ->filter(static function (Subject $subject) use ($trimmedSearch, $normalizedKind, $normalizedStatus): bool {
+                if ($normalizedKind instanceof SubjectKind && $subject->kind !== $normalizedKind) {
+                    return false;
+                }
+
+                if ($normalizedStatus instanceof SubjectStatus && $subject->status !== $normalizedStatus) {
+                    return false;
+                }
+
+                if ($trimmedSearch !== '') {
+                    return str_contains(mb_strtolower($subject->name), $trimmedSearch)
+                        || ($subject->code !== null
+                            && str_contains(mb_strtolower($subject->code), $trimmedSearch));
+                }
+
+                return true;
+            })
+            ->values();
+    }
+
+    /**
+     * Determine whether any table search, category, or status filter is currently active.
+     */
+    #[Computed]
+    public function hasActiveFilters(): bool
+    {
+        return $this->normalizedSearch() !== ''
+            || $this->normalizedKindFilter() instanceof SubjectKind
+            || $this->normalizedStatusFilter() instanceof SubjectStatus;
     }
 
     /**
@@ -267,10 +152,66 @@ class Subjects extends Component
     }
 
     /**
-     * Determine whether any subject row action is available to the current user.
+     * Determine whether the current user can create or edit subjects in this school.
+     */
+    #[Computed]
+    public function canManage(): bool
+    {
+        return $this->canCreate || $this->canUpdateInCollection($this->subjects);
+    }
+
+    /**
+     * Determine whether any displayed subject row exposes edit controls to the current user.
      */
     #[Computed]
     public function canActOnRows(): bool
+    {
+        return $this->canUpdateInCollection($this->filteredSubjects);
+    }
+
+    /**
+     * Render the subjects tab panel.
+     */
+    public function render(): View
+    {
+        return view('livewire.academics.subjects');
+    }
+
+    /**
+     * Invalidate only filter-dependent computed caches when filter inputs change.
+     */
+    protected function clearFilterCaches(): void
+    {
+        unset(
+            $this->filteredSubjects,
+            $this->hasActiveFilters,
+            $this->canActOnRows,
+        );
+    }
+
+    /**
+     * Invalidate all request-cached computed properties after any mutation.
+     */
+    protected function clearComputedCaches(): void
+    {
+        $this->clearFilterCaches();
+        $this->clearModalComputedCaches();
+
+        unset(
+            $this->subjects,
+            $this->canCreate,
+            $this->canManage,
+        );
+    }
+
+    /**
+     * Determine whether the current user can update any subject in the given collection.
+     *
+     * Stops as soon as one row passes authorization rather than repeating Gate checks for every row.
+     *
+     * @param  Collection<int, Subject>  $subjects
+     */
+    private function canUpdateInCollection(Collection $subjects): bool
     {
         $user = auth()->user();
 
@@ -278,10 +219,8 @@ class Subjects extends Component
             return false;
         }
 
-        foreach ($this->subjects as $subject) {
-            $ability = $subject->isArchived() ? 'restore' : 'archive';
-
-            if ($user->can('update', $subject) || $user->can($ability, $subject)) {
+        foreach ($subjects as $subject) {
+            if ($user->can('update', $subject)) {
                 return true;
             }
         }
@@ -290,52 +229,34 @@ class Subjects extends Component
     }
 
     /**
-     * Determine whether the current user can create subjects.
+     * Bound client-supplied search input cleanly to a safe maximum length.
      */
-    #[Computed]
-    public function canManage(): bool
+    private function clampSearch(mixed $value): string
     {
-        return $this->canCreate;
+        return is_string($value) ? mb_substr($value, 0, self::MAX_SEARCH_LENGTH) : '';
     }
 
     /**
-     * Render the subjects setup page.
+     * Normalize any client-supplied search value safely to a bounded lowercase trimmed string.
      */
-    public function render(): View
+    private function normalizedSearch(): string
     {
-        return view('livewire.academics.subjects');
+        return mb_strtolower(trim($this->clampSearch($this->search)));
     }
 
     /**
-     * Refresh caches after a subject mutation.
+     * Normalize any client-supplied category filter safely to a valid SubjectKind enum case.
      */
-    private function refreshAfterMutation(): void
+    private function normalizedKindFilter(): ?SubjectKind
     {
-        $this->clearComputedCaches();
+        return is_string($this->kindFilter) ? SubjectKind::tryFrom(trim($this->kindFilter)) : null;
     }
 
     /**
-     * Invalidate cached computed properties after state changes.
+     * Normalize any client-supplied status filter safely to a valid SubjectStatus enum case.
      */
-    private function clearComputedCaches(): void
+    private function normalizedStatusFilter(): ?SubjectStatus
     {
-        unset(
-            $this->subjects,
-            $this->canActOnRows,
-        );
-    }
-
-    /**
-     * Resolve a subject owned by the current school after verifying access and ULID format.
-     */
-    private function findSchoolSubjectOrFail(mixed $subjectId): Subject
-    {
-        $this->authorize('viewAny', Subject::class);
-
-        if (! is_string($subjectId) || ! Str::isUlid($subjectId)) {
-            abort(404);
-        }
-
-        return Subject::query()->findOrFail($subjectId);
+        return is_string($this->statusFilter) ? SubjectStatus::tryFrom(trim($this->statusFilter)) : null;
     }
 }

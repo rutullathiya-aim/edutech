@@ -266,7 +266,7 @@
                                             type="button"
                                             size="xs"
                                             variant="outline"
-                                            wire:click="linkSiblingGuardian({{ $index }}, @js($suggestion['id']))"
+                                            wire:click="linkSiblingGuardian({{ $index }}, {{ \Illuminate\Support\Js::from($suggestion['id']) }})"
                                             data-test="link-sibling-{{ $index }}-{{ $suggestion['id'] }}"
                                         >
                                             {{ __('Link instead?') }}

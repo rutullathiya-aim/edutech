@@ -109,4 +109,12 @@ class IndianDate
 
         return $date?->format('d/m/Y') ?? '';
     }
+
+    /**
+     * Format a timestamp in India Standard Time for UI display.
+     */
+    public static function formatDateTime(?CarbonInterface $dateTime): string
+    {
+        return $dateTime?->timezone(self::TIMEZONE)->format('d M Y, h:i A') ?? '';
+    }
 }

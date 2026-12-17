@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -15,13 +16,15 @@ return new class extends Migration
             $table->ulid('id')->primary();
             $table->ulid('school_id');
             $table->ulid('academic_year_id');
-            $table->date('date');
+            $table->date('starts_on');
+            $table->date('ends_on');
             $table->string('name', 100);
+            $table->string('type', 20)->default('general');
             $table->timestamps();
 
-            $table->unique(['school_id', 'date'], 'holidays_school_date_unique');
             $table->unique(['school_id', 'id'], 'holidays_school_id_unique');
-            $table->index(['school_id', 'academic_year_id', 'date'], 'holidays_school_year_date_index');
+            $table->index(['school_id', 'starts_on', 'ends_on'], 'holidays_school_range_index');
+            $table->index(['school_id', 'academic_year_id', 'starts_on', 'ends_on'], 'holidays_school_year_range_index');
 
             $table->foreign('school_id', 'holidays_school_fk')
                 ->references('id')
@@ -33,6 +36,9 @@ return new class extends Migration
                 ->on('academic_years')
                 ->restrictOnDelete();
         });
+
+        DB::statement('ALTER TABLE holidays ADD CONSTRAINT holidays_dates_check CHECK (ends_on >= starts_on)');
+        DB::statement("ALTER TABLE holidays ADD CONSTRAINT holidays_type_check CHECK (type IN ('general', 'vacation'))");
     }
 
     /**

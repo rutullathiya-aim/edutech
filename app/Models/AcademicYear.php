@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\DateOnly;
 use App\Enums\AcademicYearStatus;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\ScopedBySchool;
@@ -57,7 +58,7 @@ class AcademicYear extends Model
     public const array LINKED_RECORD_DATE_COLUMNS = [
         'sections' => [],
         'enrollments' => ['enrolled_on', 'left_on'],
-        'holidays' => ['date'],
+        'holidays' => ['starts_on', 'ends_on'],
         'attendanceSessions' => ['date'],
         'feeInstallments' => ['due_date'],
         'feeStructureLines' => [],
@@ -140,13 +141,13 @@ class AcademicYear extends Model
     protected function casts(): array
     {
         return [
-            'starts_on' => 'date',
-            'ends_on' => 'date',
+            'starts_on' => DateOnly::class,
+            'ends_on' => DateOnly::class,
             'is_current' => 'boolean',
             'current_flag' => 'integer',
-            'closed_at' => 'datetime',
-            'created_at' => 'datetime',
-            'updated_at' => 'datetime',
+            'closed_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

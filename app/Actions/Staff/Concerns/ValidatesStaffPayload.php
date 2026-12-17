@@ -16,6 +16,8 @@ use Illuminate\Validation\ValidationException;
  *     name?: mixed,
  *     email?: mixed,
  *     role?: mixed,
+ *     staff_code?: mixed,
+ *     joined_at?: mixed,
  *     status?: mixed,
  *     expected_version?: mixed,
  * }

@@ -48,8 +48,7 @@
 
             @if ($this->viewMode === 'daily' && $this->canManage)
                 <div>
-                    <flux:input
-                        type="date"
+                    <x-date-picker
                         wire:model.live="date"
                         :max="$this->todayStr"
                         :label="__('Date')"
@@ -76,15 +75,13 @@
                 </div>
             @elseif ($this->viewMode === 'range')
                 <div class="flex flex-wrap items-end gap-2">
-                    <flux:input
-                        type="date"
+                    <x-date-picker
                         wire:model.live="rangeStart"
                         :max="$this->rangeEnd"
                         :label="__('From')"
                         data-test="range-start-input"
                     />
-                    <flux:input
-                        type="date"
+                    <x-date-picker
                         wire:model.live="rangeEnd"
                         :min="$this->rangeStart"
                         :max="$this->todayStr"
@@ -169,7 +166,7 @@
                                     <flux:button
                                         size="sm"
                                         variant="ghost"
-                                        wire:click="exportMonthlyRegister(@js($rangeSection->id))"
+                                        wire:click="exportMonthlyRegister({{ \Illuminate\Support\Js::from($rangeSection->id) }})"
                                         data-test="export-range-section-{{ $rangeSection->id }}"
                                     >
                                         {{ __('Monthly XLSX') }}
@@ -411,7 +408,7 @@
                                 <flux:button
                                     size="sm"
                                     variant="ghost"
-                                    wire:click="exportMonthlyRegister(@js($section->id))"
+                                    wire:click="exportMonthlyRegister({{ \Illuminate\Support\Js::from($section->id) }})"
                                     data-test="export-teacher-section-{{ $section->id }}"
                                 >
                                     {{ __('Export monthly XLSX') }}

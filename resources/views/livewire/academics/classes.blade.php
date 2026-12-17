@@ -1,7 +1,7 @@
 <div class="flex flex-col gap-6">
     <flux:heading class="!text-xl">{{ __('Classes') }}</flux:heading>
 
-    <flux:card class="flex flex-col gap-6 p-5">
+    <flux:card>
         <div class="flex flex-col md:flex-row md:items-center gap-4">
             <div class="w-full md:w-72">
                 <flux:input
@@ -56,9 +56,9 @@
                             @php($classStatus = $schoolClass->status)
                             <div class="flex items-center gap-2">
                                 @if ($classStatus === \App\Enums\SchoolClassStatus::Inactive)
-                                    <flux:badge color="zinc" size="sm">{{ $classStatus->label() }}</flux:badge>
+                                    <flux:badge color="zinc" size="sm">&#9679; {{ $classStatus->label() }}</flux:badge>
                                 @else
-                                    <flux:badge color="green" size="sm">{{ $classStatus->label() }}</flux:badge>
+                                    <flux:badge color="green" size="sm">&#9679; {{ $classStatus->label() }}</flux:badge>
                                 @endif
                             </div>
                         </flux:table.cell>
@@ -66,7 +66,7 @@
                         @if ($this->canActOnRows)
                             <flux:table.cell align="end">
                                 @can('update', $schoolClass)
-                                    <flux:button size="sm" variant="primary" wire:click="openEditModal(@js($schoolClass->id))" :aria-label="__('Edit class :name', ['name' => $schoolClass->name])" data-test="edit-class-{{ $schoolClass->id }}" icon="pencil-square">{{ __('Edit') }}</flux:button>
+                                    <flux:button size="sm" variant="primary" wire:click="openEditModal({{ \Illuminate\Support\Js::from($schoolClass->id) }})" :aria-label="__('Edit class :name', ['name' => $schoolClass->name])" data-test="edit-class-{{ $schoolClass->id }}" icon="pencil-square">{{ __('Edit') }}</flux:button>
                                 @endcan
                             </flux:table.cell>
                         @endif
@@ -115,10 +115,10 @@
 
                     <div class="flex flex-col gap-4">
                         <div>
-                            <flux:input wire:model="form.name" :label="__('Class name')" type="text" placeholder="Class 5" :readonly="$isNameLocked" required />
+                            <flux:input wire:model="form.name" :label="__('Class name')" type="text" placeholder="Class 5" :disabled="$isNameLocked" required />
 
                             @if ($isNameLocked)
-                                <flux:text class="mt-2 text-xs" data-test="name-locked-hint">{{ __('Name is locked because sections, subject assignments, or fee structure lines already exist for this class.') }}</flux:text>
+                                <flux:text class="mt-2 text-xs" data-test="name-locked-hint">{{ __('Name is locked because sections or fee structure lines already exist for this class.') }}</flux:text>
                             @endif
                         </div>
 
@@ -153,7 +153,7 @@
                         @endif
 
                         @if ($this->willInactivateClass)
-                            <flux:callout variant="warning" icon="exclamation-triangle" data-test="inactivate-class-warning" :heading="__('Marking :name as inactive prevents new assignments.', ['name' => $editingOriginalName])" :text="__('Existing sections, curriculum subjects, and fee structure lines will remain intact, and you can mark this class active again anytime.')"/>
+                            <flux:callout variant="warning" icon="exclamation-triangle" data-test="inactivate-class-warning" :heading="__('Marking :name as inactive prevents new assignments.', ['name' => $editingOriginalName])" :text="__('Existing sections and fee structure lines will remain intact, and you can mark this class active again anytime.')"/>
                         @endif
                     </div>
 

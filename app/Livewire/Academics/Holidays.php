@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Academics;
 
+use App\Enums\HolidayType;
 use App\Livewire\Academics\Concerns\InteractsWithHolidayModal;
 use App\Models\AcademicYear;
 use App\Models\Holiday;
@@ -36,6 +37,8 @@ class Holidays extends Component
     public string $academic_year_id = '';
 
     public mixed $search = '';
+
+    public mixed $typeFilter = '';
 
     private bool $selectedAcademicYearLoaded = false;
 
@@ -80,11 +83,21 @@ class Holidays extends Component
     }
 
     /**
-     * Clear search filter for the holidays table while preserving the selected academic year.
+     * Normalize non-string type filter payloads and clear filter caches whenever the type filter updates.
+     */
+    public function updatedTypeFilter(): void
+    {
+        $this->typeFilter = $this->normalizedTypeFilter()->value ?? '';
+
+        $this->clearFilterCaches();
+    }
+
+    /**
+     * Clear search and type filters for the holidays table while preserving the selected academic year.
      */
     public function resetFilters(): void
     {
-        $this->reset(['search']);
+        $this->reset(['search', 'typeFilter']);
         $this->clearFilterCaches();
     }
 
@@ -143,14 +156,14 @@ class Holidays extends Component
         }
 
         return Holiday::query()
-            ->select(['id', 'school_id', 'academic_year_id', 'date', 'name', 'updated_at'])
+            ->select(['id', 'school_id', 'academic_year_id', 'starts_on', 'ends_on', 'name', 'type', 'updated_at'])
             ->where('academic_year_id', $selectedYear->id)
             ->ordered()
             ->get();
     }
 
     /**
-     * Filter the selected academic year's holidays for table display by search query.
+     * Filter the selected academic year's holidays for table display by search query and type.
      *
      * @return Collection<int, Holiday>
      */
@@ -158,27 +171,35 @@ class Holidays extends Component
     public function filteredHolidays(): Collection
     {
         $trimmedSearch = $this->normalizedSearch();
-
-        if ($trimmedSearch === '') {
-            return $this->holidays;
-        }
+        $normalizedType = $this->normalizedTypeFilter();
 
         return $this->holidays
-            ->filter(static function (Holiday $holiday) use ($trimmedSearch): bool {
-                return str_contains(mb_strtolower($holiday->name), $trimmedSearch)
-                    || str_contains(mb_strtolower(IndianDate::format($holiday->date)), $trimmedSearch)
-                    || str_contains(mb_strtolower($holiday->date->format('l')), $trimmedSearch);
+            ->filter(static function (Holiday $holiday) use ($trimmedSearch, $normalizedType): bool {
+                if ($normalizedType instanceof HolidayType && $holiday->type !== $normalizedType) {
+                    return false;
+                }
+
+                if ($trimmedSearch !== '') {
+                    return str_contains(mb_strtolower($holiday->name), $trimmedSearch)
+                        || str_contains(mb_strtolower($holiday->formattedDateRange()), $trimmedSearch)
+                        || str_contains(mb_strtolower(IndianDate::format($holiday->starts_on)), $trimmedSearch)
+                        || str_contains(mb_strtolower(IndianDate::format($holiday->ends_on)), $trimmedSearch)
+                        || str_contains(mb_strtolower($holiday->formattedDuration()), $trimmedSearch)
+                        || str_contains(mb_strtolower($holiday->type->label()), $trimmedSearch);
+                }
+
+                return true;
             })
             ->values();
     }
 
     /**
-     * Determine whether the table search filter is currently active.
+     * Determine whether any table search or type filter is currently active.
      */
     #[Computed]
     public function hasActiveFilters(): bool
     {
-        return $this->normalizedSearch() !== '';
+        return $this->normalizedSearch() !== '' || $this->normalizedTypeFilter() instanceof HolidayType;
     }
 
     /**
@@ -305,5 +326,13 @@ class Holidays extends Component
     private function normalizedSearch(): string
     {
         return mb_strtolower(trim($this->clampSearch($this->search)));
+    }
+
+    /**
+     * Normalize any client-supplied type filter safely to a valid HolidayType enum case.
+     */
+    private function normalizedTypeFilter(): ?HolidayType
+    {
+        return is_string($this->typeFilter) ? HolidayType::tryFrom(trim($this->typeFilter)) : null;
     }
 }

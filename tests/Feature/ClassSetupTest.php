@@ -4,7 +4,6 @@ use App\Enums\SchoolClassStatus;
 use App\Enums\SchoolRole;
 use App\Livewire\Academics\Classes;
 use App\Models\Activity;
-use App\Models\ClassSubject;
 use App\Models\FeeStructureLine;
 use App\Models\Membership;
 use App\Models\School;
@@ -458,7 +457,7 @@ it('resets class form fields and validation errors when resetting the modal form
         ->and($view)->toContain('data-test="empty-classes-row"')
         ->and($view)->toContain('wire:model.live="form.status"')
         ->and($view)->toContain('willInactivateClass')
-        ->and($view)->toContain(':readonly="$isNameLocked"')
+        ->and($view)->toContain(':disabled="$isNameLocked"')
         ->and($view)->toContain('data-test="class-status-select"')
         ->and($view)->toContain('data-test="class-sort-order-input"')
         ->and($view)->toContain('wire:model="form.sort_order"')
@@ -847,21 +846,18 @@ it('locks class name edits once linked records exist and recovers gracefully on 
     $linkedViaSection = SchoolClass::factory()->for($school)->create(['name' => 'Class 1', 'sort_order' => 1]);
     Section::factory()->for($school)->create(['class_id' => $linkedViaSection->id]);
 
-    $linkedViaSubject = SchoolClass::factory()->for($school)->create(['name' => 'Class 2', 'sort_order' => 2]);
-    ClassSubject::factory()->for($school)->create(['class_id' => $linkedViaSubject->id]);
-
-    $linkedViaFee = SchoolClass::factory()->for($school)->create(['name' => 'Class 3', 'sort_order' => 3]);
+    $linkedViaFee = SchoolClass::factory()->for($school)->create(['name' => 'Class 2', 'sort_order' => 2]);
     FeeStructureLine::factory()->for($school)->create(['class_id' => $linkedViaFee->id]);
 
     $concurrentlyLinkedClass = SchoolClass::factory()->for($school)->create([
-        'name' => 'Class 4',
-        'short_name' => '4',
-        'sort_order' => 4,
+        'name' => 'Class 3',
+        'short_name' => '3',
+        'sort_order' => 3,
     ]);
 
     actInSchoolForClasses($owner, $school);
 
-    foreach ([$linkedViaSection, $linkedViaSubject, $linkedViaFee] as $linkedClass) {
+    foreach ([$linkedViaSection, $linkedViaFee] as $linkedClass) {
         Livewire::test(Classes::class)
             ->call('openEditModal', $linkedClass->id)
             ->assertSet('isNameLocked', true)
@@ -894,12 +890,12 @@ it('locks class name edits once linked records exist and recovers gracefully on 
         ->call('save')
         ->assertHasErrors(['form.name'])
         ->assertSet('isNameLocked', true)
-        ->assertSet('form.name', 'Class 4')
+        ->assertSet('form.name', 'Class 3')
         ->call('save')
         ->assertHasNoErrors()
         ->assertSet('showFormModal', false);
 
-    expect($concurrentlyLinkedClass->fresh()->name)->toBe('Class 4')
+    expect($concurrentlyLinkedClass->fresh()->name)->toBe('Class 3')
         ->and($concurrentlyLinkedClass->fresh()->short_name)->toBe('IV');
 });
 

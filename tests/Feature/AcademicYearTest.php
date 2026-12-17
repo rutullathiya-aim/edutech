@@ -759,7 +759,8 @@ it('locks academic year name once linked data exists and prevents shrinking date
 
     Holiday::factory()->for($school)->create([
         'academic_year_id' => $year->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-15',
     ]);
 
     AttendanceSession::factory()->for($school)->create([
@@ -1029,7 +1030,8 @@ it('batches linked-data and stranded-date checks into single SQL queries', funct
     ]);
     Holiday::factory()->for($school)->create([
         'academic_year_id' => $year->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-15',
     ]);
 
     DB::flushQueryLog();
@@ -1362,7 +1364,8 @@ it('checks linked data and stranded date bounds without requiring CurrentSchool 
     ]);
     Holiday::factory()->for($school)->create([
         'academic_year_id' => $year->id,
-        'date' => '2026-08-15',
+        'starts_on' => '2026-08-15',
+        'ends_on' => '2026-08-15',
     ]);
 
     CurrentSchool::forget();

@@ -218,7 +218,7 @@
                                     @else
                                         <input
                                             type="text"
-                                            readonly
+                                            disabled
                                             value="{{ $manualSetupKey }}"
                                             class="w-full p-3 bg-transparent outline-none text-stone-900 dark:text-stone-100"
                                         />

@@ -5,7 +5,6 @@ use App\Http\Controllers\PrintFeeReceiptController;
 use App\Http\Controllers\ShowInvitationController;
 use App\Http\Middleware\SetCurrentSchool;
 use App\Livewire\Academics\Index as AcademicsIndex;
-use App\Livewire\Academics\Subjects as AcademicsSubjects;
 use App\Livewire\Attendance\Index as AttendanceIndex;
 use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Livewire\Dashboard;
@@ -15,8 +14,8 @@ use App\Livewire\Fees\Setup as FeesSetup;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Schools\Index as SchoolsIndex;
 use App\Livewire\Schools\Register as SchoolsRegister;
-use App\Livewire\Schools\Settings as SchoolsSettings;
 use App\Livewire\Staff\Index as StaffIndex;
+use App\Livewire\Staff\Show\Index as StaffShow;
 use App\Livewire\Students\Create as StudentsCreate;
 use App\Livewire\Students\Edit as StudentsEdit;
 use App\Livewire\Students\Import as StudentsImport;
@@ -26,9 +25,7 @@ use App\Models\AttendanceSession;
 use App\Models\FeeHead;
 use App\Models\FeeReceipt;
 use App\Models\Membership;
-use App\Models\School;
 use App\Models\Student;
-use App\Models\Subject;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -104,17 +101,14 @@ Route::domain(config('app.app_domain'))->group(function (): void {
                 ->can(AcademicsTab::ABILITY)
                 ->name('academics.index');
 
-            Route::livewire('setup/subjects', AcademicsSubjects::class)
-                ->can('viewAny', Subject::class)
-                ->name('setup.subjects');
-
-            Route::livewire('settings', SchoolsSettings::class)
-                ->can('manageSettings', School::class)
-                ->name('schools.settings');
-
             Route::livewire('staff', StaffIndex::class)
                 ->can('viewAny', Membership::class)
                 ->name('staff.index');
+
+            Route::livewire('staff/{membership}', StaffShow::class)
+                ->whereUlid('membership')
+                ->can('view', 'membership')
+                ->name('staff.show');
 
             Route::livewire('students', StudentsIndex::class)
                 ->can('viewAny', Student::class)

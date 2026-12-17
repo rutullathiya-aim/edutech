@@ -386,7 +386,8 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
 
     // 3. Unmarked Sunday (2026-11-22) or Holiday shows "no attendance" banner, "Not taken" rows without fake Present counts on Mark screen, and Today banner.
     Holiday::factory()->for($school)->for($structure['year'])->create([
-        'date' => '2026-11-25',
+        'starts_on' => '2026-11-25',
+        'ends_on' => '2026-11-25',
         'name' => 'Annual Day',
     ]);
 

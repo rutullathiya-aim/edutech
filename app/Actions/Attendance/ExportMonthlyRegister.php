@@ -168,15 +168,23 @@ class ExportMonthlyRegister
         }
 
         // Query 3: Declared holidays in this school overlapping the month.
-        $holidayDates = Holiday::query()
+        $monthEndDay = $monthEnd->startOfDay();
+        $holidays = Holiday::query()
             ->where('school_id', $school->id)
-            ->where('date', '>=', $monthStartStr)
-            ->where('date', '<=', $monthEndStr)
-            ->pluck('date')
-            ->map(fn (mixed $date): string => $this->extractDateString($date))
-            ->all();
+            ->overlappingRange($monthStartStr, $monthEndStr)
+            ->get(['starts_on', 'ends_on']);
 
-        $holidayLookup = array_flip($holidayDates);
+        $holidayLookup = [];
+
+        foreach ($holidays as $holiday) {
+            $cursor = $holiday->starts_on->greaterThan($monthStart) ? $holiday->starts_on : $monthStart;
+            $rangeEnd = $holiday->ends_on->lessThan($monthEndDay) ? $holiday->ends_on : $monthEndDay;
+
+            while ($cursor->lessThanOrEqualTo($rangeEnd)) {
+                $holidayLookup[$cursor->toDateString()] = true;
+                $cursor = $cursor->addDay();
+            }
+        }
 
         /** @var list<array{day: int, date_str: string, weekday_initial: string, is_non_working: bool}> $calendarDays */
         $calendarDays = [];

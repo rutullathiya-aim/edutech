@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Enums\SubjectKind;
+use App\Enums\SubjectStatus;
 use App\Models\School;
 use App\Models\Subject;
 use Illuminate\Database\Eloquent\Factories\Factory;
@@ -36,7 +37,7 @@ class SubjectFactory extends Factory
             'name' => "Subject {$index}",
             'code' => null,
             'kind' => SubjectKind::Scholastic,
-            'archived_at' => null,
+            'status' => SubjectStatus::Active,
         ];
     }
 
@@ -51,12 +52,12 @@ class SubjectFactory extends Factory
     }
 
     /**
-     * Indicate that the subject is archived.
+     * Indicate that the subject is inactive.
      */
-    public function archived(): static
+    public function inactive(): static
     {
         return $this->state(fn (array $attributes) => [
-            'archived_at' => now(),
+            'status' => SubjectStatus::Inactive,
         ]);
     }
 }

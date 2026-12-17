@@ -10,8 +10,12 @@ use App\Enums\SchoolRole;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\User;
+use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -74,6 +78,10 @@ class UpdateStaff
             if ($targetRole !== $oldRole) {
                 $this->applyRoleChange($actor, $school, $lockedMembership, $targetUser, $oldRole, $targetRole);
                 $wasSaved = true;
+            }
+
+            if ($lockedMembership->isActive() && $targetStatus === MembershipStatus::Active) {
+                $wasSaved = $this->applyEmploymentDetails($school, $lockedMembership, $input) || $wasSaved;
             }
 
             if ($targetStatus !== $oldStatus) {
@@ -176,6 +184,66 @@ class UpdateStaff
             'role' => $oldRole,
             'status' => MembershipStatus::Active,
         ];
+    }
+
+    /**
+     * Validate and apply school-owned employment updates (Staff ID, joining date) on an active membership.
+     *
+     * @param  StaffInput  $input
+     */
+    private function applyEmploymentDetails(School $school, Membership $lockedMembership, array $input): bool
+    {
+        $rules = [];
+        $candidate = [];
+
+        if (array_key_exists('staff_code', $input)) {
+            $rules['staff_code'] = $this->staffCodeRules($school->id, $lockedMembership->id);
+            $candidate['staff_code'] = is_string($input['staff_code'])
+                ? Str::upper(trim($input['staff_code']))
+                : $input['staff_code'];
+        }
+
+        if (array_key_exists('joined_at', $input)) {
+            $rules['joined_at'] = $this->staffJoinedAtRules();
+            $candidate['joined_at'] = is_string($input['joined_at'])
+                ? trim($input['joined_at'])
+                : $input['joined_at'];
+        }
+
+        if ($rules === []) {
+            return false;
+        }
+
+        /** @var array{staff_code?: string, joined_at?: string} $validated */
+        $validated = Validator::make(
+            $candidate,
+            $rules,
+            $this->staffValidationMessages(),
+            $this->staffValidationAttributes(),
+        )->validate();
+
+        $dirty = false;
+
+        if (array_key_exists('staff_code', $validated) && $validated['staff_code'] !== $lockedMembership->staff_code) {
+            $lockedMembership->staff_code = $validated['staff_code'];
+            $dirty = true;
+        }
+
+        if (array_key_exists('joined_at', $validated)) {
+            $normalizedDate = CarbonImmutable::parse($validated['joined_at'], IndianDate::TIMEZONE)->toDateString();
+            $currentDate = $lockedMembership->joined_at->timezone(IndianDate::TIMEZONE)->toDateString();
+
+            if ($normalizedDate !== $currentDate) {
+                $lockedMembership->joined_at = CarbonImmutable::parse($normalizedDate, IndianDate::TIMEZONE)->startOfDay()->utc();
+                $dirty = true;
+            }
+        }
+
+        if ($dirty) {
+            $lockedMembership->save();
+        }
+
+        return $dirty;
     }
 
     /**

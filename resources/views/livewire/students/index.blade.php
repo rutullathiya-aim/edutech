@@ -182,7 +182,9 @@
                 </flux:table.rows>
             </flux:table>
 
-            {{ $students->links() }}
+            @if ($students->hasPages())
+                {{ $students->links() }}
+            @endif
         @endif
     </flux:card>
 </div>

@@ -68,7 +68,6 @@ class SchoolClass extends Model
      */
     public const array LINKED_RELATIONS = [
         'sections',
-        'classSubjects',
         'feeStructureLines',
     ];
 
@@ -166,16 +165,6 @@ class SchoolClass extends Model
     public function sections(): HasMany
     {
         return $this->hasMany(Section::class, 'class_id');
-    }
-
-    /**
-     * Get all curriculum subject assignments belonging to this class.
-     *
-     * @return HasMany<ClassSubject, $this>
-     */
-    public function classSubjects(): HasMany
-    {
-        return $this->hasMany(ClassSubject::class, 'class_id');
     }
 
     /**

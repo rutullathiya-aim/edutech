@@ -25,6 +25,7 @@ use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\Gender;
 use App\Enums\GuardianRelationship;
+use App\Enums\HolidayType;
 use App\Enums\IndianState;
 use App\Enums\MembershipStatus;
 use App\Enums\PaymentMode;
@@ -33,6 +34,8 @@ use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Enums\SocialCategory;
 use App\Enums\StudentStatus;
+use App\Enums\SubjectKind;
+use App\Enums\SubjectStatus;
 use App\Events\AttendanceTaken;
 use App\Events\FeePaymentReceived;
 use App\Models\AcademicYear;
@@ -48,16 +51,20 @@ use App\Models\FeeReceipt;
 use App\Models\FeeStructureLine;
 use App\Models\Guardian;
 use App\Models\Holiday;
+use App\Models\Invitation;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
+use App\Models\Subject;
 use App\Models\User;
 use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Closure;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -71,7 +78,7 @@ use Spatie\Activitylog\Support\ActivityLogStatus;
 class DemoSeeder extends Seeder
 {
     /**
-     * Multi-regional Indian first names and surnames paired deterministically for 60 demo students.
+     * Multi-regional Indian first names and surnames paired deterministically for 90 demo students.
      *
      * @var list<array{first: string, surname: string, father_first: string, mother_first: string, gender: Gender, city: string, state: IndianState, tongue: string, religion: string, category: SocialCategory}>
      */
@@ -112,25 +119,37 @@ class DemoSeeder extends Seeder
      * @var array<int, array{sibling_of_index: int, first: string, gender: Gender}>
      */
     private const array SIBLING_OVERRIDES = [
-        16 => ['sibling_of_index' => 0, 'first' => 'Diya', 'gender' => Gender::Female],     // Patel siblings (Class 1-A & Class 3-B)
-        22 => ['sibling_of_index' => 4, 'first' => 'Rohan', 'gender' => Gender::Male],     // Iyer siblings (Class 1-B & Class 4-B)
-        31 => ['sibling_of_index' => 9, 'first' => 'Ayaan', 'gender' => Gender::Male],     // Khan siblings (Class 2-B & Class 6-A)
-        43 => ['sibling_of_index' => 14, 'first' => 'Vikram', 'gender' => Gender::Male],   // Nair siblings (Class 3-A & Class 8-A)
+        16 => ['sibling_of_index' => 0, 'first' => 'Diya', 'gender' => Gender::Female],     // Patel siblings (Nursery-A & UKG-B)
+        22 => ['sibling_of_index' => 4, 'first' => 'Rohan', 'gender' => Gender::Male],     // Iyer siblings (Nursery-B & Class 1-B)
+        31 => ['sibling_of_index' => 9, 'first' => 'Ayaan', 'gender' => Gender::Male],     // Khan siblings (LKG-B & Class 3-A)
+        43 => ['sibling_of_index' => 14, 'first' => 'Vikram', 'gender' => Gender::Male],   // Nair siblings (UKG-A & Class 5-A)
+        58 => ['sibling_of_index' => 7, 'first' => 'Rachel', 'gender' => Gender::Female],  // D'Souza siblings (LKG-A & Class 7-B)
+        73 => ['sibling_of_index' => 13, 'first' => 'Zainab', 'gender' => Gender::Female], // Shaikh siblings (UKG-A & Class 10-A)
     ];
 
     /**
-     * Student indices (0-based out of 60) left without roll numbers to illustrate unassigned state.
+     * Student indices (0-based out of 90) left without roll numbers to illustrate unassigned state.
      *
      * @var list<int>
      */
-    private const array UNASSIGNED_ROLL_INDICES = [3, 19, 38, 57];
+    private const array UNASSIGNED_ROLL_INDICES = [3, 21, 44, 67, 83];
 
     /**
-     * Student indices (0-based out of 60) transitioned to status Left.
+     * Student indices (0-based out of 90) transitioned to status Left.
      *
      * @var list<int>
      */
-    private const array LEFT_STUDENT_INDICES = [11, 46];
+    private const array LEFT_STUDENT_INDICES = [11, 52, 79];
+
+    /**
+     * Student indices (0-based out of 90) admitted laterally in 2026-27 with previous school details.
+     *
+     * @var array<int, array{previous_school: string, tc_prefix: string}>
+     */
+    private const array LATERAL_TRANSFER_INDICES = [
+        28 => ['previous_school' => 'Kendriya Vidyalaya Ahmedabad', 'tc_prefix' => 'KV-AHM-2026'],
+        61 => ['previous_school' => 'Delhi Public School Gandhinagar', 'tc_prefix' => 'DPS-GNR-2026'],
+    ];
 
     /**
      * Realistic 2026 Diwali calendar date used when inside Sunrise's recent seeding window.
@@ -168,6 +187,165 @@ class DemoSeeder extends Seeder
         ['name' => 'Class 10', 'short_name' => '10', 'sort_order' => 13],
         ['name' => 'Class 11', 'short_name' => '11', 'sort_order' => 14],
         ['name' => 'Class 12', 'short_name' => '12', 'sort_order' => 15],
+    ];
+
+    /**
+     * Five academic years seeded per demo school (three historical closed, one prior open, one current).
+     *
+     * @var list<array{name: string, start_year: int, starts_on: string, ends_on: string, is_current: bool, closed_at: string|null}>
+     */
+    private const array DEMO_ACADEMIC_YEARS = [
+        ['name' => '2022-23', 'start_year' => 2022, 'starts_on' => '2022-04-01', 'ends_on' => '2023-03-31', 'is_current' => false, 'closed_at' => '2023-04-15 18:00:00'],
+        ['name' => '2023-24', 'start_year' => 2023, 'starts_on' => '2023-04-01', 'ends_on' => '2024-03-31', 'is_current' => false, 'closed_at' => '2024-04-15 18:00:00'],
+        ['name' => '2024-25', 'start_year' => 2024, 'starts_on' => '2024-04-01', 'ends_on' => '2025-03-31', 'is_current' => false, 'closed_at' => '2025-04-15 18:00:00'],
+        ['name' => '2025-26', 'start_year' => 2025, 'starts_on' => '2025-04-01', 'ends_on' => '2026-03-31', 'is_current' => false, 'closed_at' => null],
+        ['name' => '2026-27', 'start_year' => 2026, 'starts_on' => '2026-04-01', 'ends_on' => '2027-03-31', 'is_current' => true, 'closed_at' => null],
+    ];
+
+    /**
+     * Realistic scholastic and co-scholastic subjects seeded per demo school (including two inactive entries).
+     *
+     * @var list<array{name: string, code: string, kind: SubjectKind, status: SubjectStatus}>
+     */
+    private const array DEMO_SUBJECTS = [
+        ['name' => 'English', 'code' => 'ENG', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Hindi', 'code' => 'HIN', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Mathematics', 'code' => 'MATH', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Environmental Studies', 'code' => 'EVS', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Science', 'code' => 'SCI', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Social Science', 'code' => 'SST', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Physics', 'code' => 'PHY', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Chemistry', 'code' => 'CHEM', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Biology', 'code' => 'BIO', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Accountancy', 'code' => 'ACC', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Computer Science', 'code' => 'CS', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Sanskrit', 'code' => 'SAN', 'kind' => SubjectKind::Scholastic, 'status' => SubjectStatus::Inactive],
+        ['name' => 'Art & Craft', 'code' => 'ART', 'kind' => SubjectKind::CoScholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Music & Dance', 'code' => 'MUS', 'kind' => SubjectKind::CoScholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Physical Education', 'code' => 'PE', 'kind' => SubjectKind::CoScholastic, 'status' => SubjectStatus::Active],
+        ['name' => 'Photography Club', 'code' => 'PHOT', 'kind' => SubjectKind::CoScholastic, 'status' => SubjectStatus::Inactive],
+    ];
+
+    /**
+     * Full teaching and administrative staff roster seeded for Sunrise Public School.
+     *
+     * @var list<array{name: string, email: string, mobile: string, role: SchoolRole, status: MembershipStatus}>
+     */
+    private const array DEMO_SUNRISE_STAFF = [
+        ['name' => 'Kavita Kulkarni', 'email' => 'kavita.admin@sunrise.demo.test', 'mobile' => '+919825010001', 'role' => SchoolRole::Admin, 'status' => MembershipStatus::Active],
+        ['name' => 'Rameshwar Iyer', 'email' => 'ramesh.accounts@sunrise.demo.test', 'mobile' => '+919825010002', 'role' => SchoolRole::Accountant, 'status' => MembershipStatus::Active],
+        ['name' => 'Neha Agarwal', 'email' => 'neha.accounts@sunrise.demo.test', 'mobile' => '+919825010003', 'role' => SchoolRole::Accountant, 'status' => MembershipStatus::Active],
+        ['name' => 'Sneha Joshi', 'email' => 'sneha.joshi@sunrise.demo.test', 'mobile' => '+919825010004', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Vikram Nair', 'email' => 'vikram.nair@sunrise.demo.test', 'mobile' => '+919825010005', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Pooja Verma', 'email' => 'pooja.verma@sunrise.demo.test', 'mobile' => '+919825010006', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Arvind Patel', 'email' => 'arvind.patel@sunrise.demo.test', 'mobile' => '+919825010007', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Meenakshi Rao', 'email' => 'meenakshi.rao@sunrise.demo.test', 'mobile' => '+919825010008', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Sanjay Gupta', 'email' => 'sanjay.gupta@sunrise.demo.test', 'mobile' => '+919825010009', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Farhan Siddiqui', 'email' => 'farhan.siddiqui@sunrise.demo.test', 'mobile' => '+919825010010', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Anindita Sen', 'email' => 'anindita.sen@sunrise.demo.test', 'mobile' => '+919825010011', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Prashant Menon', 'email' => 'prashant.menon@sunrise.demo.test', 'mobile' => '+919825010012', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Bhavna Parmar', 'email' => 'bhavna.parmar@sunrise.demo.test', 'mobile' => '+919825010013', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Harish Chauhan', 'email' => 'harish.chauhan@sunrise.demo.test', 'mobile' => '+919825010014', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Divya Bansal', 'email' => 'divya.bansal@sunrise.demo.test', 'mobile' => '+919825010015', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Manpreet Kaur', 'email' => 'manpreet.kaur@sunrise.demo.test', 'mobile' => '+919825010016', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Nitin Tiwari', 'email' => 'nitin.tiwari@sunrise.demo.test', 'mobile' => '+919825010017', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Suresh Malhotra', 'email' => 'suresh.former@sunrise.demo.test', 'mobile' => '+919825010018', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Disabled],
+        ['name' => 'Alka Trivedi', 'email' => 'alka.former@sunrise.demo.test', 'mobile' => '+919825010019', 'role' => SchoolRole::Accountant, 'status' => MembershipStatus::Disabled],
+    ];
+
+    /**
+     * Pending and expired staff invitations seeded for Sunrise Public School.
+     *
+     * @var list<array{name: string, email: string, mobile: string|null, role: SchoolRole, expires_in_days: int, send_count: int}>
+     */
+    private const array DEMO_SUNRISE_INVITATIONS = [
+        ['name' => 'Radhika Sharma', 'email' => 'radhika.pending@sunrise.demo.test', 'mobile' => '+919825010020', 'role' => SchoolRole::Teacher, 'expires_in_days' => 5, 'send_count' => 1],
+        ['name' => 'Deepak Krishnan', 'email' => 'deepak.pending@sunrise.demo.test', 'mobile' => '+919825010021', 'role' => SchoolRole::Accountant, 'expires_in_days' => 6, 'send_count' => 2],
+        ['name' => 'Swati Kulkarni', 'email' => 'swati.expired@sunrise.demo.test', 'mobile' => null, 'role' => SchoolRole::Teacher, 'expires_in_days' => -2, 'send_count' => 3],
+    ];
+
+    /**
+     * Staff roster for St. Xavier's High School.
+     *
+     * @var list<array{name: string, email: string, mobile: string, role: SchoolRole, status: MembershipStatus}>
+     */
+    private const array DEMO_ST_XAVIERS_STAFF = [
+        ['name' => "Father Thomas D'Souza", 'email' => 'thomas.owner@stxaviers.demo.test', 'mobile' => '+919820110001', 'role' => SchoolRole::Owner, 'status' => MembershipStatus::Active],
+        ['name' => 'Mariam Fernandes', 'email' => 'mariam.admin@stxaviers.demo.test', 'mobile' => '+919820110002', 'role' => SchoolRole::Admin, 'status' => MembershipStatus::Active],
+        ['name' => 'Anjali Menon', 'email' => 'anjali.accounts@stxaviers.demo.test', 'mobile' => '+919820110003', 'role' => SchoolRole::Accountant, 'status' => MembershipStatus::Active],
+        ['name' => 'Rohan Bhatia', 'email' => 'rohan.bhatia@stxaviers.demo.test', 'mobile' => '+919820110004', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Claire Fernandes', 'email' => 'claire.fernandes@stxaviers.demo.test', 'mobile' => '+919820110005', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Siddharth Gokhale', 'email' => 'siddharth.gokhale@stxaviers.demo.test', 'mobile' => '+919820110006', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+    ];
+
+    /**
+     * Staff roster for Green Valley Academy.
+     *
+     * @var list<array{name: string, email: string, mobile: string, role: SchoolRole, status: MembershipStatus}>
+     */
+    private const array DEMO_GREEN_VALLEY_STAFF = [
+        ['name' => 'Vikramaditya Singh', 'email' => 'owner@greenvalley.demo.test', 'mobile' => '+919814010001', 'role' => SchoolRole::Owner, 'status' => MembershipStatus::Active],
+        ['name' => 'Pallavi Deshpande', 'email' => 'pallavi.teacher@greenvalley.demo.test', 'mobile' => '+919814010002', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Gaurav Saxena', 'email' => 'gaurav.teacher@greenvalley.demo.test', 'mobile' => '+919814010003', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Active],
+        ['name' => 'Leena Kapoor', 'email' => 'leena.former@greenvalley.demo.test', 'mobile' => '+919814010004', 'role' => SchoolRole::Teacher, 'status' => MembershipStatus::Disabled],
+    ];
+
+    /**
+     * Single-day general holidays and multi-day vacations per academic year (keep 2026-10-15..2026-11-29 clear except Diwali on 2026-11-08).
+     *
+     * @var array<string, list<array{name: string, starts_on: string, ends_on: string, type: HolidayType}>>
+     */
+    private const array DEMO_YEAR_HOLIDAYS = [
+        '2022-23' => [
+            ['name' => 'Summer Vacation', 'starts_on' => '2022-05-01', 'ends_on' => '2022-05-31', 'type' => HolidayType::Vacation],
+            ['name' => 'Independence Day', 'starts_on' => '2022-08-15', 'ends_on' => '2022-08-15', 'type' => HolidayType::General],
+            ['name' => 'Gandhi Jayanti', 'starts_on' => '2022-10-02', 'ends_on' => '2022-10-02', 'type' => HolidayType::General],
+            ['name' => 'Diwali Break', 'starts_on' => '2022-10-22', 'ends_on' => '2022-10-26', 'type' => HolidayType::Vacation],
+            ['name' => 'Winter Vacation', 'starts_on' => '2022-12-25', 'ends_on' => '2023-01-03', 'type' => HolidayType::Vacation],
+            ['name' => 'Makar Sankranti', 'starts_on' => '2023-01-14', 'ends_on' => '2023-01-14', 'type' => HolidayType::General],
+            ['name' => 'Republic Day', 'starts_on' => '2023-01-26', 'ends_on' => '2023-01-26', 'type' => HolidayType::General],
+            ['name' => 'Holi', 'starts_on' => '2023-03-08', 'ends_on' => '2023-03-08', 'type' => HolidayType::General],
+        ],
+        '2023-24' => [
+            ['name' => 'Summer Vacation', 'starts_on' => '2023-05-01', 'ends_on' => '2023-05-31', 'type' => HolidayType::Vacation],
+            ['name' => 'Independence Day', 'starts_on' => '2023-08-15', 'ends_on' => '2023-08-15', 'type' => HolidayType::General],
+            ['name' => 'Gandhi Jayanti', 'starts_on' => '2023-10-02', 'ends_on' => '2023-10-02', 'type' => HolidayType::General],
+            ['name' => 'Diwali Break', 'starts_on' => '2023-11-11', 'ends_on' => '2023-11-15', 'type' => HolidayType::Vacation],
+            ['name' => 'Winter Vacation', 'starts_on' => '2023-12-25', 'ends_on' => '2024-01-03', 'type' => HolidayType::Vacation],
+            ['name' => 'Makar Sankranti', 'starts_on' => '2024-01-14', 'ends_on' => '2024-01-14', 'type' => HolidayType::General],
+            ['name' => 'Republic Day', 'starts_on' => '2024-01-26', 'ends_on' => '2024-01-26', 'type' => HolidayType::General],
+            ['name' => 'Holi', 'starts_on' => '2024-03-25', 'ends_on' => '2024-03-25', 'type' => HolidayType::General],
+        ],
+        '2024-25' => [
+            ['name' => 'Summer Vacation', 'starts_on' => '2024-05-01', 'ends_on' => '2024-05-31', 'type' => HolidayType::Vacation],
+            ['name' => 'Independence Day', 'starts_on' => '2024-08-15', 'ends_on' => '2024-08-15', 'type' => HolidayType::General],
+            ['name' => 'Gandhi Jayanti', 'starts_on' => '2024-10-02', 'ends_on' => '2024-10-02', 'type' => HolidayType::General],
+            ['name' => 'Diwali Break', 'starts_on' => '2024-10-30', 'ends_on' => '2024-11-03', 'type' => HolidayType::Vacation],
+            ['name' => 'Winter Vacation', 'starts_on' => '2024-12-25', 'ends_on' => '2025-01-03', 'type' => HolidayType::Vacation],
+            ['name' => 'Makar Sankranti', 'starts_on' => '2025-01-14', 'ends_on' => '2025-01-14', 'type' => HolidayType::General],
+            ['name' => 'Republic Day', 'starts_on' => '2025-01-26', 'ends_on' => '2025-01-26', 'type' => HolidayType::General],
+            ['name' => 'Holi', 'starts_on' => '2025-03-14', 'ends_on' => '2025-03-14', 'type' => HolidayType::General],
+        ],
+        '2025-26' => [
+            ['name' => 'Summer Vacation', 'starts_on' => '2025-05-01', 'ends_on' => '2025-05-31', 'type' => HolidayType::Vacation],
+            ['name' => 'Independence Day', 'starts_on' => '2025-08-15', 'ends_on' => '2025-08-15', 'type' => HolidayType::General],
+            ['name' => 'Gandhi Jayanti', 'starts_on' => '2025-10-02', 'ends_on' => '2025-10-02', 'type' => HolidayType::General],
+            ['name' => 'Diwali Break', 'starts_on' => '2025-10-18', 'ends_on' => '2025-10-22', 'type' => HolidayType::Vacation],
+            ['name' => 'Winter Vacation', 'starts_on' => '2025-12-25', 'ends_on' => '2026-01-03', 'type' => HolidayType::Vacation],
+            ['name' => 'Makar Sankranti', 'starts_on' => '2026-01-14', 'ends_on' => '2026-01-14', 'type' => HolidayType::General],
+            ['name' => 'Republic Day', 'starts_on' => '2026-01-26', 'ends_on' => '2026-01-26', 'type' => HolidayType::General],
+            ['name' => 'Holi', 'starts_on' => '2026-03-04', 'ends_on' => '2026-03-04', 'type' => HolidayType::General],
+        ],
+        '2026-27' => [
+            ['name' => 'Summer Vacation', 'starts_on' => '2026-05-01', 'ends_on' => '2026-05-31', 'type' => HolidayType::Vacation],
+            ['name' => 'Independence Day', 'starts_on' => '2026-08-15', 'ends_on' => '2026-08-15', 'type' => HolidayType::General],
+            ['name' => 'Gandhi Jayanti', 'starts_on' => '2026-10-02', 'ends_on' => '2026-10-02', 'type' => HolidayType::General],
+            ['name' => 'Diwali', 'starts_on' => self::DEMO_DIWALI_DATE, 'ends_on' => self::DEMO_DIWALI_DATE, 'type' => HolidayType::General],
+            ['name' => 'Winter Vacation', 'starts_on' => '2026-12-25', 'ends_on' => '2027-01-03', 'type' => HolidayType::Vacation],
+            ['name' => 'Makar Sankranti', 'starts_on' => '2027-01-14', 'ends_on' => '2027-01-14', 'type' => HolidayType::General],
+            ['name' => 'Republic Day', 'starts_on' => '2027-01-26', 'ends_on' => '2027-01-26', 'type' => HolidayType::General],
+            ['name' => 'Holi', 'starts_on' => '2027-03-22', 'ends_on' => '2027-03-22', 'type' => HolidayType::General],
+        ],
     ];
 
     /**
@@ -253,42 +431,87 @@ class DemoSeeder extends Seeder
         $this->ensureMembership($singleSchoolUser, $sunrise, MembershipStatus::Active, SchoolRole::Teacher);
         $this->ensureMembership($otherUser, $foreignSchool, MembershipStatus::Active, SchoolRole::Owner);
 
-        foreach ([$sunrise, $stXaviers, $greenValley, $suspendedSchool, $disabledMembershipSchool, $foreignSchool] as $school) {
-            $this->ensureDemoSchoolSetup($school);
-        }
+        $this->withoutActivityLogging(function () use (
+            $multiSchoolUser,
+            $singleSchoolUser,
+            $sunrise,
+            $stXaviers,
+            $greenValley,
+            $suspendedSchool,
+            $disabledMembershipSchool,
+            $foreignSchool,
+        ): void {
+            $sunriseTeachers = $this->seedSunriseStaffAndInvitations($sunrise, $multiSchoolUser, $singleSchoolUser);
+            $stXaviersStaff = $this->seedSecondaryStaffAndInvitations(
+                school: $stXaviers,
+                inviter: $multiSchoolUser,
+                staffSpecs: self::DEMO_ST_XAVIERS_STAFF,
+                pendingInvitation: [
+                    'name' => 'Priya Menon',
+                    'email' => 'priya.pending@stxaviers.demo.test',
+                    'mobile' => '+919820110010',
+                    'role' => SchoolRole::Teacher,
+                ],
+            );
+            $greenValleyStaff = $this->seedSecondaryStaffAndInvitations(
+                school: $greenValley,
+                inviter: $multiSchoolUser,
+                staffSpecs: self::DEMO_GREEN_VALLEY_STAFF,
+                pendingInvitation: [
+                    'name' => 'Rohit Chatterjee',
+                    'email' => 'rohit.pending@greenvalley.demo.test',
+                    'mobile' => '+919814010010',
+                    'role' => SchoolRole::Teacher,
+                ],
+            );
 
-        $this->seedSunriseStudents($sunrise, $multiSchoolUser);
-        $this->seedSunriseAttendance($sunrise, $multiSchoolUser);
-        $this->seedSunriseFees($sunrise, $multiSchoolUser);
+            foreach ([$sunrise, $stXaviers, $greenValley, $suspendedSchool, $disabledMembershipSchool, $foreignSchool] as $school) {
+                $this->ensureDemoSchoolSetup($school);
+            }
+
+            $this->seedSchoolHolidays($sunrise, $multiSchoolUser, allYears: true);
+            $this->seedSchoolHolidays($stXaviers, $stXaviersStaff['owner'], allYears: false);
+            $this->seedSchoolHolidays($greenValley, $greenValleyStaff['owner'], allYears: false);
+
+            $this->seedSunriseStudents($sunrise, $multiSchoolUser, $sunriseTeachers);
+            $this->seedSecondarySchoolStudents($stXaviers, $stXaviersStaff['owner'], $stXaviersStaff['teachers'], 'SXHS', 4, '911');
+            $this->seedSecondarySchoolStudents($greenValley, $greenValleyStaff['owner'], $greenValleyStaff['teachers'], 'GVA', 3, '922');
+
+            foreach ([$sunrise, $stXaviers, $greenValley, $suspendedSchool, $disabledMembershipSchool, $foreignSchool] as $school) {
+                $this->closeHistoricalAcademicYears($school);
+            }
+
+            $this->seedSunriseAttendance($sunrise, $multiSchoolUser);
+            $this->seedSunriseFees($sunrise, $multiSchoolUser);
+            $this->seedSecondarySchoolFees($stXaviers, $stXaviersStaff['owner']);
+        });
 
         setPermissionsTeamId(null);
     }
 
     /**
-     * Ensure each demo school has past/current academic years and demo classes.
+     * Ensure each demo school has five academic years, fifteen classes, and sixteen subjects.
      */
     private function ensureDemoSchoolSetup(School $school): void
     {
         CurrentSchool::runFor($school, function () use ($school): void {
-            AcademicYear::firstOrCreate(
-                ['name' => '2025-26'],
-                [
-                    'starts_on' => '2025-04-01',
-                    'ends_on' => '2026-03-31',
-                ],
-            );
+            foreach (self::DEMO_ACADEMIC_YEARS as $yearSpec) {
+                AcademicYear::firstOrCreate(
+                    ['name' => $yearSpec['name']],
+                    [
+                        'starts_on' => $yearSpec['starts_on'],
+                        'ends_on' => $yearSpec['ends_on'],
+                    ],
+                );
+            }
 
-            $currentYear = AcademicYear::firstOrCreate(
-                ['name' => '2026-27'],
-                [
-                    'starts_on' => '2026-04-01',
-                    'ends_on' => '2027-03-31',
-                ],
-            );
+            if (! AcademicYear::current()->exists()) {
+                $currentYear = AcademicYear::query()->where('name', '2026-27')->first();
 
-            if (! $currentYear->is_current && ! AcademicYear::current()->exists()) {
-                $currentYear->is_current = true;
-                $currentYear->save();
+                if ($currentYear instanceof AcademicYear && ! $currentYear->isClosed()) {
+                    $currentYear->is_current = true;
+                    $currentYear->save();
+                }
             }
 
             $existing = SchoolClass::query()
@@ -308,61 +531,79 @@ class DemoSeeder extends Seeder
 
                 SchoolClass::create($attributes);
             }
+
+            $existingSubjects = Subject::query()
+                ->where('school_id', $school->id)
+                ->get(['name', 'code']);
+
+            $existingSubjectNames = $existingSubjects->pluck('name')->all();
+            $existingSubjectCodes = $existingSubjects->pluck('code')->filter()->all();
+
+            foreach (self::DEMO_SUBJECTS as $subjectSpec) {
+                if (
+                    in_array($subjectSpec['name'], $existingSubjectNames, true)
+                    || in_array($subjectSpec['code'], $existingSubjectCodes, true)
+                ) {
+                    continue;
+                }
+
+                $subject = new Subject([
+                    'name' => $subjectSpec['name'],
+                    'code' => $subjectSpec['code'],
+                    'kind' => $subjectSpec['kind'],
+                ]);
+                $subject->school_id = $school->id;
+                $subject->status = $subjectSpec['status'];
+                $subject->save();
+            }
         });
     }
 
     /**
-     * Seed Class 1-10 sections (A & B) and 60 realistic students in Sunrise Public School for 2026-27 via real actions.
+     * Seed multi-year sections, 90 Nursery-Class 12 students (2026-27), and historical promoted enrollments in Sunrise.
+     *
+     * @param  list<User>  $teachers
      */
-    private function seedSunriseStudents(School $sunrise, User $actor): void
+    private function seedSunriseStudents(School $sunrise, User $actor, array $teachers = []): void
     {
         CurrentSchool::set($sunrise);
         setPermissionsTeamId($sunrise->id);
         $actor->unsetRelation('roles')->unsetRelation('permissions');
 
-        $activityLogStatus = app(ActivityLogStatus::class);
-        $wasDisabled = $activityLogStatus->disabled();
-
-        try {
-            $activityLogStatus->disable();
+        $this->withoutActivityLogging(function () use ($sunrise, $actor, $teachers): void {
+            CurrentSchool::set($sunrise);
+            setPermissionsTeamId($sunrise->id);
 
             $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
 
-            $classNames = array_map(
-                static fn (int $classNum): string => "Class {$classNum}",
-                range(1, 10),
-            );
+            $classNames = array_column(self::DEMO_CLASSES, 'name');
 
             $schoolClasses = SchoolClass::query()
                 ->whereIn('name', $classNames)
                 ->ordered()
-                ->get();
+                ->get()
+                ->values();
 
             if ($schoolClasses->count() !== count($classNames)) {
-                throw new RuntimeException('Expected Class 1 through Class 10 classes to exist before seeding demo students.');
+                throw new RuntimeException('Expected all 15 demo classes (Nursery through Class 12) before seeding demo students.');
             }
 
-            /** @var list<array{schoolClass: SchoolClass, class_num: int, section: Section}> $sectionSlots */
+            $sectionsByYear = $this->seedSunriseSections($sunrise, $schoolClasses, $teachers);
+
+            /** @var list<array{schoolClass: SchoolClass, class_offset: int, section: Section}> $sectionSlots */
             $sectionSlots = [];
 
-            foreach ($schoolClasses as $classIndex => $schoolClass) {
-                $classNum = $classIndex + 1;
-
+            foreach ($schoolClasses as $classOffset => $schoolClass) {
                 foreach (['A', 'B'] as $sectionName) {
-                    $section = Section::firstOrCreate(
-                        [
-                            'academic_year_id' => $year->id,
-                            'class_id' => $schoolClass->id,
-                            'name' => $sectionName,
-                        ],
-                        [
-                            'capacity' => 40,
-                        ],
-                    );
+                    $section = $sectionsByYear['2026-27'][$classOffset][$sectionName] ?? null;
+
+                    if (! $section instanceof Section) {
+                        throw new RuntimeException("Missing 2026-27 section {$schoolClass->name} - {$sectionName}.");
+                    }
 
                     $sectionSlots[] = [
                         'schoolClass' => $schoolClass,
-                        'class_num' => $classNum,
+                        'class_offset' => $classOffset,
                         'section' => $section,
                     ];
                 }
@@ -371,12 +612,15 @@ class DemoSeeder extends Seeder
             $admitStudent = app(AdmitStudent::class);
             $attachGuardian = app(AttachGuardian::class);
 
-            // Spread 60 students cleanly across 20 sections (2-4 per section: 4, 2, 3, 3 repeated 5 times).
-            $studentsPerSectionCycle = [4, 2, 3, 3];
+            // Spread 90 students evenly across 30 sections (2-4 per section: 4, 2, 3, 3, 3 repeated 6 times).
+            $studentsPerSectionCycle = [4, 2, 3, 3, 3];
             $bloodGroups = BloodGroup::cases();
             $familyMobilePrefixes = ['9', '8', '7'];
 
             $studentIndex = 0;
+
+            /** @var list<array{student: Student, class_offset: int, section_name: string, admission_year: int, student_index: int}> $studentHistories */
+            $studentHistories = [];
 
             foreach ($sectionSlots as $slotIndex => $slot) {
                 $countForSection = $studentsPerSectionCycle[$slotIndex % count($studentsPerSectionCycle)];
@@ -408,15 +652,17 @@ class DemoSeeder extends Seeder
                     $fatherMobile = '+91'.$mobilePrefix.sprintf('00000%04d', 100 + $sourceFamilyIndex);
                     $motherMobile = '+91'.$mobilePrefix.sprintf('00000%04d', 500 + $sourceFamilyIndex);
 
+                    $isLateralTransfer = array_key_exists($studentIndex, self::LATERAL_TRANSFER_INDICES);
+                    $admissionYear = $isLateralTransfer ? 2026 : (2026 - $slot['class_offset']);
+
                     $existingStudent = Student::query()->firstWhere('admission_no', $admissionNo);
 
                     if (! $existingStudent instanceof Student) {
-                        $birthYear = 2020 - $slot['class_num'];
+                        $birthYear = 2022 - $slot['class_offset'];
                         $birthMonth = (($number % 12) + 1);
                         $birthDay = (($number % 25) + 1);
                         $dob = sprintf('%04d-%02d-%02d', $birthYear, $birthMonth, $birthDay);
 
-                        $admissionYear = 2026 - ($slot['class_num'] - 1);
                         $admissionDate = sprintf('%04d-04-%02d', $admissionYear, ($number % 15) + 1);
                         $enrolledOn = $year->resolveEnrollmentDate($admissionDate)->toDateString();
 
@@ -439,6 +685,12 @@ class DemoSeeder extends Seeder
                             'state' => $family['state']->value,
                             'pincode' => $sunrise->pincode ?? '380009',
                         ];
+
+                        if ($isLateralTransfer) {
+                            $transferSpec = self::LATERAL_TRANSFER_INDICES[$studentIndex];
+                            $studentData['previous_school'] = $transferSpec['previous_school'];
+                            $studentData['previous_tc_no'] = sprintf('%s-%03d', $transferSpec['tc_prefix'], $number);
+                        }
 
                         if ($includeSensitive) {
                             $studentData['social_category'] = $family['category']->value;
@@ -515,19 +767,30 @@ class DemoSeeder extends Seeder
                                 'left_on' => '2026-09-15',
                             ]);
                         }
+
+                        $studentHistories[] = [
+                            'student' => $admittedStudent,
+                            'class_offset' => $slot['class_offset'],
+                            'section_name' => $slot['section']->name,
+                            'admission_year' => $admissionYear,
+                            'student_index' => $studentIndex,
+                        ];
+                    } else {
+                        $studentHistories[] = [
+                            'student' => $existingStudent,
+                            'class_offset' => $slot['class_offset'],
+                            'section_name' => $slot['section']->name,
+                            'admission_year' => $admissionYear,
+                            'student_index' => $studentIndex,
+                        ];
                     }
 
                     $studentIndex++;
                 }
             }
-        } finally {
-            if (! $wasDisabled) {
-                $activityLogStatus->enable();
-            }
 
-            CurrentSchool::forget();
-            setPermissionsTeamId(null);
-        }
+            $this->seedHistoricalEnrollments($sunrise, $sectionsByYear, $studentHistories);
+        });
     }
 
     /**
@@ -853,7 +1116,7 @@ class DemoSeeder extends Seeder
                         continue;
                     }
 
-                    if ($alreadyRteCount < 2) {
+                    if ($alreadyRteCount < 3) {
                         $assignConcession->handle($actor, $enrollment, $rteConcession, 'State RTE statutory admission quota');
                         $existingConcessions["{$enrollment->id}|{$rteConcession->id}"] = true;
                         $rteAssignedIds[$enrollment->id] = true;
@@ -872,7 +1135,7 @@ class DemoSeeder extends Seeder
                 $assignOptional = app(AssignEnrollmentOptionalHead::class);
 
                 foreach ($enrollments as $index => $enrollment) {
-                    if ($transportCount >= 15) {
+                    if ($transportCount >= 24) {
                         break;
                     }
 
@@ -885,7 +1148,7 @@ class DemoSeeder extends Seeder
                         continue;
                     }
 
-                    $overridePaise = $transportCount >= 13 ? 180_000 : null;
+                    $overridePaise = $transportCount >= 21 ? 180_000 : null;
                     $assignOptional->handle($actor, $enrollment, $heads['transport'], $overridePaise);
                     $transportLookup[$enrollment->id] = true;
                     $transportCount++;
@@ -929,7 +1192,7 @@ class DemoSeeder extends Seeder
                     )->values();
 
                     $paidCount = 0;
-                    $targetFullPayments = 40;
+                    $targetFullPayments = 60;
                     $paymentModes = [
                         PaymentMode::Upi,
                         PaymentMode::Cash,
@@ -1102,8 +1365,10 @@ class DemoSeeder extends Seeder
         ) {
             $createHoliday->handle($actor, [
                 'academic_year_id' => $year->id,
-                'date' => self::DEMO_DIWALI_DATE,
+                'starts_on' => self::DEMO_DIWALI_DATE,
+                'ends_on' => self::DEMO_DIWALI_DATE,
                 'name' => 'Diwali',
+                'type' => HolidayType::General->value,
             ]);
 
             return;
@@ -1124,8 +1389,10 @@ class DemoSeeder extends Seeder
             ) {
                 $createHoliday->handle($actor, [
                     'academic_year_id' => $year->id,
-                    'date' => $candidateStr,
+                    'starts_on' => $candidateStr,
+                    'ends_on' => $candidateStr,
                     'name' => 'Diwali',
+                    'type' => HolidayType::General->value,
                 ]);
 
                 return;
@@ -1146,13 +1413,21 @@ class DemoSeeder extends Seeder
         CarbonImmutable $yearStart,
         CarbonImmutable $anchorEnd,
     ): array {
-        $holidayDates = Holiday::query()
-            ->where('academic_year_id', $year->id)
-            ->pluck('date')
-            ->map(static fn ($date): string => CarbonImmutable::parse($date)->toDateString())
-            ->all();
+        $holidayLookup = [];
 
-        $holidayLookup = array_flip($holidayDates);
+        $holidays = Holiday::query()
+            ->where('academic_year_id', $year->id)
+            ->get(['starts_on', 'ends_on']);
+
+        foreach ($holidays as $holiday) {
+            $cursor = $holiday->starts_on->greaterThan($yearStart) ? $holiday->starts_on : $yearStart;
+            $end = $holiday->ends_on->lessThan($anchorEnd) ? $holiday->ends_on : $anchorEnd;
+
+            while ($cursor->lessThanOrEqualTo($end)) {
+                $holidayLookup[$cursor->toDateString()] = true;
+                $cursor = $cursor->addDay();
+            }
+        }
 
         /** @var list<string> $dates */
         $dates = [];
@@ -1237,9 +1512,9 @@ class DemoSeeder extends Seeder
     }
 
     /**
-     * Find or create a verified demo user without overwriting existing passwords.
+     * Find or create a verified demo user without overwriting existing credentials.
      */
-    private function ensureUser(string $name, string $email): User
+    private function ensureUser(string $name, string $email, ?string $mobile = null): User
     {
         $user = User::where('email', $email)->first();
 
@@ -1247,11 +1522,35 @@ class DemoSeeder extends Seeder
             return $user;
         }
 
-        $user = new User([
+        $seed = abs(crc32($email));
+        $genders = [Gender::Female, Gender::Male];
+        $bloodGroups = BloodGroup::cases();
+        $addresses = [
+            ['line' => 'B-302, Lotus Residency, Satellite Road', 'city' => 'Ahmedabad', 'state' => IndianState::Gujarat, 'pincode' => '380015'],
+            ['line' => '14, Civil Lines, Ajmer Road', 'city' => 'Jaipur', 'state' => IndianState::Rajasthan, 'pincode' => '302006'],
+            ['line' => '401, Shanti Vihar, Kothrud', 'city' => 'Pune', 'state' => IndianState::Maharashtra, 'pincode' => '411038'],
+            ['line' => '22, Indiranagar 2nd Stage', 'city' => 'Bengaluru', 'state' => IndianState::Karnataka, 'pincode' => '560038'],
+        ];
+        $address = $addresses[$seed % count($addresses)];
+
+        $attributes = [
             'name' => $name,
             'email' => $email,
             'password' => 'test@123',
-        ]);
+            'gender' => $genders[$seed % count($genders)],
+            'date_of_birth' => sprintf('%04d-%02d-%02d', 1982 + ($seed % 14), 1 + ($seed % 12), 1 + ($seed % 28)),
+            'blood_group' => $bloodGroups[$seed % count($bloodGroups)],
+            'address_line' => $address['line'],
+            'city' => $address['city'],
+            'state' => $address['state'],
+            'pincode' => $address['pincode'],
+        ];
+
+        if ($mobile !== null) {
+            $attributes['mobile'] = $mobile;
+        }
+
+        $user = new User($attributes);
         $user->email_verified_at = now();
         $user->save();
 
@@ -1330,5 +1629,598 @@ class DemoSeeder extends Seeder
         }
 
         return $membership;
+    }
+
+    /**
+     * Run a seeding block with Spatie activity logging disabled and restore tenant context cleanly afterward.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    private function withoutActivityLogging(Closure $callback): mixed
+    {
+        $activityLogStatus = app(ActivityLogStatus::class);
+        $wasDisabled = $activityLogStatus->disabled();
+
+        try {
+            $activityLogStatus->disable();
+
+            return $callback();
+        } finally {
+            if (! $wasDisabled) {
+                $activityLogStatus->enable();
+            }
+
+            CurrentSchool::forget();
+            setPermissionsTeamId(null);
+        }
+    }
+
+    /**
+     * Seed Sunrise's full staff directory (Admin, Accountants, Teachers, Disabled staff, and pending/expired invites).
+     *
+     * @return list<User>
+     */
+    private function seedSunriseStaffAndInvitations(School $sunrise, User $owner, User $singleSchoolTeacher): array
+    {
+        /** @var list<User> $activeTeachers */
+        $activeTeachers = [$singleSchoolTeacher];
+
+        foreach (self::DEMO_SUNRISE_STAFF as $spec) {
+            $user = $this->ensureUser($spec['name'], $spec['email'], $spec['mobile']);
+            $this->ensureMembership($user, $sunrise, $spec['status'], $spec['role']);
+
+            if ($spec['role'] === SchoolRole::Teacher && $spec['status'] === MembershipStatus::Active) {
+                $activeTeachers[] = $user;
+            }
+        }
+
+        foreach (self::DEMO_SUNRISE_INVITATIONS as $invite) {
+            $exists = Invitation::withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $sunrise->id)
+                ->where('email', $invite['email'])
+                ->exists();
+
+            if ($exists) {
+                continue;
+            }
+
+            Invitation::createWithToken([
+                'school_id' => $sunrise->id,
+                'name' => $invite['name'],
+                'email' => $invite['email'],
+                'mobile' => $invite['mobile'],
+                'role' => $invite['role'],
+                'invited_by' => $owner->id,
+                'expires_at' => now()->addDays($invite['expires_in_days']),
+                'last_sent_at' => now()->subDays(max(1, abs($invite['expires_in_days']))),
+                'send_count' => $invite['send_count'],
+            ]);
+        }
+
+        return $activeTeachers;
+    }
+
+    /**
+     * Seed staff members and an optional pending invitation for a secondary demo school.
+     *
+     * @param  list<array{name: string, email: string, mobile: string, role: SchoolRole, status: MembershipStatus}>  $staffSpecs
+     * @param  array{name: string, email: string, mobile: string, role: SchoolRole}|null  $pendingInvitation
+     * @return array{owner: User, teachers: list<User>}
+     */
+    private function seedSecondaryStaffAndInvitations(
+        School $school,
+        User $inviter,
+        array $staffSpecs,
+        ?array $pendingInvitation = null,
+    ): array {
+        $owner = null;
+
+        /** @var list<User> $teachers */
+        $teachers = [];
+
+        foreach ($staffSpecs as $spec) {
+            $user = $this->ensureUser($spec['name'], $spec['email'], $spec['mobile']);
+            $this->ensureMembership($user, $school, $spec['status'], $spec['role']);
+
+            if ($spec['role'] === SchoolRole::Owner && $spec['status'] === MembershipStatus::Active) {
+                $owner ??= $user;
+            }
+
+            if ($spec['role'] === SchoolRole::Teacher && $spec['status'] === MembershipStatus::Active) {
+                $teachers[] = $user;
+            }
+        }
+
+        if ($pendingInvitation !== null) {
+            $exists = Invitation::withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $school->id)
+                ->where('email', $pendingInvitation['email'])
+                ->exists();
+
+            if (! $exists) {
+                Invitation::createWithToken([
+                    'school_id' => $school->id,
+                    'name' => $pendingInvitation['name'],
+                    'email' => $pendingInvitation['email'],
+                    'mobile' => $pendingInvitation['mobile'],
+                    'role' => $pendingInvitation['role'],
+                    'invited_by' => ($owner ?? $inviter)->id,
+                    'expires_at' => now()->addDays(5),
+                    'last_sent_at' => now()->subDay(),
+                    'send_count' => 1,
+                ]);
+            }
+        }
+
+        return [
+            'owner' => $owner ?? $inviter,
+            'teachers' => $teachers,
+        ];
+    }
+
+    /**
+     * Seed single-day general holidays and multi-day vacations across open/unclosed academic years via CreateHoliday.
+     */
+    private function seedSchoolHolidays(School $school, User $actor, bool $allYears = true): void
+    {
+        CurrentSchool::set($school);
+        setPermissionsTeamId($school->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $createHoliday = app(CreateHoliday::class);
+        $targetYears = $allYears
+            ? array_keys(self::DEMO_YEAR_HOLIDAYS)
+            : ['2025-26', '2026-27'];
+
+        /** @var Collection<string, AcademicYear> $yearsByName */
+        $yearsByName = AcademicYear::query()
+            ->where('school_id', $school->id)
+            ->whereIn('name', $targetYears)
+            ->get()
+            ->keyBy('name');
+
+        foreach ($targetYears as $yearName) {
+            $year = $yearsByName->get($yearName);
+
+            if (! $year instanceof AcademicYear || $year->isClosed()) {
+                continue;
+            }
+
+            if (Holiday::query()->where('academic_year_id', $year->id)->exists()) {
+                continue;
+            }
+
+            foreach (self::DEMO_YEAR_HOLIDAYS[$yearName] as $holidaySpec) {
+                $hasAttendance = AttendanceSession::query()
+                    ->where('date', '>=', $holidaySpec['starts_on'])
+                    ->where('date', '<=', $holidaySpec['ends_on'])
+                    ->exists();
+
+                if ($hasAttendance) {
+                    continue;
+                }
+
+                $createHoliday->handle($actor, [
+                    'academic_year_id' => $year->id,
+                    'starts_on' => $holidaySpec['starts_on'],
+                    'ends_on' => $holidaySpec['ends_on'],
+                    'name' => $holidaySpec['name'],
+                    'type' => $holidaySpec['type']->value,
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Seed sections A & B for all 15 classes across every unclosed academic year in Sunrise, assigning rooms and class teachers.
+     *
+     * @param  Collection<int, SchoolClass>  $schoolClasses
+     * @param  list<User>  $teachers
+     * @return array<string, array<int, array<string, Section>>>
+     */
+    private function seedSunriseSections(School $sunrise, Collection $schoolClasses, array $teachers): array
+    {
+        /** @var Collection<string, AcademicYear> $yearsByName */
+        $yearsByName = AcademicYear::query()
+            ->where('school_id', $sunrise->id)
+            ->whereIn('name', array_column(self::DEMO_ACADEMIC_YEARS, 'name'))
+            ->get()
+            ->keyBy('name');
+
+        /** @var array<string, array<int, array<string, Section>>> $sectionsByYear */
+        $sectionsByYear = [];
+        $rotatingTeachers = array_slice($teachers, 1);
+
+        foreach (self::DEMO_ACADEMIC_YEARS as $yearSpec) {
+            $year = $yearsByName->get($yearSpec['name']);
+
+            if (! $year instanceof AcademicYear || $year->isClosed()) {
+                continue;
+            }
+
+            $slotCounter = 0;
+
+            foreach ($schoolClasses as $classOffset => $schoolClass) {
+                foreach (['A', 'B'] as $sectionIndex => $sectionName) {
+                    $floor = 1 + intdiv($classOffset, 5);
+                    $roomNumber = ($floor * 100) + (($classOffset % 5) * 2) + $sectionIndex + 1;
+                    $room = "Room {$roomNumber}";
+
+                    $section = Section::firstOrCreate(
+                        [
+                            'academic_year_id' => $year->id,
+                            'class_id' => $schoolClass->id,
+                            'name' => $sectionName,
+                        ],
+                        [
+                            'capacity' => 40,
+                            'room' => $room,
+                        ],
+                    );
+
+                    $isUnassignedShowcase = ($schoolClass->name === 'Nursery' && $sectionName === 'B')
+                        || ($schoolClass->name === 'Class 12' && $sectionName === 'B');
+
+                    if ($section->wasRecentlyCreated && ! $isUnassignedShowcase && $teachers !== []) {
+                        $assignedTeacher = ($schoolClass->name === 'Class 1' && $sectionName === 'A')
+                            ? $teachers[0]
+                            : ($rotatingTeachers[$slotCounter % max(1, count($rotatingTeachers))] ?? $teachers[0]);
+
+                        $section->class_teacher_user_id = $assignedTeacher->id;
+                        $section->save();
+                    }
+
+                    $sectionsByYear[$yearSpec['name']][$classOffset][$sectionName] = $section;
+                    $slotCounter++;
+                }
+            }
+        }
+
+        return $sectionsByYear;
+    }
+
+    /**
+     * Backfill historical Promoted enrollments across 2022-23 through 2025-26 for multi-year Sunrise students.
+     *
+     * @param  array<string, array<int, array<string, Section>>>  $sectionsByYear
+     * @param  list<array{student: Student, class_offset: int, section_name: string, admission_year: int, student_index: int}>  $studentHistories
+     */
+    private function seedHistoricalEnrollments(School $sunrise, array $sectionsByYear, array $studentHistories): void
+    {
+        $historicalSpecs = [
+            ['name' => '2025-26', 'start_year' => 2025, 'delta' => 1],
+            ['name' => '2024-25', 'start_year' => 2024, 'delta' => 2],
+            ['name' => '2023-24', 'start_year' => 2023, 'delta' => 3],
+            ['name' => '2022-23', 'start_year' => 2022, 'delta' => 4],
+        ];
+
+        /** @var Collection<string, AcademicYear> $yearsByName */
+        $yearsByName = AcademicYear::query()
+            ->where('school_id', $sunrise->id)
+            ->whereIn('name', array_column($historicalSpecs, 'name'))
+            ->get()
+            ->keyBy('name');
+
+        /** @var array<string, int> $rollCounters */
+        $rollCounters = [];
+
+        foreach ($historicalSpecs as $spec) {
+            $historicalYear = $yearsByName->get($spec['name']);
+
+            if (! $historicalYear instanceof AcademicYear || $historicalYear->isClosed()) {
+                continue;
+            }
+
+            $existingStudentLookup = array_flip(
+                Enrollment::query()
+                    ->where('academic_year_id', $historicalYear->id)
+                    ->pluck('student_id')
+                    ->all(),
+            );
+
+            foreach ($studentHistories as $entry) {
+                $student = $entry['student'];
+
+                if (isset($existingStudentLookup[$student->id])) {
+                    continue;
+                }
+
+                $historicalClassOffset = $entry['class_offset'] - $spec['delta'];
+
+                if ($historicalClassOffset < 0 || $spec['start_year'] < $entry['admission_year']) {
+                    continue;
+                }
+
+                $historicalSection = $sectionsByYear[$spec['name']][$historicalClassOffset][$entry['section_name']] ?? null;
+
+                if (! $historicalSection instanceof Section) {
+                    continue;
+                }
+
+                $roll = ($rollCounters[$historicalSection->id] ?? 0) + 1;
+                $rollCounters[$historicalSection->id] = $roll;
+
+                $enrollment = new Enrollment([
+                    'student_id' => $student->id,
+                    'academic_year_id' => $historicalYear->id,
+                    'section_id' => $historicalSection->id,
+                    'roll_number' => $roll,
+                    'status' => EnrollmentStatus::Promoted,
+                    'enrolled_on' => sprintf('%04d-04-%02d', $spec['start_year'], 2 + ($entry['student_index'] % 5)),
+                ]);
+                $enrollment->school_id = $sunrise->id;
+                $enrollment->save();
+            }
+        }
+    }
+
+    /**
+     * Seed sections and sample students (plus prior-year Promoted history) in secondary demo schools.
+     *
+     * @param  list<User>  $teachers
+     */
+    private function seedSecondarySchoolStudents(
+        School $school,
+        User $actor,
+        array $teachers,
+        string $codePrefix,
+        int $classCount,
+        string $mobilePrefix,
+    ): void {
+        CurrentSchool::set($school);
+        setPermissionsTeamId($school->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $currentYear = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+        $priorYear = AcademicYear::query()->where('name', '2025-26')->first();
+
+        $allClasses = SchoolClass::query()
+            ->where('school_id', $school->id)
+            ->active()
+            ->ordered()
+            ->get()
+            ->values();
+
+        // Start secondary sample classes at Class 1 (offset 3) up to $classCount classes.
+        $targetClasses = $allClasses->slice(3, $classCount)->values();
+
+        if ($targetClasses->isEmpty()) {
+            return;
+        }
+
+        /** @var array<int, array<string, Section>> $priorSectionsByOffset */
+        $priorSectionsByOffset = [];
+
+        if ($priorYear instanceof AcademicYear && ! $priorYear->isClosed()) {
+            foreach ($allClasses->slice(2, $classCount) as $offset => $schoolClass) {
+                foreach (['A', 'B'] as $sectionName) {
+                    $priorSectionsByOffset[$offset][$sectionName] = Section::firstOrCreate(
+                        [
+                            'academic_year_id' => $priorYear->id,
+                            'class_id' => $schoolClass->id,
+                            'name' => $sectionName,
+                        ],
+                        [
+                            'capacity' => 40,
+                            'room' => "Block B - {$schoolClass->short_name}{$sectionName}",
+                        ],
+                    );
+                }
+            }
+        }
+
+        $admitStudent = app(AdmitStudent::class);
+        $bloodGroups = BloodGroup::cases();
+        $studentNumber = 1;
+        $priorRolls = [];
+
+        foreach ($targetClasses as $relativeIdx => $schoolClass) {
+            $classOffset = 3 + $relativeIdx;
+            $sectionNames = $codePrefix === 'SXHS' ? ['A', 'B'] : ['A'];
+
+            foreach ($sectionNames as $secIdx => $sectionName) {
+                $section = Section::firstOrCreate(
+                    [
+                        'academic_year_id' => $currentYear->id,
+                        'class_id' => $schoolClass->id,
+                        'name' => $sectionName,
+                    ],
+                    [
+                        'capacity' => 40,
+                        'room' => "Main {$schoolClass->short_name}-{$sectionName}",
+                    ],
+                );
+
+                if ($section->wasRecentlyCreated && $teachers !== []) {
+                    $section->class_teacher_user_id = $teachers[($relativeIdx + $secIdx) % count($teachers)]->id;
+                    $section->save();
+                }
+
+                $perSection = ($codePrefix === 'SXHS' && $secIdx === 0) ? 2 : ($codePrefix === 'SXHS' ? 1 : 2);
+
+                for ($pos = 1; $pos <= $perSection; $pos++) {
+                    $admissionNo = sprintf('%s-2026-%03d', $codePrefix, $studentNumber);
+                    $family = self::FAMILY_CATALOG[($studentNumber + 5) % count(self::FAMILY_CATALOG)];
+                    $firstName = $this->alternateFirstName($family['gender'], $studentNumber + 3);
+                    $fatherFirst = $this->alternateParentFirstName(true, $studentNumber + 7);
+                    $admissionYear = 2026 - ($classOffset >= 4 ? 1 : 0);
+
+                    $existingStudent = Student::query()->firstWhere('admission_no', $admissionNo);
+
+                    if (! $existingStudent instanceof Student) {
+                        $birthYear = 2022 - $classOffset;
+                        $dob = sprintf('%04d-%02d-%02d', $birthYear, ($studentNumber % 12) + 1, ($studentNumber % 25) + 1);
+                        $admissionDate = sprintf('%04d-04-%02d', $admissionYear, ($studentNumber % 10) + 2);
+                        $enrolledOn = $currentYear->resolveEnrollmentDate($admissionDate)->toDateString();
+
+                        $admittedStudent = $admitStudent->handle(
+                            actor: $actor,
+                            studentData: [
+                                'admission_no' => $admissionNo,
+                                'admission_date' => $admissionDate,
+                                'name' => "{$firstName} {$family['surname']}",
+                                'date_of_birth' => $dob,
+                                'gender' => $family['gender']->value,
+                                'nationality' => 'Indian',
+                                'mother_tongue' => $family['tongue'],
+                                'blood_group' => $bloodGroups[$studentNumber % count($bloodGroups)]->value,
+                                'address_line' => sprintf('%d Heritage Avenue', 20 + $studentNumber),
+                                'city' => $school->city ?? $family['city'],
+                                'state' => ($school->state ?? $family['state'])->value,
+                                'pincode' => $school->pincode ?? '380009',
+                            ],
+                            guardiansData: [[
+                                'name' => "{$fatherFirst} {$family['surname']}",
+                                'mobile' => '+91'.$mobilePrefix.sprintf('000%04d', 100 + $studentNumber),
+                                'occupation' => 'Business',
+                                'relationship' => GuardianRelationship::Father->value,
+                                'is_primary' => true,
+                            ]],
+                            enrollmentData: [
+                                'academic_year_id' => $currentYear->id,
+                                'class_id' => $schoolClass->id,
+                                'section_id' => $section->id,
+                                'roll_number' => $pos,
+                                'enrolled_on' => $enrolledOn,
+                            ],
+                            consentConfirmed: true,
+                        );
+
+                        if (
+                            $priorYear instanceof AcademicYear
+                            && ! $priorYear->isClosed()
+                            && $admissionYear <= 2025
+                            && isset($priorSectionsByOffset[$classOffset - 1][$sectionName])
+                        ) {
+                            $priorSection = $priorSectionsByOffset[$classOffset - 1][$sectionName];
+                            $roll = ($priorRolls[$priorSection->id] ?? 0) + 1;
+                            $priorRolls[$priorSection->id] = $roll;
+
+                            $priorEnrollment = new Enrollment([
+                                'student_id' => $admittedStudent->id,
+                                'academic_year_id' => $priorYear->id,
+                                'section_id' => $priorSection->id,
+                                'roll_number' => $roll,
+                                'status' => EnrollmentStatus::Promoted,
+                                'enrolled_on' => '2025-04-04',
+                            ]);
+                            $priorEnrollment->school_id = $school->id;
+                            $priorEnrollment->save();
+                        }
+                    }
+
+                    $studentNumber++;
+                }
+            }
+        }
+    }
+
+    /**
+     * Seed baseline fee structure, charges, and sample receipts in St. Xavier's High School.
+     */
+    private function seedSecondarySchoolFees(School $school, User $actor): void
+    {
+        CurrentSchool::set($school);
+        setPermissionsTeamId($school->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        Event::fakeFor(function () use ($school, $actor): void {
+            $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+
+            if ($year->isClosed()) {
+                return;
+            }
+
+            $saveHead = app(SaveFeeHead::class);
+            $tuitionHead = FeeHead::query()->where('code', 'TUIT')->first()
+                ?? $saveHead->handle($actor, 'Tuition', 'TUIT', FeeHeadAppliesTo::All, false, 1);
+            $annualHead = FeeHead::query()->where('code', 'ANN')->first()
+                ?? $saveHead->handle($actor, 'Annual', 'ANN', FeeHeadAppliesTo::All, false, 2);
+
+            $saveInstallment = app(SaveFeeInstallment::class);
+            $q1 = FeeInstallment::query()->where('academic_year_id', $year->id)->where('name', 'Term 1 (Apr-Sep)')->first()
+                ?? $saveInstallment->handle($actor, $year, 'Term 1 (Apr-Sep)', '2026-04-15', 10, 25_000, 1);
+            $q2 = FeeInstallment::query()->where('academic_year_id', $year->id)->where('name', 'Term 2 (Oct-Mar)')->first()
+                ?? $saveInstallment->handle($actor, $year, 'Term 2 (Oct-Mar)', '2026-10-15', 10, 25_000, 2);
+
+            $saveStructure = app(SaveFeeStructure::class);
+            $classes = SchoolClass::query()->where('school_id', $school->id)->active()->ordered()->get();
+
+            foreach ($classes as $schoolClass) {
+                if (FeeStructureLine::query()->where('academic_year_id', $year->id)->where('class_id', $schoolClass->id)->exists()) {
+                    continue;
+                }
+
+                $saveStructure->handle($actor, $year, $schoolClass, [
+                    ['fee_head_id' => $annualHead->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 400_000],
+                    ['fee_head_id' => $tuitionHead->id, 'fee_installment_id' => $q1->id, 'amount_paise' => 1_200_000],
+                    ['fee_head_id' => $tuitionHead->id, 'fee_installment_id' => $q2->id, 'amount_paise' => 1_200_000],
+                ]);
+            }
+
+            if (FeeCharge::query()->where('academic_year_id', $year->id)->doesntExist()) {
+                app(GenerateFeeCharges::class)->handle($actor, $year);
+            }
+
+            if (FeeReceipt::query()->where('academic_year_id', $year->id)->doesntExist()) {
+                $collectPayment = app(CollectFeePayment::class);
+                $enrollments = Enrollment::query()->where('academic_year_id', $year->id)->limit(6)->get();
+                $yearStart = $year->starts_on->startOfDay();
+                $today = $school->today()->startOfDay();
+                $paidDate = $today->greaterThan($year->ends_on) ? $year->ends_on->toDateString() : ($today->lessThan($yearStart) ? $yearStart->toDateString() : $today->toDateString());
+
+                foreach ($enrollments as $idx => $enrollment) {
+                    $term1Charges = FeeCharge::query()
+                        ->where('enrollment_id', $enrollment->id)
+                        ->where('fee_installment_id', $q1->id)
+                        ->whereNull('cancelled_at')
+                        ->get();
+
+                    $owed = $term1Charges->sum(static fn (FeeCharge $charge): int => $charge->owedPaise());
+
+                    if ($owed <= 0) {
+                        continue;
+                    }
+
+                    $collectPayment->handle(
+                        actor: $actor,
+                        enrollment: $enrollment,
+                        amountPaise: $owed,
+                        paymentMode: $idx % 2 === 0 ? PaymentMode::Upi : PaymentMode::BankTransfer,
+                        paidOn: $paidDate,
+                        idempotencyKey: strtolower((string) Str::ulid()),
+                        reference: sprintf('SXHS-PAY-%03d', $idx + 1),
+                    );
+                }
+            }
+        }, [FeePaymentReceived::class]);
+    }
+
+    /**
+     * Permanently close historical academic years (2022-23 through 2024-25) once historical records are seeded.
+     */
+    private function closeHistoricalAcademicYears(School $school): void
+    {
+        $closedSpecs = array_filter(
+            self::DEMO_ACADEMIC_YEARS,
+            static fn (array $spec): bool => $spec['closed_at'] !== null,
+        );
+
+        CurrentSchool::runFor($school, function () use ($closedSpecs): void {
+            foreach ($closedSpecs as $spec) {
+                $year = AcademicYear::query()->where('name', $spec['name'])->first();
+
+                if (! $year instanceof AcademicYear || $year->closed_at !== null) {
+                    continue;
+                }
+
+                $year->is_current = false;
+                $year->closed_at = CarbonImmutable::parse((string) $spec['closed_at'], IndianDate::TIMEZONE);
+                $year->save();
+            }
+        });
     }
 }

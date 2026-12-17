@@ -23,7 +23,7 @@ class UpdateSchoolClass
     /**
      * Message shown when attempting to rename a class that already has linked records.
      */
-    public const string LINKED_NAME_LOCKED_MESSAGE = 'Class name cannot be changed once sections, subject assignments, or fee structure lines exist.';
+    public const string LINKED_NAME_LOCKED_MESSAGE = 'Class name cannot be changed once sections or fee structure lines exist.';
 
     /**
      * Authorize, lock the school and class rows, validate atomically, and update the school class.

@@ -5,7 +5,7 @@
     @include('partials.head')
 </head>
 
-<body class="min-h-screen bg-white dark:bg-zinc-800">
+<body class="min-h-screen bg-[#fdfcff] dark:bg-zinc-800">
     <flux:sidebar sticky collapsible="mobile" class="border-e border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark !px-0">
         <flux:sidebar.header class="px-4">
             <x-app-logo :sidebar="true" :href="$dashboardUrl" class="[&>div+div]:text-2xl sm:[&>div+div]:text-3xl gap-4 p-0!" wire:navigate />
@@ -94,17 +94,6 @@
                         wire:navigate
                         data-test="sidebar-fee-setup">
                         {{ __('Fee setup') }}
-                    </flux:sidebar.item>
-                @endcan
-
-                @can('manageSettings', \App\Models\School::class)
-                    <flux:sidebar.item
-                        icon="cog-6-tooth"
-                        :href="route('schools.settings', ['school' => \App\Tenant\CurrentSchool::idOrFail()])"
-                        :current="request()->routeIs('schools.settings')"
-                        wire:navigate
-                        data-test="sidebar-attendance-settings">
-                        {{ __('Attendance settings') }}
                     </flux:sidebar.item>
                 @endcan
             @endif

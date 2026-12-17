@@ -1,7 +1,7 @@
 <div class="flex flex-col gap-6">
     <flux:heading class="!text-xl">{{ __('Academic years') }}</flux:heading>
 
-    <flux:card class="flex flex-col gap-6 p-5">
+    <flux:card>
         <div class="flex flex-col md:flex-row md:items-center gap-4">
             <div class="w-full md:w-72">
                 <flux:input
@@ -52,18 +52,28 @@
                 @forelse ($this->filteredAcademicYears as $academicYear)
                     <flux:table.row :key="$academicYear->id">
                         <flux:table.cell variant="strong">{{ $academicYear->name }}</flux:table.cell>
-                        <flux:table.cell>{{ \App\Support\IndianDate::format($academicYear->starts_on) }}</flux:table.cell>
-                        <flux:table.cell>{{ \App\Support\IndianDate::format($academicYear->ends_on) }}</flux:table.cell>
+                        <flux:table.cell>
+                            <div class="flex items-center gap-1.5">
+                                <flux:icon.calendar-days variant="mini" class="text-[var(--color-accent)]" />
+                                <span>{{ \App\Support\IndianDate::format($academicYear->starts_on) }}</span>
+                            </div>
+                        </flux:table.cell>
+                        <flux:table.cell>
+                            <div class="flex items-center gap-1.5">
+                                <flux:icon.calendar-days variant="mini" class="text-[var(--color-accent)]" />
+                                <span>{{ \App\Support\IndianDate::format($academicYear->ends_on) }}</span>
+                            </div>
+                        </flux:table.cell>
                         <flux:table.cell>
                             @php($yearStatus = $academicYear->status())
                             <div class="flex items-center gap-2">
                                 @if ($yearStatus === \App\Enums\AcademicYearStatus::Current)
-                                    <flux:badge color="green" size="sm">{{ $yearStatus->label() }}</flux:badge>
+                                    <flux:badge color="green" size="sm">&#9679; {{ $yearStatus->label() }}</flux:badge>
                                 @elseif ($yearStatus === \App\Enums\AcademicYearStatus::Closed)
-                                    <flux:badge color="zinc" size="sm">{{ $yearStatus->label() }}</flux:badge>
+                                    <flux:badge color="zinc" size="sm">&#9679; {{ $yearStatus->label() }}</flux:badge>
                                 @else
-                                    <flux:badge color="sky" size="sm">{{ $yearStatus->label() }}</flux:badge>
-                                @endif
+                                    <flux:badge color="sky" size="sm">&#9679; {{ $yearStatus->label() }}</flux:badge>
+                                    @endif
                             </div>
                         </flux:table.cell>
 
@@ -71,7 +81,7 @@
                             <flux:table.cell align="end">
                                 @if (! $academicYear->isClosed())
                                     @can('update', $academicYear)
-                                        <flux:button size="sm" variant="primary" wire:click="openEditModal(@js($academicYear->id))" :aria-label="__('Edit academic year :name', ['name' => $academicYear->name])" data-test="edit-academic-year-{{ $academicYear->id }}" icon="pencil-square">{{ __('Edit') }}</flux:button>
+                                        <flux:button size="sm" variant="primary" wire:click="openEditModal({{ \Illuminate\Support\Js::from($academicYear->id) }})" :aria-label="__('Edit academic year :name', ['name' => $academicYear->name])" data-test="edit-academic-year-{{ $academicYear->id }}" icon="pencil-square">{{ __('Edit') }}</flux:button>
                                     @endcan
                                 @endif
                             </flux:table.cell>
@@ -142,7 +152,7 @@
 
                     <div class="flex flex-col gap-4">
                         <div>
-                            <flux:input wire:model="form.name" :label="__('Academic year name')" type="text" placeholder="2027-28" :readonly="$isNameLocked || $this->isClosingSelected" required />
+                            <flux:input wire:model="form.name" :label="__('Academic year name')" type="text" placeholder="2027-28" :disabled="$isNameLocked || $this->isClosingSelected" required />
 
                             @if ($isNameLocked)
                                 <flux:text class="mt-2 text-xs" data-test="name-locked-hint">{{ __('Name is locked because records already exist in this academic year.') }}</flux:text>
@@ -150,8 +160,8 @@
                         </div>
 
                         <div class="grid gap-4 sm:grid-cols-2">
-                            <flux:input wire:model="form.starts_on" :label="__('Start date')" type="date" :readonly="$this->isClosingSelected" required />
-                            <flux:input wire:model="form.ends_on" :label="__('End date')" type="date" :readonly="$this->isClosingSelected" required />
+                            <x-date-picker wire:model="form.starts_on" :label="__('Start date')" :disabled="$this->isClosingSelected" required />
+                            <x-date-picker wire:model="form.ends_on" :label="__('End date')" :disabled="$this->isClosingSelected" required />
                         </div>
 
                         <flux:select wire:model.live="form.status" :label="__('Status')" required data-test="academic-year-status-select">
@@ -210,7 +220,7 @@
                             :loading="! $this->isClosingSelected"
                             wire:loading.attr="disabled"
                             wire:target="save"
-                            x-bind:disabled="saving || ($wire.form.status === @js(\App\Enums\AcademicYearStatus::Closed->value) && String($wire.form.close_confirmation ?? '').trim() !== String($wire.editingOriginalName ?? ''))"
+                            x-bind:disabled="saving || ($wire.form.status === {{ \Illuminate\Support\Js::from(\App\Enums\AcademicYearStatus::Closed->value) }} && String($wire.form.close_confirmation ?? '').trim() !== String($wire.editingOriginalName ?? ''))"
                             data-test="save-academic-year-button"
                         >
                             @if ($this->isClosingSelected)

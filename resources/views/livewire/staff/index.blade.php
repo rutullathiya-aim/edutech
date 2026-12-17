@@ -42,9 +42,9 @@
         />
     </div>
 
-    <flux:card class="space-y-5 p-5">
-        <div class="flex flex-col md:flex-row md:items-center gap-4 mb-6">
-            <div class="w-full md:w-72">
+    <flux:card>
+        <div class="flex flex-col md:flex-row md:items-center gap-4 flex-wrap">
+            <div class="w-full md:w-64">
                 <flux:input
                     wire:model.live.debounce.300ms="search"
                     :placeholder="__('Search name, email, or mobile...')"
@@ -54,7 +54,18 @@
                 />
             </div>
 
-            <div class="w-full md:w-72">
+            <div class="w-full md:w-48">
+                <flux:select wire:model.live="roleFilter" data-test="staff-role-filter" :aria-label="__('Filter by role')">
+                    <flux:select.option value="">{{ __('All roles') }}</flux:select.option>
+                    @foreach ($this->filterRoleOptions as $roleOption)
+                        <flux:select.option :value="$roleOption->value" wire:key="staff-filter-role-{{ $roleOption->value }}">
+                            {{ __($roleOption->value) }}
+                        </flux:select.option>
+                    @endforeach
+                </flux:select>
+            </div>
+
+            <div class="w-full md:w-44">
                 <flux:select wire:model.live="statusFilter" data-test="staff-status-filter" :aria-label="__('Filter by status')">
                     <flux:select.option value="">{{ __('All statuses') }}</flux:select.option>
                     @foreach ($this->filterStatusOptions as $statusOption)
@@ -96,8 +107,24 @@
                     <flux:table.row :key="$staff['key']" :data-test="$staff['row_test']">
                         <flux:table.cell variant="strong">
                             <div class="flex items-center gap-3">
-                                <flux:avatar size="sm" :name="$staff['name']" circle />
-                                <span>{{ $staff['name'] }}</span>
+                                <flux:avatar
+                                    size="sm"
+                                    :src="$staff['membership']?->user->avatarUrl()"
+                                    :name="$staff['name']"
+                                    color="auto"
+                                />
+                                @if ($staff['membership'] !== null)
+                                    <flux:link
+                                        :href="route('staff.show', ['school' => $this->school->id, 'membership' => $staff['membership']->id])"
+                                        wire:navigate
+                                        variant="subtle"
+                                        data-test="view-staff-{{ $staff['membership']->id }}"
+                                    >
+                                        {{ $staff['name'] }}
+                                    </flux:link>
+                                @else
+                                    <span>{{ $staff['name'] }}</span>
+                                @endif
                                 @if ($staff['is_current_user'] ?? false)
                                     <flux:badge color="green" size="sm">{{ __('You') }}</flux:badge>
                                 @endif
@@ -105,46 +132,52 @@
                         </flux:table.cell>
                         <flux:table.cell>
                             @if ($staff['email'] !== null)
-                                <flux:link :href="'mailto:' . $staff['email']" variant="ghost" data-test="staff-email-link">
-                                    {{ $staff['email'] }}
-                                </flux:link>
+                                <div class="flex items-center gap-1.5">
+                                    <flux:icon.envelope variant="mini" class="size-4 shrink-0 text-[var(--color-accent)]" />
+                                    <flux:link :href="'mailto:' . $staff['email']" variant="subtle" data-test="staff-email-link">
+                                        {{ $staff['email'] }}
+                                    </flux:link>
+                                </div>
                             @else
                                 <flux:text>—</flux:text>
                             @endif
                         </flux:table.cell>
                         <flux:table.cell>
                             @if ($staff['mobile'] !== null)
-                                <flux:link :href="'tel:' . $staff['mobile']" variant="ghost" class="whitespace-nowrap" data-test="staff-mobile-link">
-                                    {{ $staff['mobile'] }}
-                                </flux:link>
+                                <div class="flex items-center gap-1.5">
+                                    <flux:icon.phone variant="mini" class="text-[var(--color-accent)]" />
+                                    <flux:link :href="'tel:' . $staff['mobile']" variant="subtle" class="whitespace-nowrap" data-test="staff-mobile-link">
+                                        {{ $staff['mobile'] }}
+                                    </flux:link>
+                                </div>
                             @else
                                 <flux:text>—</flux:text>
                             @endif
                         </flux:table.cell>
                         <flux:table.cell>
                             @if ($staff['role'] === \App\Enums\SchoolRole::Owner)
-                                <flux:badge color="purple" size="sm">{{ $staff['role']->value }}</flux:badge>
+                                <flux:badge color="purple" size="sm">&#9679; {{ $staff['role']->value }}</flux:badge>
                             @elseif ($staff['role'] === \App\Enums\SchoolRole::Admin)
-                                <flux:badge color="blue" size="sm">{{ $staff['role']->value }}</flux:badge>
+                                <flux:badge color="blue" size="sm">&#9679; {{ $staff['role']->value }}</flux:badge>
                             @elseif ($staff['role'] === \App\Enums\SchoolRole::Accountant)
-                                <flux:badge color="teal" size="sm">{{ $staff['role']->value }}</flux:badge>
+                                <flux:badge color="teal" size="sm">&#9679; {{ $staff['role']->value }}</flux:badge>
                             @elseif ($staff['role'] === \App\Enums\SchoolRole::Teacher)
-                                <flux:badge color="orange" size="sm">{{ $staff['role']->value }}</flux:badge>
+                                <flux:badge color="orange" size="sm">&#9679; {{ $staff['role']->value }}</flux:badge>
                             @elseif ($staff['role'] !== null)
-                                <flux:badge color="zinc" size="sm">{{ $staff['role']->value }}</flux:badge>
+                                <flux:badge color="zinc" size="sm">&#9679; {{ $staff['role']->value }}</flux:badge>
                             @endif
                         </flux:table.cell>
                         <flux:table.cell>
                             @if ($staff['invitation'] !== null)
                                 @if ($staff['invitation']->isExpired())
-                                    <flux:badge color="amber" size="sm">{{ __('Expired') }}</flux:badge>
+                                    <flux:badge color="amber" size="sm">&#9679; {{ __('Expired') }}</flux:badge>
                                 @else
-                                    <flux:badge color="sky" size="sm">{{ __('Pending') }}</flux:badge>
+                                    <flux:badge color="sky" size="sm">&#9679; {{ __('Pending') }}</flux:badge>
                                 @endif
                             @elseif ($staff['membership']?->isActive())
-                                <flux:badge color="green" size="sm">{{ __('Active') }}</flux:badge>
+                                <flux:badge color="green" size="sm">&#9679; {{ __('Active') }}</flux:badge>
                             @else
-                                <flux:badge color="zinc" size="sm">{{ __('Disabled') }}</flux:badge>
+                                <flux:badge color="zinc" size="sm">&#9679; {{ __('Disabled') }}</flux:badge>
                             @endif
                         </flux:table.cell>
                         <flux:table.cell>
@@ -176,7 +209,7 @@
                                                 @if ($canResendInvitation)
                                                     <flux:menu.item
                                                         icon="paper-airplane"
-                                                        wire:click="resendInvitation(@js($invitation->id))"
+                                                        wire:click="resendInvitation({{ \Illuminate\Support\Js::from($invitation->id) }})"
                                                         data-test="resend-invitation-{{ $invitation->id }}"
                                                     >
                                                         {{ __('Resend') }}
@@ -191,7 +224,7 @@
                                                     <flux:menu.item
                                                         variant="danger"
                                                         icon="trash"
-                                                        wire:click="revokeInvitation(@js($invitation->id))"
+                                                        wire:click="revokeInvitation({{ \Illuminate\Support\Js::from($invitation->id) }})"
                                                         wire:confirm="{{ __('Revoke the invitation for :name? They will no longer be able to accept it.', ['name' => $invitation->name]) }}"
                                                         data-test="revoke-invitation-{{ $invitation->id }}"
                                                     >
@@ -207,7 +240,7 @@
                                         <flux:button
                                             size="sm"
                                             variant="primary"
-                                            wire:click="openEditModal(@js($membership->id))"
+                                            wire:click="openEditModal({{ \Illuminate\Support\Js::from($membership->id) }})"
                                             :aria-label="__('Edit staff member :name', ['name' => $staff['name']])"
                                             data-test="edit-staff-{{ $membership->id }}"
                                             icon="pencil-square"
@@ -228,80 +261,11 @@
                 @endforelse
             </flux:table.rows>
         </flux:table>
+
+        @if ($this->staffs->hasPages())
+            {{ $this->staffs->links() }}
+        @endif
     </flux:card>
 
-    @if ($this->canManage)
-        <flux:modal
-            name="staff-form-modal"
-            wire:model="showFormModal"
-            class="w-full max-w-lg"
-        >
-            @if ($showFormModal)
-                <form wire:submit="save" class="space-y-6">
-                    <div>
-                        <flux:heading size="lg">{{ $editingId !== null ? __('Edit staff member') : __('Invite staff') }}</flux:heading>
-                        <flux:subheading>{{ $editingId !== null ? __('Update role, status, or re-enable a disabled staff member.') : __('Send an invitation email to add a team member to this school.') }}</flux:subheading>
-                    </div>
-
-                    <div class="space-y-4">
-                        <flux:input wire:model="form.name" :label="__('Full name')" type="text" :readonly="$editingId !== null" required label:required="true" :placeholder="__('e.g. Meera Joshi')" data-test="staff-name-input" />
-
-                        @if ($editingId !== null)
-                            <flux:input wire:model="form.email" :label="__('Email address')" type="email" readonly required label:required="true" :placeholder="__('e.g. meera@school.in')" data-test="staff-email-input" />
-
-                            <flux:select wire:model="form.role" :label="__('Role')" :disabled="! $editingWasActive || $this->isDisablingSelected" required label:required="true" data-test="staff-role-select">
-                                @if (is_string($form->role) && $form->role !== '' && ! collect($this->assignableRoles)->contains(static fn (\App\Enums\SchoolRole $assignableRole): bool => $assignableRole->value === $form->role))
-                                    <flux:select.option :value="$form->role" wire:key="staff-role-{{ $form->role }}">{{ $form->role }}</flux:select.option>
-                                @endif
-                                @foreach ($this->assignableRoles as $assignableRole)
-                                    <flux:select.option :value="$assignableRole->value" wire:key="staff-role-{{ $assignableRole->value }}">{{ $assignableRole->value }}</flux:select.option>
-                                @endforeach
-                            </flux:select>
-
-                            <flux:select wire:model.live="form.status" :label="__('Status')" data-test="staff-status-select">
-                                @foreach ($this->statusOptions as $statusOption)
-                                    <flux:select.option :value="$statusOption->value" wire:key="staff-status-{{ $statusOption->value }}">{{ $statusOption->label() }}</flux:select.option>
-                                @endforeach
-                            </flux:select>
-
-                            @if ($this->isDisablingSelected)
-                                <flux:callout variant="danger" icon="exclamation-triangle" data-test="disable-staff-warning" :heading="__('Disabling :name will immediately revoke their access to this school.', ['name' => $editingOriginalName])" :text="__('They can be re-enabled at any time by filtering for Disabled staff.')"/>
-                            @endif
-                        @else
-                            <flux:input wire:model="form.email" :label="__('Email address')" type="email" required label:required="true" :placeholder="__('e.g. meera@school.in')" data-test="staff-email-input" />
-
-                            <flux:select wire:model="form.role" :label="__('Role')" required label:required="true" data-test="staff-role-select">
-                                @foreach ($this->assignableRoles as $assignableRole)
-                                    <flux:select.option :value="$assignableRole->value" wire:key="staff-role-{{ $assignableRole->value }}">{{ $assignableRole->value }}</flux:select.option>
-                                @endforeach
-                            </flux:select>
-                        @endif
-                    </div>
-
-                    <flux:error name="form.membership" />
-
-                    <div class="flex justify-end gap-2">
-                        <flux:modal.close>
-                            <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
-                        </flux:modal.close>
-
-                        <flux:button
-                            :variant="$this->isDisablingSelected ? 'danger' : 'primary'"
-                            type="submit"
-                            :loading="! $this->isDisablingSelected"
-                            data-test="save-staff-button"
-                        >
-                            @if ($this->isDisablingSelected)
-                                {{ __('Disable staff member') }}
-                            @elseif ($editingId !== null)
-                                {{ __('Update staff member') }}
-                            @else
-                                {{ __('Send invitation') }}
-                            @endif
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
-    @endif
+    @include('livewire.staff.partials.staff-form-modal')
 </div>

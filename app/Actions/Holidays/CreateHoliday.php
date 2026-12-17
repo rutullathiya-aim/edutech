@@ -8,12 +8,11 @@ use App\Models\AcademicYear;
 use App\Models\Holiday;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Create a new planned holiday within an open academic year of the active school.
+ * Create a new single-day or multi-day planned holiday within an open academic year of the active school.
  *
  * @phpstan-import-type HolidayInput from ValidatesHolidayPayload
  */
@@ -39,51 +38,47 @@ class CreateHoliday
 
         $normalized = $this->normalizeHolidayInput($input);
 
-        try {
-            $createdHoliday = $this->transactionWithBackoff(function () use ($actor, $school, $normalized): Holiday {
-                $this->lockSchool($school->id);
-                $this->authorizeLockedActor($actor, $school->id, 'create', Holiday::class);
+        $createdHoliday = $this->transactionWithBackoff(function () use ($actor, $school, $normalized): Holiday {
+            $this->lockSchool($school->id);
+            $this->authorizeLockedActor($actor, $school->id, 'create', Holiday::class);
 
-                $lockedYear = null;
+            $lockedYear = null;
 
-                if (is_string($normalized['academic_year_id']) && Str::isUlid($normalized['academic_year_id'])) {
-                    $lockedYear = $this->tryLockAcademicYearForHoliday($school->id, $normalized['academic_year_id']);
+            if (is_string($normalized['academic_year_id']) && Str::isUlid($normalized['academic_year_id'])) {
+                $lockedYear = $this->tryLockAcademicYearForHoliday($school->id, $normalized['academic_year_id']);
 
-                    if ($lockedYear instanceof AcademicYear && $lockedYear->isClosed()) {
-                        throw ValidationException::withMessages([
-                            'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
-                        ]);
-                    }
-                }
-
-                $validated = $this->validateNormalizedHolidayPayload($normalized, schoolId: $school->id);
-
-                $lockedYear ??= $this->lockAcademicYearForHoliday($school->id, $validated['academic_year_id']);
-
-                if ($lockedYear->isClosed()) {
+                if ($lockedYear instanceof AcademicYear && $lockedYear->isClosed()) {
                     throw ValidationException::withMessages([
                         'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
                     ]);
                 }
+            }
 
-                $this->ensureDateWithinAcademicYear($lockedYear, $validated['date']);
-                $this->ensureHolidayDateAvailable($school->id, $validated['date']);
+            $validated = $this->validateNormalizedHolidayPayload($normalized, schoolId: $school->id);
 
-                $createdHoliday = new Holiday([
-                    'academic_year_id' => $lockedYear->id,
-                    'date' => $validated['date'],
-                    'name' => $validated['name'],
+            $lockedYear ??= $this->lockAcademicYearForHoliday($school->id, $validated['academic_year_id']);
+
+            if ($lockedYear->isClosed()) {
+                throw ValidationException::withMessages([
+                    'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
                 ]);
-                $createdHoliday->school_id = $school->id;
-                $createdHoliday->save();
+            }
 
-                return $createdHoliday;
-            });
-        } catch (UniqueConstraintViolationException) {
-            throw ValidationException::withMessages([
-                'date' => __('A holiday is already recorded for this date.'),
+            $this->ensureRangeWithinAcademicYear($lockedYear, $validated['starts_on'], $validated['ends_on']);
+            $this->ensureHolidayRangeAvailable($school->id, $validated['starts_on'], $validated['ends_on']);
+
+            $createdHoliday = new Holiday([
+                'academic_year_id' => $lockedYear->id,
+                'starts_on' => $validated['starts_on'],
+                'ends_on' => $validated['ends_on'],
+                'name' => $validated['name'],
+                'type' => $validated['type'],
             ]);
-        }
+            $createdHoliday->school_id = $school->id;
+            $createdHoliday->save();
+
+            return $createdHoliday;
+        });
 
         return $createdHoliday->refresh();
     }

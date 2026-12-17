@@ -9,28 +9,49 @@ use App\Support\MobileNumber;
 use Flux\Flux;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
+use Livewire\WithFileUploads;
 
 /**
  * @property-read bool $hasUnverifiedEmail
  * @property-read bool $showDeleteUser
+ * @property-read User $currentUser
  */
 #[Title('Profile settings')]
 class Profile extends Component
 {
-    use ProfileValidationRules;
+    use ProfileValidationRules, WithFileUploads;
 
     public string $name = '';
 
     public string $email = '';
 
     public ?string $mobile = null;
+
+    public mixed $photo = null;
+
+    public ?string $gender = null;
+
+    public ?string $date_of_birth = null;
+
+    public ?string $blood_group = null;
+
+    public ?string $address_line = null;
+
+    public ?string $city = null;
+
+    public ?string $state = null;
+
+    public ?string $pincode = null;
 
     /**
      * Ensure an authenticated user exists on every Livewire request.
@@ -52,6 +73,13 @@ class Profile extends Component
         $this->name = $user->name;
         $this->email = $user->email ?? '';
         $this->mobile = $user->mobile;
+        $this->gender = $user->gender?->value;
+        $this->date_of_birth = $user->date_of_birth?->format('Y-m-d');
+        $this->blood_group = $user->blood_group?->value;
+        $this->address_line = $user->address_line;
+        $this->city = $user->city;
+        $this->state = $user->state?->value;
+        $this->pincode = $user->pincode;
     }
 
     /**
@@ -65,17 +93,20 @@ class Profile extends Component
             $this->email = Str::lower($this->email);
         }
 
-        if ($this->mobile !== null && trim($this->mobile) !== '') {
-            $this->mobile = MobileNumber::normalize($this->mobile);
-        } else {
-            $this->mobile = null;
-        }
+        $this->mobile = filled($this->mobile) ? MobileNumber::normalize($this->mobile) : null;
+        $this->gender = $this->normalizeNullable($this->gender);
+        $this->date_of_birth = $this->normalizeNullable($this->date_of_birth);
+        $this->blood_group = $this->normalizeNullable($this->blood_group);
+        $this->address_line = $this->normalizeNullable($this->address_line);
+        $this->city = $this->normalizeNullable($this->city);
+        $this->state = $this->normalizeNullable($this->state);
+        $this->pincode = $this->normalizeNullable($this->pincode);
 
         $originalEmail = $user->email;
 
         $validated = $this->validate($this->profileRules($user->id));
 
-        $user->fill($validated);
+        $user->fill(Arr::except($validated, ['photo']));
 
         if ($user->isDirty('email') || $user->isDirty('mobile')) {
             $confirmedAt = now()->unix() - (int) session('auth.password_confirmed_at', 0);
@@ -97,6 +128,21 @@ class Profile extends Component
             $user->mobile_verified_at = null;
         }
 
+        if ($this->photo instanceof TemporaryUploadedFile) {
+            $previousAvatarPath = $user->avatar_path;
+            $storedPath = $this->photo->store('avatars/'.$user->id, 'public');
+
+            if (is_string($storedPath)) {
+                $user->avatar_path = $storedPath;
+
+                if (is_string($previousAvatarPath) && $previousAvatarPath !== '' && $previousAvatarPath !== $storedPath) {
+                    Storage::disk('public')->delete($previousAvatarPath);
+                }
+            }
+
+            $this->photo = null;
+        }
+
         $user->save();
 
         if ($originalEmail !== null && $user->email !== $originalEmail && $user->email !== null) {
@@ -105,8 +151,35 @@ class Profile extends Component
             );
         }
 
-        unset($this->hasUnverifiedEmail, $this->showDeleteUser);
+        unset($this->hasUnverifiedEmail, $this->showDeleteUser, $this->currentUser);
         Flux::toast(variant: 'success', text: __('Profile updated.'));
+    }
+
+    /**
+     * Remove the user's saved profile photo.
+     */
+    public function removeAvatar(): void
+    {
+        $user = $this->authenticatedUser();
+
+        if (is_string($user->avatar_path) && $user->avatar_path !== '') {
+            Storage::disk('public')->delete($user->avatar_path);
+            $user->avatar_path = null;
+            $user->save();
+        }
+
+        $this->photo = null;
+        unset($this->currentUser);
+        Flux::toast(variant: 'success', text: __('Profile photo removed.'));
+    }
+
+    /**
+     * Expose the current authenticated user to the profile view.
+     */
+    #[Computed]
+    public function currentUser(): User
+    {
+        return $this->authenticatedUser();
     }
 
     /**
@@ -185,5 +258,15 @@ class Profile extends Component
         }
 
         return $user;
+    }
+
+    /**
+     * Normalize optional string input to null when blank.
+     */
+    private function normalizeNullable(?string $value): ?string
+    {
+        $trimmed = $value !== null ? trim($value) : '';
+
+        return $trimmed !== '' ? $trimmed : null;
     }
 }

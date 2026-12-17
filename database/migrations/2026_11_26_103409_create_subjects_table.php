@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -17,7 +18,7 @@ return new class extends Migration
             $table->string('name', 60);
             $table->string('code', 20)->nullable();
             $table->string('kind', 20);
-            $table->timestamp('archived_at')->nullable();
+            $table->string('status', 20)->default('active');
             $table->timestamps();
 
             $table->unique(['school_id', 'name'], 'subjects_school_name_unique');
@@ -29,6 +30,8 @@ return new class extends Migration
                 ->on('schools')
                 ->restrictOnDelete();
         });
+
+        DB::statement("ALTER TABLE subjects ADD CONSTRAINT subjects_status_check CHECK (status IN ('active', 'inactive'))");
     }
 
     /**

@@ -12,43 +12,30 @@ use App\Models\Invitation;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\User;
-use App\Support\IndianDate;
+use App\Queries\StaffDirectoryQuery;
 use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Collection;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
+use Livewire\WithPagination;
 
 /**
- * @phpstan-type StaffRow array{
- *     key: string,
- *     row_test: string,
- *     name: string,
- *     email: string|null,
- *     mobile: string|null,
- *     role: SchoolRole|null,
- *     joined_label: string,
- *     membership: Membership|null,
- *     invitation: Invitation|null,
- * }
+ * @phpstan-import-type StaffRow from StaffDirectoryQuery
  *
  * @property-read School $school
  * @property-read AcademicYear|null $currentAcademicYear
  * @property-read bool $canManage
  * @property-read list<SchoolRole> $assignableRoles
- * @property-read Collection<int, Membership> $memberships
- * @property-read Collection<int, Invitation> $openInvitations
- * @property-read int $pendingInvitationCount
- * @property-read Collection<int, Membership> $filteredMemberships
- * @property-read Collection<int, Invitation> $filteredInvitations
  * @property-read list<array{value: string, label: string}> $filterStatusOptions
- * @property-read list<StaffRow> $staffs
+ * @property-read list<SchoolRole> $filterRoleOptions
+ * @property-read LengthAwarePaginator<int, StaffRow> $staffs
  * @property-read bool $hasSearchFilter
  * @property-read bool $hasActiveFilters
  * @property-read array{total_count: int, active_count: int, disabled_count: int, pending_invitations: int} $stats
@@ -59,13 +46,17 @@ use Livewire\Component;
 #[Title('Staff')]
 class Index extends Component
 {
-    use InteractsWithStaffModal;
+    use InteractsWithStaffModal, WithPagination;
+
+    private const int PER_PAGE = 25;
 
     private const int MAX_SEARCH_LENGTH = 100;
 
     private const string PENDING_STATUS_FILTER = 'pending';
 
     public mixed $search = '';
+
+    public mixed $roleFilter = '';
 
     public mixed $statusFilter = '';
 
@@ -78,7 +69,6 @@ class Index extends Component
      */
     public function boot(): void
     {
-        // Ensure permissions team ID matches current school for policy checks
         if ($schoolId = CurrentSchool::id()) {
             setPermissionsTeamId($schoolId);
         }
@@ -87,17 +77,29 @@ class Index extends Component
     }
 
     /**
-     * Normalize non-string search payloads, bound length, and clear filter caches whenever search changes.
+     * Normalize non-string search payloads, bound length, and reset pagination whenever search changes.
      */
     public function updatedSearch(): void
     {
         $this->search = $this->clampSearch($this->search);
+        $this->resetPage();
 
         $this->clearFilterCaches();
     }
 
     /**
-     * Normalize non-string status payloads and clear filter caches whenever the status filter changes.
+     * Normalize non-string or non-staff role payloads and reset pagination whenever role filter changes.
+     */
+    public function updatedRoleFilter(): void
+    {
+        $this->roleFilter = $this->normalizedRoleFilter()?->value ?? '';
+        $this->resetPage();
+
+        $this->clearFilterCaches();
+    }
+
+    /**
+     * Normalize non-string status payloads and reset pagination whenever status filter changes.
      */
     public function updatedStatusFilter(): void
     {
@@ -114,15 +116,17 @@ class Index extends Component
             };
         }
 
+        $this->resetPage();
         $this->clearFilterCaches();
     }
 
     /**
-     * Clear search and status filters for the staff table.
+     * Clear search, role, and status filters for the staff table.
      */
     public function resetFilters(): void
     {
-        $this->reset(['search', 'statusFilter']);
+        $this->reset(['search', 'roleFilter', 'statusFilter']);
+        $this->resetPage();
         $this->clearFilterCaches();
     }
 
@@ -184,9 +188,6 @@ class Index extends Component
 
     /**
      * Get the current school's active academic year, if one is marked current.
-     *
-     * Memoized by hand because Livewire's computed cache never stores a null result. Only `id` and `name` are
-     * loaded for the header, so do not call status(), isClosed(), or date helpers on the returned model.
      */
     #[Computed]
     public function currentAcademicYear(): ?AcademicYear
@@ -230,97 +231,14 @@ class Index extends Component
     }
 
     /**
-     * Load all staff memberships for the current school.
+     * Get the staff role options exposed in the directory filter dropdown.
      *
-     * Excludes Parent and Student roles which are not considered staff.
-     *
-     * @return Collection<int, Membership>
+     * @return list<SchoolRole>
      */
     #[Computed]
-    public function memberships()
+    public function filterRoleOptions(): array
     {
-        return Membership::query()
-            ->where('school_id', $this->school->id)
-            ->with(['user:id,name,email,mobile', 'user.roles'])
-            ->withSchoolRole(SchoolRole::staffCases())
-            ->orderBy('joined_at')
-            ->orderBy('id')
-            ->get();
-    }
-
-    /**
-     * Load all open invitations (pending and expired) for the current school.
-     *
-     * @return Collection<int, Invitation>
-     */
-    #[Computed]
-    public function openInvitations(): Collection
-    {
-        return Invitation::query()
-            ->where('school_id', $this->school->id)
-            ->open()
-            ->latest('created_at')
-            ->latest('id')
-            ->get();
-    }
-
-    /**
-     * Filter the current school's memberships for unified table display by search query and status filter.
-     *
-     * @return Collection<int, Membership>
-     */
-    #[Computed]
-    public function filteredMemberships(): Collection
-    {
-        if ($this->isPendingStatusFilter()) {
-            return collect();
-        }
-
-        $trimmedSearch = $this->normalizedSearch();
-        $normalizedStatus = $this->normalizedStatusFilter();
-
-        return $this->memberships
-            ->filter(static function (Membership $membership) use ($trimmedSearch, $normalizedStatus): bool {
-                if ($normalizedStatus instanceof MembershipStatus && $membership->status() !== $normalizedStatus) {
-                    return false;
-                }
-
-                if ($trimmedSearch !== '') {
-                    return str_contains(mb_strtolower($membership->user->name), $trimmedSearch)
-                        || ($membership->user->email !== null && str_contains(mb_strtolower($membership->user->email), $trimmedSearch))
-                        || ($membership->user->mobile !== null && str_contains(mb_strtolower($membership->user->mobile), $trimmedSearch));
-                }
-
-                return true;
-            })
-            ->values();
-    }
-
-    /**
-     * Filter the current school's open invitations for unified table display by status filter and search query.
-     *
-     * @return Collection<int, Invitation>
-     */
-    #[Computed]
-    public function filteredInvitations(): Collection
-    {
-        if ($this->normalizedStatusFilter() instanceof MembershipStatus) {
-            return collect();
-        }
-
-        $trimmedSearch = $this->normalizedSearch();
-
-        return $this->openInvitations
-            ->filter(static function (Invitation $invitation) use ($trimmedSearch): bool {
-                if ($trimmedSearch === '') {
-                    return true;
-                }
-
-                return str_contains(mb_strtolower($invitation->name), $trimmedSearch)
-                    || ($invitation->email !== null && str_contains(mb_strtolower($invitation->email), $trimmedSearch))
-                    || ($invitation->mobile !== null && str_contains(mb_strtolower($invitation->mobile), $trimmedSearch));
-            })
-            ->values();
+        return SchoolRole::staffCases();
     }
 
     /**
@@ -348,63 +266,23 @@ class Index extends Component
     }
 
     /**
-     * Build unified staff table rows from filtered memberships and open invitations.
+     * Build SQL-paginated unified staff rows for the current page.
      *
-     * @return list<StaffRow>
+     * @return LengthAwarePaginator<int, StaffRow>
      */
     #[Computed]
-    public function staffs(): array
+    public function staffs(): LengthAwarePaginator
     {
-        $rows = [];
-
-        foreach ($this->filteredMemberships as $membership) {
-            $email = $membership->user->email;
-            $mobile = $membership->user->mobile;
-            $isCurrentUser = auth()->id() === $membership->user_id;
-
-            $rows[] = [
-                'key' => 'membership-'.$membership->id,
-                'row_test' => 'staff-row-'.$membership->id,
-                'name' => $membership->user->name,
-                'email' => $email !== null && trim($email) !== '' ? trim($email) : null,
-                'mobile' => $mobile !== null && trim($mobile) !== '' ? trim($mobile) : null,
-                'role' => $membership->staffRole(),
-                'joined_label' => $membership->joined_at->timezone(IndianDate::TIMEZONE)->format('d M Y'),
-                'membership' => $membership,
-                'invitation' => null,
-                'is_current_user' => $isCurrentUser,
-            ];
-        }
-
-        foreach ($this->filteredInvitations as $invitation) {
-            $email = $invitation->email;
-            $mobile = $invitation->mobile;
-
-            $rows[] = [
-                'key' => 'invitation-'.$invitation->id,
-                'row_test' => 'invitation-row-'.$invitation->id,
-                'name' => $invitation->name,
-                'email' => $email !== null && trim($email) !== '' ? trim($email) : null,
-                'mobile' => $mobile !== null && trim($mobile) !== '' ? trim($mobile) : null,
-                'role' => $invitation->role,
-                'joined_label' => '—',
-                'membership' => null,
-                'invitation' => $invitation,
-            ];
-        }
-
-        return $rows;
-    }
-
-    /**
-     * Count pending (unexpired, unrevoked, unaccepted) invitations from the preloaded open invitations.
-     */
-    #[Computed]
-    public function pendingInvitationCount(): int
-    {
-        return $this->openInvitations
-            ->filter(static fn (Invitation $invitation): bool => $invitation->isPending())
-            ->count();
+        return app(StaffDirectoryQuery::class)->paginate(
+            schoolId: $this->school->id,
+            search: $this->normalizedSearch(),
+            roleFilter: $this->normalizedRoleFilter(),
+            statusFilter: $this->normalizedStatusFilter(),
+            pendingOnly: $this->isPendingStatusFilter(),
+            page: (int) $this->getPage(),
+            perPage: self::PER_PAGE,
+            onPageClamped: fn (int $clampedPage): mixed => $this->setPage($clampedPage),
+        );
     }
 
     /**
@@ -417,42 +295,26 @@ class Index extends Component
     }
 
     /**
-     * Determine whether any table search or status filter is currently active.
+     * Determine whether any table search, role, or status filter is currently active.
      */
     #[Computed]
     public function hasActiveFilters(): bool
     {
         return $this->hasSearchFilter
+            || $this->normalizedRoleFilter() instanceof SchoolRole
             || $this->normalizedStatusFilter() instanceof MembershipStatus
             || $this->isPendingStatusFilter();
     }
 
     /**
-     * Compute summary statistics for the current school's staff without extra queries.
+     * Compute summary statistics for the current school's staff via lightweight SQL aggregates.
      *
      * @return array{total_count: int, active_count: int, disabled_count: int, pending_invitations: int}
      */
     #[Computed]
     public function stats(): array
     {
-        $memberships = $this->memberships;
-        $activeCount = 0;
-        $disabledCount = 0;
-
-        foreach ($memberships as $membership) {
-            if ($membership->isActive()) {
-                $activeCount++;
-            } else {
-                $disabledCount++;
-            }
-        }
-
-        return [
-            'total_count' => $memberships->count(),
-            'active_count' => $activeCount,
-            'disabled_count' => $disabledCount,
-            'pending_invitations' => $this->pendingInvitationCount,
-        ];
+        return app(StaffDirectoryQuery::class)->stats($this->school->id);
     }
 
     /**
@@ -461,17 +323,34 @@ class Index extends Component
     #[Computed]
     public function canManage(): bool
     {
-        return $this->canCreate || $this->canUpdateInCollection($this->memberships);
+        return $this->canCreate || $this->canUpdateVisibleMemberships();
     }
 
     /**
-     * Determine whether any visible row (membership or invitation) exposes an action control.
+     * Determine whether any row on the current page exposes an action control.
      */
     #[Computed]
     public function canActOnRows(): bool
     {
-        return $this->canActOnInvitationCollection($this->filteredInvitations)
-            || $this->canUpdateInCollection($this->filteredMemberships);
+        $user = auth()->user();
+
+        if (! $user instanceof User) {
+            return false;
+        }
+
+        foreach ($this->staffs as $row) {
+            $invitation = $row['invitation'];
+            if ($invitation instanceof Invitation && ($user->can('resend', $invitation) || $user->can('revoke', $invitation))) {
+                return true;
+            }
+
+            $membership = $row['membership'];
+            if ($membership instanceof Membership && $membership->user_id !== $user->id && $user->can('update', $membership)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -483,17 +362,16 @@ class Index extends Component
     }
 
     /**
-     * Invalidate only table-filter computed caches when search or status filter state changes.
+     * Invalidate only table-filter computed caches when search or filter state changes.
      */
     protected function clearFilterCaches(): void
     {
         unset(
-            $this->filteredMemberships,
-            $this->filteredInvitations,
             $this->staffs,
             $this->hasSearchFilter,
             $this->hasActiveFilters,
             $this->canActOnRows,
+            $this->canManage,
         );
     }
 
@@ -506,9 +384,6 @@ class Index extends Component
         $this->clearModalComputedCaches();
 
         unset(
-            $this->memberships,
-            $this->openInvitations,
-            $this->pendingInvitationCount,
             $this->stats,
             $this->canCreate,
             $this->canManage,
@@ -517,11 +392,9 @@ class Index extends Component
     }
 
     /**
-     * Determine whether the current user can resend or revoke at least one invitation in the collection.
-     *
-     * @param  Collection<int, Invitation>  $invitations
+     * Check update permission only across memberships rendered on the current page.
      */
-    private function canActOnInvitationCollection(Collection $invitations): bool
+    private function canUpdateVisibleMemberships(): bool
     {
         $user = auth()->user();
 
@@ -529,38 +402,10 @@ class Index extends Component
             return false;
         }
 
-        foreach ($invitations as $invitation) {
-            if ($user->can('resend', $invitation) || $user->can('revoke', $invitation)) {
-                return true;
-            }
-        }
+        foreach ($this->staffs as $row) {
+            $membership = $row['membership'];
 
-        return false;
-    }
-
-    /**
-     * Determine whether the current user can update at least one membership in the collection.
-     *
-     * Evaluates the school-level policy on each membership (excluding self) to find at least
-     * one the user can edit. Disabled memberships can be edited to re-enable them
-     * (mirrors Academic Year/Class pattern).
-     *
-     * @param  Collection<int, Membership>  $memberships
-     */
-    private function canUpdateInCollection(Collection $memberships): bool
-    {
-        $user = auth()->user();
-
-        if (! $user instanceof User) {
-            return false;
-        }
-
-        foreach ($memberships as $membership) {
-            if ($membership->user_id === $user->id) {
-                continue;
-            }
-
-            if ($user->can('update', $membership)) {
+            if ($membership instanceof Membership && $membership->user_id !== $user->id && $user->can('update', $membership)) {
                 return true;
             }
         }
@@ -582,6 +427,20 @@ class Index extends Component
     private function normalizedSearch(): string
     {
         return mb_strtolower(trim($this->clampSearch($this->search)));
+    }
+
+    /**
+     * Normalize any client-supplied role filter safely to a valid staff SchoolRole enum case.
+     */
+    private function normalizedRoleFilter(): ?SchoolRole
+    {
+        if (! is_string($this->roleFilter)) {
+            return null;
+        }
+
+        $role = SchoolRole::tryFrom(trim($this->roleFilter));
+
+        return $role instanceof SchoolRole && $role->isStaff() ? $role : null;
     }
 
     /**

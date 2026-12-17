@@ -224,7 +224,7 @@ class Index extends Component
             ->first();
 
         $rawHoliday = Holiday::query()
-            ->where('date', $this->date)
+            ->coveringDate($this->date)
             ->value('name');
 
         $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;

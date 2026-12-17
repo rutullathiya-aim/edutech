@@ -2,6 +2,7 @@
 
 namespace App\Listeners;
 
+use App\Models\User;
 use App\Support\SignedInMarker;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -15,6 +16,10 @@ class SignedInMarkerSubscriber
      */
     public function handleLogin(Login $event): void
     {
+        if ($event->user instanceof User) {
+            $event->user->forceFill(['last_login_at' => now()])->saveQuietly();
+        }
+
         $marker = SignedInMarker::make($event->remember, request()->isSecure());
 
         if ($marker !== null) {

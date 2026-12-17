@@ -312,7 +312,8 @@ test('AttendanceSessionPolicy allows Owner/Admin past dates and restricts Teache
 
     // Holiday on Wednesday 2026-11-18.
     Holiday::factory()->for($school)->for($structure['year'])->create([
-        'date' => '2026-11-18',
+        'starts_on' => '2026-11-18',
+        'ends_on' => '2026-11-18',
         'name' => 'Mid-week Holiday',
     ]);
 

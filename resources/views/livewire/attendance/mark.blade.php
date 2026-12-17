@@ -168,7 +168,7 @@
                     <flux:card
                         class="p-3 sm:p-4"
                         wire:key="student-row-{{ $enrollmentId }}"
-                        x-data="{ remarkOpen: @js($hasInitialRemark) }"
+                        x-data="{ remarkOpen: {{ \Illuminate\Support\Js::from($hasInitialRemark) }} }"
                         data-test="attendance-row-{{ $enrollmentId }}"
                     >
                         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

@@ -451,9 +451,6 @@ test('policies enforce current school, matching team ID, permissions, and record
         ->and($owner->can('viewAny', Subject::class))->toBeTrue()
         ->and($owner->can('create', Subject::class))->toBeTrue()
         ->and($owner->can('update', $subjectA))->toBeTrue()
-        ->and($owner->can('archive', $subjectA))->toBeTrue()
-        ->and($owner->can('restore', $subjectA))->toBeTrue()
-        ->and($owner->can('manageCurriculum', Subject::class))->toBeTrue()
         ->and($owner->can('delete', $subjectA))->toBeFalse()
         ->and($owner->can('update', $subjectB))->toBeFalse()
         ->and($teacher->can('viewAny', AcademicYear::class))->toBeTrue()
@@ -468,8 +465,7 @@ test('policies enforce current school, matching team ID, permissions, and record
         ->and($teacher->can('delete', $sectionA))->toBeFalse()
         ->and($teacher->can('viewAny', Subject::class))->toBeTrue()
         ->and($teacher->can('create', Subject::class))->toBeFalse()
-        ->and($teacher->can('archive', $subjectA))->toBeFalse()
-        ->and($teacher->can('manageCurriculum', Subject::class))->toBeFalse();
+        ->and($teacher->can('update', $subjectA))->toBeFalse();
 });
 
 test('SchoolRole hierarchy helpers define staff roles, ranks, and assignable permissions cleanly', function () {

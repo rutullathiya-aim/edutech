@@ -29,7 +29,6 @@
                     type="text"
                     :value="$this->invitation->maskedEmail()"
                     disabled
-                    readonly
                     data-test="masked-invitation-email"
                 />
             </flux:field>

@@ -12,7 +12,7 @@ class SubjectPolicy
     use AuthorizesSchoolPermissions;
 
     /**
-     * Determine whether the user can view subjects and class curriculum for the current school.
+     * Determine whether the user can view subjects for the current school.
      */
     public function viewAny(User $user): bool
     {
@@ -28,7 +28,7 @@ class SubjectPolicy
     }
 
     /**
-     * Determine whether the user can create subjects or manage class curriculum in the current school.
+     * Determine whether the user can create subjects in the current school.
      */
     public function create(User $user): bool
     {
@@ -44,31 +44,7 @@ class SubjectPolicy
     }
 
     /**
-     * Determine whether the user can archive a specific subject.
-     */
-    public function archive(User $user, Subject $subject): bool
-    {
-        return $this->canForSchoolRecord($user, SchoolPermission::SubjectsManage, $subject->school_id);
-    }
-
-    /**
-     * Determine whether the user can restore an archived subject.
-     */
-    public function restore(User $user, Subject $subject): bool
-    {
-        return $this->canForSchoolRecord($user, SchoolPermission::SubjectsManage, $subject->school_id);
-    }
-
-    /**
-     * Determine whether the user can sync subjects assigned to a class.
-     */
-    public function manageCurriculum(User $user): bool
-    {
-        return $this->canForCurrentSchool($user, SchoolPermission::SubjectsManage);
-    }
-
-    /**
-     * Subjects are archived rather than deleted to preserve curriculum and report history.
+     * Subjects cannot be deleted once created; mark them inactive instead.
      */
     public function delete(User $user, Subject $subject): bool
     {

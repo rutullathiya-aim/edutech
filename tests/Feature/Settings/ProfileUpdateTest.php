@@ -2,6 +2,9 @@
 
 namespace Tests\Feature\Settings;
 
+use App\Enums\BloodGroup;
+use App\Enums\Gender;
+use App\Enums\IndianState;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
@@ -12,8 +15,10 @@ use App\Models\User;
 use App\Notifications\EmailChangedNotification;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -318,5 +323,59 @@ class ProfileUpdateTest extends TestCase
         // Profile view property hides the delete form
         $profile = Livewire::test(Profile::class);
         $this->assertFalse($profile->instance()->showDeleteUser());
+    }
+
+    public function test_user_can_update_personal_details_address_and_avatar_without_password_confirmation(): void
+    {
+        Storage::fake('public');
+
+        $user = User::factory()->create();
+
+        $this->actingAs($user);
+
+        Livewire::test(Profile::class)
+            ->set('gender', Gender::Female->value)
+            ->set('date_of_birth', '1992-05-14')
+            ->set('blood_group', BloodGroup::OPos->value)
+            ->set('address_line', 'B-302, Lotus Residency')
+            ->set('city', 'Noida')
+            ->set('state', IndianState::UttarPradesh->value)
+            ->set('pincode', '201309')
+            ->set('photo', UploadedFile::fake()->image('avatar.jpg', 200, 200))
+            ->call('updateProfileInformation')
+            ->assertHasNoErrors();
+
+        $user->refresh();
+
+        $this->assertSame(Gender::Female, $user->gender);
+        $this->assertSame('1992-05-14', $user->date_of_birth?->toDateString());
+        $this->assertSame(BloodGroup::OPos, $user->blood_group);
+        $this->assertSame('B-302, Lotus Residency', $user->address_line);
+        $this->assertSame('Noida', $user->city);
+        $this->assertSame(IndianState::UttarPradesh, $user->state);
+        $this->assertSame('201309', $user->pincode);
+        $this->assertNotNull($user->avatar_path);
+        Storage::disk('public')->assertExists($user->avatar_path);
+
+        $firstAvatarPath = $user->avatar_path;
+
+        Livewire::test(Profile::class)
+            ->set('photo', UploadedFile::fake()->image('avatar-new.png', 200, 200))
+            ->call('updateProfileInformation')
+            ->assertHasNoErrors();
+
+        $user->refresh();
+
+        $this->assertNotSame($firstAvatarPath, $user->avatar_path);
+        Storage::disk('public')->assertMissing($firstAvatarPath);
+        Storage::disk('public')->assertExists($user->avatar_path);
+
+        $secondAvatarPath = $user->avatar_path;
+
+        Livewire::test(Profile::class)
+            ->call('removeAvatar');
+
+        $this->assertNull($user->refresh()->avatar_path);
+        Storage::disk('public')->assertMissing($secondAvatarPath);
     }
 }

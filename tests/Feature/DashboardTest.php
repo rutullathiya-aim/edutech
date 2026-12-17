@@ -3,7 +3,6 @@
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Models\AcademicYear;
-use App\Models\ClassSubject;
 use App\Models\Enrollment;
 use App\Models\Membership;
 use App\Models\School;
@@ -160,7 +159,7 @@ it('scopes quick counts and welcome card by role', function () {
     Subject::factory()->for($school)->create();
     Subject::factory()->for($school)->create();
     Subject::factory()->for($school)->create();
-    Subject::factory()->archived()->for($school)->create();
+    Subject::factory()->inactive()->for($school)->create();
     CurrentSchool::forget();
 
     foreach ([$teacher, $accountant] as $staffMember) {
@@ -231,19 +230,15 @@ it('executes a constant number of database queries regardless of class count', f
     $smallYear = AcademicYear::factory()->for($smallSchool)->create(['is_current' => true]);
     $smallClass = SchoolClass::factory()->for($smallSchool)->create();
     Section::factory()->for($smallSchool)->for($smallYear, 'academicYear')->for($smallClass)->create(['name' => 'A']);
-    $smallSubject = Subject::factory()->for($smallSchool)->create();
-    ClassSubject::factory()->for($smallSchool)->for($smallClass)->for($smallSubject)->create();
+    Subject::factory()->for($smallSchool)->create();
     CurrentSchool::forget();
 
     CurrentSchool::set($largeSchool);
     $largeYear = AcademicYear::factory()->for($largeSchool)->create(['is_current' => true]);
-    $largeSubject = Subject::factory()->for($largeSchool)->create();
+    Subject::factory()->for($largeSchool)->create();
     for ($index = 1; $index <= 15; $index++) {
         $schoolClass = SchoolClass::factory()->for($largeSchool)->create(['sort_order' => $index]);
         Section::factory()->for($largeSchool)->for($largeYear, 'academicYear')->for($schoolClass)->create(['name' => 'A']);
-        if ($index < 15) {
-            ClassSubject::factory()->for($largeSchool)->for($schoolClass)->for($largeSubject)->create();
-        }
     }
     CurrentSchool::forget();
 
