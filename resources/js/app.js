@@ -1,0 +1,430 @@
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DISPLAY_DATE_RE = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/;
+
+const pad2 = (num) => String(num).padStart(2, '0');
+
+const formatIsoParts = (year, monthOneBased, day) => {
+    return `${String(year).padStart(4, '0')}-${pad2(monthOneBased)}-${pad2(day)}`;
+};
+
+const isValidCalendarParts = (year, monthOneBased, day) => {
+    if (year < 1900 || year > 2199 || monthOneBased < 1 || monthOneBased > 12 || day < 1 || day > 31) {
+        return false;
+    }
+
+    const dt = new Date(year, monthOneBased - 1, day);
+
+    return dt.getFullYear() === year && dt.getMonth() === monthOneBased - 1 && dt.getDate() === day;
+};
+
+const registerDatePicker = () => {
+    if (! window.Alpine) {
+        return;
+    }
+
+    window.Alpine.data('edutechDatePicker', () => ({
+        value: '',
+        typedText: '',
+        isOpen: false,
+        viewYear: 2026,
+        viewMonth: 0,
+        minDate: '',
+        maxDate: '',
+        minYear: null,
+        readonlyFlag: false,
+        disabledFlag: false,
+        requiredFlag: false,
+        todayIso: '',
+        invalidMessage: '',
+        supportsPopover: typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function',
+        _observer: null,
+
+        months: MONTHS,
+
+        init() {
+            this.readHostAttributes();
+            this.resetInitialViewMonth();
+
+            this.$nextTick(() => {
+                this.syncFromValue(this.value);
+            });
+
+            this.$watch('value', (next) => {
+                this.syncFromValue(next);
+            });
+
+            this._observer = new MutationObserver(() => {
+                this.readHostAttributes();
+
+                if ((this.readonlyFlag || this.disabledFlag) && this.isOpen) {
+                    this.close();
+                }
+            });
+
+            this._observer.observe(this.$refs.root, {
+                attributes: true,
+                attributeFilter: ['data-min', 'data-max', 'data-min-year', 'data-readonly', 'data-disabled', 'data-required', 'data-today'],
+            });
+        },
+
+        destroy() {
+            this._observer?.disconnect();
+            this._observer = null;
+            this.close();
+        },
+
+        readHostAttributes() {
+            const ds = this.$refs.root?.dataset ?? {};
+            this.minDate = typeof ds.min === 'string' && ISO_DATE_RE.test(ds.min) ? ds.min : '';
+            this.maxDate = typeof ds.max === 'string' && ISO_DATE_RE.test(ds.max) ? ds.max : '';
+            this.minYear = typeof ds.minYear === 'string' && /^\d{4}$/.test(ds.minYear) ? Number(ds.minYear) : null;
+            this.readonlyFlag = ds.readonly === 'true';
+            this.disabledFlag = ds.disabled === 'true';
+            this.requiredFlag = ds.required === 'true';
+
+            if (typeof ds.today === 'string' && ISO_DATE_RE.test(ds.today)) {
+                this.todayIso = ds.today;
+            } else {
+                const now = new Date();
+                this.todayIso = formatIsoParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
+            }
+        },
+
+        syncFromValue(next) {
+            const normalized = typeof next === 'string' ? next.trim() : '';
+            this.typedText = this.formatDisplay(normalized);
+
+            const match = ISO_DATE_RE.exec(normalized);
+            if (match) {
+                this.viewYear = Number(match[1]);
+                this.viewMonth = Number(match[2]) - 1;
+            } else if (normalized === '') {
+                this.resetInitialViewMonth();
+            }
+        },
+
+        resetInitialViewMonth() {
+            const anchor = this.initialAnchorIso();
+            const match = ISO_DATE_RE.exec(anchor);
+            if (match) {
+                this.viewYear = Number(match[1]);
+                this.viewMonth = Number(match[2]) - 1;
+            }
+        },
+
+        initialAnchorIso() {
+            const today = this.todayIso || '2026-01-01';
+
+            if (this.isWithinBounds(today)) {
+                return today;
+            }
+
+            if (this.minDate !== '' && today < this.minDate) {
+                return this.minDate;
+            }
+
+            if (this.maxDate !== '' && today > this.maxDate) {
+                return this.maxDate;
+            }
+
+            return today;
+        },
+
+        formatDisplay(iso) {
+            const match = ISO_DATE_RE.exec(typeof iso === 'string' ? iso.trim() : '');
+            if (! match) {
+                return '';
+            }
+
+            return `${match[3]}/${match[2]}/${match[1]}`;
+        },
+
+        parseTyped(raw) {
+            const trimmed = typeof raw === 'string' ? raw.trim() : '';
+
+            if (trimmed === '') {
+                return '';
+            }
+
+            let year;
+            let month;
+            let day;
+
+            const dmy = DISPLAY_DATE_RE.exec(trimmed);
+            if (dmy) {
+                day = Number(dmy[1]);
+                month = Number(dmy[2]);
+                year = Number(dmy[3]);
+            } else {
+                const iso = ISO_DATE_RE.exec(trimmed);
+                if (! iso) {
+                    return null;
+                }
+                year = Number(iso[1]);
+                month = Number(iso[2]);
+                day = Number(iso[3]);
+            }
+
+            if (! isValidCalendarParts(year, month, day)) {
+                return null;
+            }
+
+            const candidate = formatIsoParts(year, month, day);
+
+            return this.isWithinBounds(candidate) ? candidate : null;
+        },
+
+        commitTyped() {
+            if (this.readonlyFlag || this.disabledFlag) {
+                this.typedText = this.formatDisplay(this.value);
+
+                return;
+            }
+
+            const parsed = this.parseTyped(this.typedText);
+
+            if (parsed === null) {
+                const ds = this.$refs.root?.dataset ?? {};
+                this.invalidMessage = typeof ds.invalidMessage === 'string' && ds.invalidMessage !== ''
+                    ? ds.invalidMessage
+                    : 'Please enter a valid date within the allowed range.';
+                this.typedText = this.formatDisplay(this.value);
+
+                return;
+            }
+
+            this.invalidMessage = '';
+            this.value = parsed;
+            this.syncFromValue(parsed);
+        },
+
+        isWithinBounds(iso) {
+            if (! ISO_DATE_RE.test(iso)) {
+                return false;
+            }
+
+            if (this.minDate !== '' && iso < this.minDate) {
+                return false;
+            }
+
+            if (this.maxDate !== '' && iso > this.maxDate) {
+                return false;
+            }
+
+            return true;
+        },
+
+        yearOptions() {
+            const minY = this.minDate !== '' ? Number(this.minDate.slice(0, 4)) : this.minYear;
+            const maxY = this.maxDate !== '' ? Number(this.maxDate.slice(0, 4)) : null;
+            const todayYear = Number((this.todayIso || '2026-01-01').slice(0, 4));
+
+            let start = minY !== null ? minY : Math.min(1950, this.viewYear, todayYear);
+            let end = maxY !== null ? maxY : Math.max(2100, this.viewYear, todayYear);
+
+            if (this.viewYear < start) {
+                start = this.viewYear;
+            }
+
+            if (this.viewYear > end) {
+                end = this.viewYear;
+            }
+
+            if (start > end) {
+                [start, end] = [end, start];
+            }
+
+            const years = [];
+            for (let y = start; y <= end; y++) {
+                years.push(y);
+            }
+
+            return years;
+        },
+
+        cells() {
+            const year = this.viewYear;
+            const month = this.viewMonth;
+            const firstWeekday = new Date(year, month, 1).getDay();
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            const daysInPrevMonth = new Date(year, month, 0).getDate();
+
+            const prevYear = month === 0 ? year - 1 : year;
+            const prevMonth = month === 0 ? 11 : month - 1;
+            const nextYear = month === 11 ? year + 1 : year;
+            const nextMonth = month === 11 ? 0 : month + 1;
+
+            const result = [];
+
+            for (let i = 0; i < 42; i++) {
+                const offset = i - firstWeekday + 1;
+                let cellYear = year;
+                let cellMonth = month;
+                let cellDay = offset;
+                let inCurrentMonth = true;
+
+                if (offset <= 0) {
+                    cellYear = prevYear;
+                    cellMonth = prevMonth;
+                    cellDay = daysInPrevMonth + offset;
+                    inCurrentMonth = false;
+                } else if (offset > daysInMonth) {
+                    cellYear = nextYear;
+                    cellMonth = nextMonth;
+                    cellDay = offset - daysInMonth;
+                    inCurrentMonth = false;
+                }
+
+                const iso = formatIsoParts(cellYear, cellMonth + 1, cellDay);
+
+                result.push({
+                    iso,
+                    day: cellDay,
+                    inCurrentMonth,
+                    isSelected: iso === this.value,
+                    isToday: iso === this.todayIso,
+                    isDisabled: ! this.isWithinBounds(iso),
+                });
+            }
+
+            return result;
+        },
+
+        prevMonth() {
+            if (this.viewMonth === 0) {
+                this.viewMonth = 11;
+                this.viewYear -= 1;
+            } else {
+                this.viewMonth -= 1;
+            }
+        },
+
+        nextMonth() {
+            if (this.viewMonth === 11) {
+                this.viewMonth = 0;
+                this.viewYear += 1;
+            } else {
+                this.viewMonth += 1;
+            }
+        },
+
+        selectDate(iso) {
+            if (this.readonlyFlag || this.disabledFlag || ! this.isWithinBounds(iso)) {
+                return;
+            }
+
+            this.invalidMessage = '';
+            this.value = iso;
+            this.syncFromValue(iso);
+            this.close();
+        },
+
+        selectToday() {
+            if (! this.isWithinBounds(this.todayIso)) {
+                return;
+            }
+
+            this.selectDate(this.todayIso);
+        },
+
+        clearDate() {
+            if (this.readonlyFlag || this.disabledFlag || this.requiredFlag) {
+                return;
+            }
+
+            this.invalidMessage = '';
+            this.value = '';
+            this.typedText = '';
+            this.resetInitialViewMonth();
+            this.close();
+        },
+
+        open() {
+            if (this.readonlyFlag || this.disabledFlag || this.isOpen) {
+                return;
+            }
+
+            this.readHostAttributes();
+
+            if (! ISO_DATE_RE.test(typeof this.value === 'string' ? this.value.trim() : '')) {
+                this.resetInitialViewMonth();
+            }
+
+            this.isOpen = true;
+
+            const panel = this.$refs.panel;
+            if (panel && this.supportsPopover) {
+                try {
+                    if (! panel.matches(':popover-open')) {
+                        panel.showPopover();
+                    }
+                } catch {
+                    // Fallback when popover is unsupported in test environment.
+                }
+            }
+
+            this.$nextTick(() => {
+                this.positionPanel();
+            });
+        },
+
+        close() {
+            if (! this.isOpen) {
+                return;
+            }
+
+            this.isOpen = false;
+
+            const panel = this.$refs.panel;
+            if (panel && this.supportsPopover) {
+                try {
+                    if (panel.matches(':popover-open')) {
+                        panel.hidePopover();
+                    }
+                } catch {
+                    // Ignore when element was detached during Livewire modal teardown.
+                }
+            }
+        },
+
+        toggle() {
+            if (this.isOpen) {
+                this.close();
+            } else {
+                this.open();
+            }
+        },
+
+        positionPanel() {
+            const trigger = this.$refs.triggerWrap;
+            const panel = this.$refs.panel;
+
+            if (! trigger || ! panel || ! this.isOpen) {
+                return;
+            }
+
+            const rect = trigger.getBoundingClientRect();
+            const panelWidth = panel.offsetWidth || 288;
+            const panelHeight = panel.offsetHeight || 320;
+            const margin = 6;
+
+            let top = rect.bottom + margin;
+            if (top + panelHeight > window.innerHeight - 8 && rect.top - margin - panelHeight >= 8) {
+                top = rect.top - margin - panelHeight;
+            }
+
+            const left = Math.max(8, Math.min(rect.left, window.innerWidth - panelWidth - 8));
+
+            panel.style.top = `${Math.round(top)}px`;
+            panel.style.left = `${Math.round(left)}px`;
+        },
+    }));
+};
+
+if (window.Alpine) {
+    registerDatePicker();
+} else {
+    document.addEventListener('alpine:init', registerDatePicker, { once: true });
+}
