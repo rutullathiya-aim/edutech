@@ -3,15 +3,14 @@
 namespace App\Livewire\Students\Concerns;
 
 use App\Models\AcademicYear;
+use App\Models\Enrollment;
 use App\Models\Guardian;
 use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\Student;
-use App\Support\IndianDate;
 use App\Support\MobileNumber;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 
 trait InteractsWithStudentScreens
@@ -65,21 +64,19 @@ trait InteractsWithStudentScreens
     }
 
     /**
-     * Parse a dd/mm/yyyy UI date string into Y-m-d or throw a validation exception on the field.
+     * Get open (non-closed) academic years for enrollment placement with minimal columns.
      *
-     * @throws ValidationException
+     * @return Collection<int, AcademicYear>
      */
-    protected function parseUiDateOrFail(string $field, mixed $value): string
+    #[Computed]
+    public function openAcademicYears(): Collection
     {
-        $parsed = is_string($value) ? IndianDate::toDatabaseDate($value) : null;
-
-        if ($parsed === null) {
-            throw ValidationException::withMessages([
-                $field => __('Enter a valid date in dd/mm/yyyy format (for example, 05/06/2015).'),
-            ]);
-        }
-
-        return $parsed;
+        return AcademicYear::query()
+            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current', 'closed_at'])
+            ->whereNull('closed_at')
+            ->orderByDesc('is_current')
+            ->orderByDesc('starts_on')
+            ->get();
     }
 
     /**
@@ -144,7 +141,7 @@ trait InteractsWithStudentScreens
             $student = $link->student;
 
             $latestEnrollment = $student->enrollments
-                ->sortByDesc(static fn ($enrollment): string => ($enrollment->academicYear->is_current ? '1' : '0').$enrollment->academicYear->starts_on->format('Y-m-d'))
+                ->sortByDesc(static fn (Enrollment $enrollment): string => $enrollment->recencySortKey())
                 ->first();
 
             $classLabel = $latestEnrollment !== null

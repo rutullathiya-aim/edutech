@@ -8,10 +8,10 @@ use App\Actions\Students\ChangeSection;
 use App\Actions\Students\DetachGuardian;
 use App\Actions\Students\MarkStudentLeft;
 use App\Actions\Students\SetPrimaryGuardian;
-use App\Actions\Students\UpdateGuardian;
 use App\Actions\Students\UpdateStudent;
 use App\Enums\GuardianRelationship;
 use App\Livewire\Forms\StudentForm;
+use App\Livewire\Students\Concerns\DescribesGuardianDetachWarnings;
 use App\Livewire\Students\Concerns\InteractsWithStudentScreens;
 use App\Models\Enrollment;
 use App\Models\Guardian;
@@ -20,23 +20,25 @@ use App\Models\SchoolClass;
 use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
-use App\Models\StudentGuardian;
 use App\Models\User;
-use App\Tenant\CurrentSchool;
 use Flux\Flux;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
  * @property-read School $school
  * @property-read bool $canViewSensitive
- * @property-read bool $canManage
  * @property-read Collection<int, SchoolClass> $activeClasses
  * @property-read Student $student
  * @property-read Enrollment|null $activeEnrollment
@@ -46,11 +48,16 @@ use Livewire\Component;
 #[Title('Edit student')]
 class Edit extends Component
 {
+    use DescribesGuardianDetachWarnings;
     use InteractsWithStudentScreens;
+
+    /** Name of the Flux modal confirming the mark-left action. */
+    private const string MARK_LEFT_MODAL = 'mark-student-left-modal';
 
     #[Locked]
     public string $studentId = '';
 
+    /** Server-locked optimistic-concurrency token for profile updates. */
     #[Locked]
     public ?string $editingVersion = null;
 
@@ -60,23 +67,15 @@ class Edit extends Component
     #[Locked]
     public ?string $currentAcademicYearId = null;
 
+    /** Server-locked optimistic-concurrency token for section placement updates. */
+    #[Locked]
+    public ?string $enrollmentVersion = null;
+
     #[Locked]
     public ?string $linkedGuardianId = null;
 
     #[Locked]
     public ?string $linkedGuardianLabel = null;
-
-    #[Locked]
-    public ?string $detachingPrimaryGuardianId = null;
-
-    #[Locked]
-    public ?string $editingGuardianId = null;
-
-    #[Locked]
-    public bool $editingGuardianHasPortalAccount = false;
-
-    #[Locked]
-    public bool $editingGuardianIsPrimary = false;
 
     #[Locked]
     public ?string $leaveSyncMessage = null;
@@ -104,94 +103,56 @@ class Edit extends Component
 
     public mixed $new_guardian_is_primary = false;
 
-    public mixed $replacementPrimaryGuardianId = '';
-
-    public mixed $edit_guardian_name = '';
-
-    public mixed $edit_guardian_mobile = '';
-
-    public mixed $edit_guardian_email = '';
-
-    public mixed $edit_guardian_occupation = '';
-
     public mixed $leaveDate = '';
 
-    public bool $showDetachPrimaryModal = false;
-
-    public bool $showEditGuardianModal = false;
-
     /**
-     * Re-authorize student updates on every Livewire request once the target record is bound.
+     * Re-authorize student editing on every Livewire request (403 before 404).
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
+        $this->authorize('viewAny', Student::class);
 
         if ($this->studentId !== '') {
-            $this->authorize('update', $this->findSchoolStudentOrFail($this->studentId));
+            $this->authorize('update', $this->student);
         }
     }
 
     /**
-     * Authorize editing the student and hydrate profile, enrollment, and sensitive fields cleanly.
+     * Mount the editor for the requested student and hydrate profile and placement fields.
+     *
+     * Accepts a Student|string union so Livewire skips implicit route-model binding; this lets us enforce
+     * StudentsManage (403) before the tenant-scoped lookup (404) for anti-enumeration ordering.
      */
-    public function mount(Student $student): void
+    public function mount(Student|string $student): void
     {
-        if ($student->school_id !== $this->school->id) {
+        $this->authorize('manageAny', Student::class);
+
+        $studentId = $student instanceof Student ? $student->id : trim($student);
+
+        if (! Str::isUlid($studentId)) {
             abort(404);
         }
 
-        $this->authorize('update', $student);
+        $this->studentId = $studentId;
 
-        $this->studentId = $student->id;
-        $this->editingVersion = $student->versionToken();
+        $resolvedStudent = $this->student;
+        $this->authorize('update', $resolvedStudent);
+
+        $this->editingVersion = $resolvedStudent->versionToken();
         $this->leaveDate = $this->school->today()->toDateString();
-
-        $student->load([
-            'enrollments' => static function ($query): void {
-                $query->with([
-                    'academicYear:id,school_id,name,starts_on,closed_at,is_current',
-                    'section:id,school_id,class_id,academic_year_id,name',
-                ]);
-            },
-        ]);
-
-        $this->form->fillFromStudent($student, $this->canViewSensitive);
-
-        $activeEnrollment = $student->enrollments
-            ->filter(static fn (Enrollment $row): bool => $row->isActive())
-            ->sortByDesc(static fn (Enrollment $row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))
-            ->first();
-
-        if ($activeEnrollment instanceof Enrollment) {
-            $this->currentEnrollmentId = $activeEnrollment->id;
-            $this->currentAcademicYearId = $activeEnrollment->academic_year_id;
-            $this->class_id = $activeEnrollment->section->class_id;
-            $this->section_id = $activeEnrollment->section_id;
-            $this->roll_number = $activeEnrollment->roll_number !== null ? (string) $activeEnrollment->roll_number : '';
-        }
+        $this->form->fillFromStudent($resolvedStudent, $this->canViewSensitive);
+        $this->syncPlacementState();
     }
 
     /**
-     * Reset detach-modal state when closed or block unauthorized client opens.
+     * Re-read guardian links after a guardian modal saved or found them changed elsewhere.
      */
-    public function updatedShowDetachPrimaryModal(mixed $value): void
+    #[On(GuardianFormModal::GUARDIAN_CHANGED_EVENT)]
+    public function refreshGuardians(): void
     {
-        if ($value !== true || ! $this->canManage || $this->detachingPrimaryGuardianId === null) {
-            $this->resetDetachModal();
-        }
-    }
-
-    /**
-     * Reset edit-guardian modal state when closed or block unauthorized client opens.
-     */
-    public function updatedShowEditGuardianModal(mixed $value): void
-    {
-        if ($value !== true || ! $this->canManage || $this->editingGuardianId === null) {
-            $this->resetEditGuardianModal();
-        }
+        unset($this->student, $this->siblingSuggestions);
     }
 
     /**
@@ -219,30 +180,16 @@ class Edit extends Component
      */
     public function saveProfile(UpdateStudent $updateStudent): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
+        $actor = $this->actorOrFail();
 
         $this->resetValidation();
-        $this->form->resetValidation();
-
-        $admissionDate = $this->parseUiDateOrFail('form.admission_date', $this->form->admission_date);
-        $dateOfBirth = $this->parseUiDateOrFail('form.date_of_birth', $this->form->date_of_birth);
-
-        $payload = $this->form->profilePayload(
-            admissionDateDb: $admissionDate,
-            dateOfBirthDb: $dateOfBirth,
-            includeSensitive: $this->canViewSensitive,
-            expectedVersion: $this->editingVersion,
-        );
 
         try {
-            $updatedStudent = $updateStudent->handle($actor, $student, $payload);
+            $updatedStudent = $updateStudent->handle(
+                $actor,
+                $this->student,
+                $this->form->profilePayload($this->canViewSensitive, $this->editingVersion),
+            );
         } catch (ValidationException $exception) {
             $this->form->applyValidationException($exception);
 
@@ -259,29 +206,14 @@ class Edit extends Component
      */
     public function saveSection(ChangeSection $changeSection): void
     {
-        $actor = auth()->user();
+        $actor = $this->actorOrFail();
+        $enrollment = $this->activeEnrollment;
 
-        if (! $actor instanceof User) {
-            abort(403);
-        }
+        if (! $enrollment instanceof Enrollment) {
+            $this->refreshAfterConflict(__('This student no longer has an active enrollment.'));
 
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
-
-        if ($this->currentEnrollmentId === null) {
             return;
         }
-
-        if (! Str::isUlid($this->currentEnrollmentId)) {
-            abort(404);
-        }
-
-        $enrollment = Enrollment::query()
-            ->withoutGlobalScope(SchoolScope::class)
-            ->where('school_id', $this->school->id)
-            ->where('student_id', $student->id)
-            ->findOrFail($this->currentEnrollmentId);
-        $this->authorize('update', $enrollment);
 
         $this->validate([
             'section_id' => ['bail', 'required', 'string'],
@@ -294,19 +226,38 @@ class Edit extends Component
             abort(404);
         }
 
-        $section = Section::query()
-            ->withoutGlobalScope(SchoolScope::class)
-            ->where('school_id', $this->school->id)
-            ->where('academic_year_id', $enrollment->academic_year_id)
-            ->findOrFail($sectionId);
-
         $rollNumber = is_string($this->roll_number) && trim($this->roll_number) !== ''
             ? (int) trim($this->roll_number)
             : (is_int($this->roll_number) ? $this->roll_number : null);
 
-        $changeSection->handle($actor, $enrollment, $section, $rollNumber);
+        try {
+            $section = Section::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->where('school_id', $this->school->id)
+                ->where('academic_year_id', $enrollment->academic_year_id)
+                ->findOrFail($sectionId);
+
+            $changeSection->handle($actor, $enrollment, $section, $rollNumber, $this->enrollmentVersion ?? '');
+        } catch (AuthorizationException) {
+            $this->refreshAfterConflict(__('You no longer have permission to change this placement.'));
+
+            return;
+        } catch (ModelNotFoundException) {
+            $this->refreshAfterConflict(__('This placement or section changed in another session. The page has been refreshed.'));
+
+            return;
+        } catch (ValidationException $exception) {
+            if (Arr::only($exception->errors(), ['section_id', 'roll_number']) === []) {
+                $this->refreshAfterConflict($exception->validator->errors()->first());
+
+                return;
+            }
+
+            throw $exception;
+        }
 
         $this->clearComputedCaches();
+        $this->syncPlacementState();
         Flux::toast(variant: 'success', text: __('Section placement updated.'));
     }
 
@@ -315,9 +266,6 @@ class Edit extends Component
      */
     public function linkExistingGuardian(mixed $guardianId): void
     {
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
-
         $guardian = $this->findSchoolGuardianOrFail($guardianId);
 
         $this->linkedGuardianId = $guardian->id;
@@ -335,8 +283,6 @@ class Edit extends Component
      */
     public function unlinkExistingGuardian(): void
     {
-        $this->authorize('update', $this->findSchoolStudentOrFail($this->studentId));
-
         $this->linkedGuardianId = null;
         $this->linkedGuardianLabel = null;
         $this->new_guardian_name = '';
@@ -351,17 +297,12 @@ class Edit extends Component
      */
     public function attachGuardian(AttachGuardian $attachGuardian): void
     {
-        $actor = auth()->user();
+        $actor = $this->actorOrFail();
 
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
+        $this->resetValidation();
 
         try {
-            $attachGuardian->handle($actor, $student, [
+            $attachGuardian->handle($actor, $this->student, [
                 'guardian_id' => $this->linkedGuardianId,
                 'name' => $this->new_guardian_name,
                 'mobile' => $this->new_guardian_mobile,
@@ -370,23 +311,26 @@ class Edit extends Component
                 'relationship' => $this->new_guardian_relationship,
                 'is_primary' => $this->new_guardian_is_primary,
             ]);
-        } catch (ValidationException $exception) {
-            $mapped = [];
+        } catch (AuthorizationException) {
+            $this->refreshAfterConflict(__('You no longer have permission to change this student\'s guardians.'));
 
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'name', 'guardian_id', 'guardians' => 'new_guardian_name',
-                    'mobile' => 'new_guardian_mobile',
-                    'email' => 'new_guardian_email',
-                    'occupation' => 'new_guardian_occupation',
-                    'relationship' => 'new_guardian_relationship',
-                    'is_primary' => 'new_guardian_is_primary',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
+            return;
+        } catch (ModelNotFoundException) {
+            $this->refreshAfterConflict(__('The selected guardian is no longer available. The page has been refreshed.'));
+
+            return;
+        } catch (ValidationException $exception) {
+            $fieldErrors = Arr::only($exception->errors(), ['name', 'mobile', 'email', 'occupation', 'relationship', 'is_primary']);
+
+            if ($fieldErrors === []) {
+                $this->refreshAfterConflict($exception->validator->errors()->first());
+
+                return;
             }
 
-            throw ValidationException::withMessages($mapped);
+            throw ValidationException::withMessages(
+                Arr::mapWithKeys($fieldErrors, static fn (array $messages, string $key): array => ['new_guardian_'.$key => $messages]),
+            );
         }
 
         $this->reset([
@@ -409,17 +353,16 @@ class Edit extends Component
      */
     public function setPrimaryGuardian(mixed $guardianId, SetPrimaryGuardian $setPrimaryGuardian): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
+        $actor = $this->actorOrFail();
         $guardian = $this->findSchoolGuardianOrFail($guardianId);
 
-        $setPrimaryGuardian->handle($actor, $student, $guardian);
+        try {
+            $setPrimaryGuardian->handle($actor, $this->student, $guardian);
+        } catch (AuthorizationException|ModelNotFoundException|ValidationException $exception) {
+            $this->refreshAfterGuardianActionFailure($exception);
+
+            return;
+        }
 
         $this->clearComputedCaches();
         Flux::toast(variant: 'success', text: __('Primary guardian updated.'));
@@ -430,246 +373,19 @@ class Edit extends Component
      */
     public function detachGuardian(mixed $guardianId, DetachGuardian $detachGuardian): void
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
+        $actor = $this->actorOrFail();
         $guardian = $this->findSchoolGuardianOrFail($guardianId);
 
-        $detachGuardian->handle($actor, $student, $guardian);
+        try {
+            $detachGuardian->handle($actor, $this->student, $guardian);
+        } catch (AuthorizationException|ModelNotFoundException|ValidationException $exception) {
+            $this->refreshAfterGuardianActionFailure($exception);
+
+            return;
+        }
 
         $this->clearComputedCaches();
         Flux::toast(variant: 'success', text: __('Guardian removed.'));
-    }
-
-    /**
-     * Open confirmation modal to choose a replacement primary before detaching the current primary guardian.
-     */
-    public function openDetachPrimaryModal(mixed $guardianId): void
-    {
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
-
-        if (! is_string($guardianId) || ! Str::isUlid(trim($guardianId))) {
-            abort(404);
-        }
-
-        $trimmedGuardianId = trim($guardianId);
-        $linkedTarget = $this->student->studentGuardians->firstWhere('guardian_id', $trimmedGuardianId);
-
-        if ($linkedTarget === null) {
-            abort(404);
-        }
-
-        $this->detachingPrimaryGuardianId = $trimmedGuardianId;
-        $firstEligibleReplacement = $this->student->studentGuardians
-            ->first(static fn ($link): bool => $link->guardian_id !== $trimmedGuardianId && $link->guardian->mobile !== null);
-
-        $this->replacementPrimaryGuardianId = $firstEligibleReplacement !== null ? $firstEligibleReplacement->guardian_id : '';
-        $this->resetValidation();
-        $this->showDetachPrimaryModal = true;
-    }
-
-    /**
-     * Replace the primary contact and detach the previous primary guardian atomically.
-     */
-    public function confirmDetachPrimary(DetachGuardian $detachGuardian): void
-    {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
-
-        if ($this->detachingPrimaryGuardianId === null) {
-            return;
-        }
-
-        $guardian = $this->findSchoolGuardianOrFail($this->detachingPrimaryGuardianId);
-        $replacementId = is_string($this->replacementPrimaryGuardianId) ? trim($this->replacementPrimaryGuardianId) : '';
-        $replacement = $replacementId !== ''
-            ? $this->findSchoolGuardianOrFail($replacementId)
-            : null;
-
-        $detachGuardian->handle($actor, $student, $guardian, $replacement);
-
-        $this->resetDetachModal();
-        $this->clearComputedCaches();
-        Flux::toast(variant: 'success', text: __('Primary guardian replaced and previous link removed.'));
-    }
-
-    /**
-     * Reset the detach-primary modal fields cleanly.
-     */
-    public function resetDetachModal(): void
-    {
-        $this->reset(['showDetachPrimaryModal', 'detachingPrimaryGuardianId', 'replacementPrimaryGuardianId']);
-        $this->resetValidation();
-    }
-
-    /**
-     * Open the modal to edit a linked guardian's school directory details.
-     */
-    public function openEditGuardianModal(mixed $guardianId): void
-    {
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
-
-        $guardian = $this->findSchoolGuardianOrFail($guardianId);
-        $this->authorize('update', $guardian);
-
-        $linkedTarget = $this->student->studentGuardians->firstWhere('guardian_id', $guardian->id);
-
-        if ($linkedTarget === null) {
-            abort(404);
-        }
-
-        $this->editingGuardianId = $guardian->id;
-        $this->editingGuardianHasPortalAccount = $guardian->user_id !== null;
-        $this->editingGuardianIsPrimary = StudentGuardian::query()
-            ->withoutGlobalScope(SchoolScope::class)
-            ->where('school_id', $this->school->id)
-            ->where('guardian_id', $guardian->id)
-            ->where('is_primary', true)
-            ->exists();
-        $this->edit_guardian_name = $guardian->name;
-        $this->edit_guardian_mobile = $guardian->mobile ?? '';
-        $this->edit_guardian_email = $guardian->email ?? '';
-        $this->edit_guardian_occupation = $guardian->occupation ?? '';
-        $this->resetValidation();
-        $this->showEditGuardianModal = true;
-    }
-
-    /**
-     * Save directory updates for the selected guardian via UpdateGuardian.
-     */
-    public function saveGuardian(UpdateGuardian $updateGuardian): void
-    {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
-
-        if ($this->editingGuardianId === null) {
-            return;
-        }
-
-        $guardian = $this->findSchoolGuardianOrFail($this->editingGuardianId);
-        $this->authorize('update', $guardian);
-
-        $linkedTarget = $this->student->studentGuardians->firstWhere('guardian_id', $guardian->id);
-
-        if ($linkedTarget === null) {
-            abort(404);
-        }
-
-        try {
-            $result = $updateGuardian->handle($actor, $guardian, [
-                'name' => $this->edit_guardian_name,
-                'mobile' => $this->edit_guardian_mobile,
-                'email' => $this->edit_guardian_email,
-                'occupation' => $this->edit_guardian_occupation,
-            ]);
-        } catch (ValidationException $exception) {
-            $mapped = [];
-
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'name' => 'edit_guardian_name',
-                    'mobile' => 'edit_guardian_mobile',
-                    'email' => 'edit_guardian_email',
-                    'occupation' => 'edit_guardian_occupation',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
-            }
-
-            throw ValidationException::withMessages($mapped);
-        }
-
-        $this->resetEditGuardianModal();
-        $this->clearComputedCaches();
-
-        if ($result['revoked_pending_invitation']) {
-            Flux::toast(
-                variant: 'warning',
-                text: __('Guardian updated. Their pending portal invitation was revoked because contact details changed.'),
-            );
-
-            return;
-        }
-
-        Flux::toast(variant: 'success', text: __('Guardian updated.'));
-    }
-
-    /**
-     * Reset the edit-guardian modal fields cleanly.
-     */
-    public function resetEditGuardianModal(): void
-    {
-        $this->reset([
-            'showEditGuardianModal',
-            'editingGuardianId',
-            'editingGuardianHasPortalAccount',
-            'editingGuardianIsPrimary',
-            'edit_guardian_name',
-            'edit_guardian_mobile',
-            'edit_guardian_email',
-            'edit_guardian_occupation',
-        ]);
-        $this->resetValidation();
-    }
-
-    /**
-     * Build a clear detach warning when removing a guardian from their sole student in this school will unlink portal access or revoke an open invitation.
-     */
-    public function guardianDetachWarning(Guardian $guardian): ?string
-    {
-        if ((int) ($guardian->getAttribute('school_students_count') ?? 0) !== 1) {
-            return null;
-        }
-
-        $hasPortalAccount = $guardian->user_id !== null;
-        $hasOpenInvitation = (int) ($guardian->getAttribute('open_invitations_count') ?? 0) > 0;
-
-        if ($hasPortalAccount && $hasOpenInvitation) {
-            return __('Only linked student in this school: removing this guardian will unlink their parent portal account and revoke their pending invitation.');
-        }
-
-        if ($hasPortalAccount) {
-            return __('Only linked student in this school: removing this guardian will unlink their parent portal account.');
-        }
-
-        if ($hasOpenInvitation) {
-            return __('Only linked student in this school: removing this guardian will revoke their pending portal invitation.');
-        }
-
-        return null;
-    }
-
-    /**
-     * Resolve the detach warning for the primary guardian currently staged for removal, if applicable.
-     */
-    public function detachingPrimaryGuardianDetachWarning(): ?string
-    {
-        if ($this->detachingPrimaryGuardianId === null) {
-            return null;
-        }
-
-        $link = $this->student->studentGuardians->firstWhere('guardian_id', $this->detachingPrimaryGuardianId);
-
-        return $link !== null ? $this->guardianDetachWarning($link->guardian) : null;
     }
 
     /**
@@ -677,19 +393,15 @@ class Edit extends Component
      */
     public function markStudentLeft(MarkStudentLeft $markStudentLeft): void
     {
-        $actor = auth()->user();
+        $actor = $this->actorOrFail();
 
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $student = $this->findSchoolStudentOrFail($this->studentId);
-        $this->authorize('update', $student);
+        Flux::modal(self::MARK_LEFT_MODAL)->close();
+        $this->resetValidation();
 
         $enrollment = $this->activeEnrollment;
 
         if (! $enrollment instanceof Enrollment) {
-            Flux::toast(variant: 'danger', text: __('No active enrollment found to mark left.'));
+            $this->refreshAfterConflict(__('This student no longer has an active enrollment.'));
 
             return;
         }
@@ -698,38 +410,45 @@ class Edit extends Component
 
         try {
             $result = $markStudentLeft->handle($actor, $enrollment, $rawLeaveDate);
+        } catch (AuthorizationException) {
+            $this->refreshAfterConflict(__('You no longer have permission to mark this student as left.'));
+
+            return;
+        } catch (ModelNotFoundException) {
+            $this->refreshAfterConflict(__('This enrollment changed in another session. The page has been refreshed.'));
+
+            return;
         } catch (ValidationException $exception) {
+            $errors = $exception->errors();
+
+            if (array_key_exists('enrollment', $errors)) {
+                $this->refreshAfterConflict($exception->validator->errors()->first('enrollment'));
+
+                return;
+            }
+
             $mapped = [];
 
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = $key === 'left_on' ? 'leaveDate' : $key;
-                $mapped[$targetKey] = $messages;
+            foreach ($errors as $key => $messages) {
+                $targetKey = in_array($key, ['left_on', 'academic_year_id'], true) ? 'leaveDate' : $key;
+                $mapped[$targetKey] = [...($mapped[$targetKey] ?? []), ...$messages];
             }
 
             throw ValidationException::withMessages($mapped);
         }
 
-        $this->currentEnrollmentId = null;
-        $this->currentAcademicYearId = null;
-        $this->editingVersion = $student->fresh()?->versionToken() ?? $this->editingVersion;
         $this->clearComputedCaches();
+        $this->editingVersion = $this->student->versionToken();
+        $this->syncPlacementState();
 
         if ($result->feeSyncSkipped) {
-            $this->leaveSyncVariant = 'warning';
-            $this->leaveSyncMessage = __("Student marked as left. Fees not synced; ask an admin to sync this student's charges.");
-
-            Flux::toast(variant: 'warning', text: $this->leaveSyncMessage);
+            $this->announceLeaveSync('warning', __("Student marked as left. Fees not synced; ask an admin to sync this student's charges."));
 
             return;
         }
 
-        if ($result->feeSyncError !== null) {
-            $this->leaveSyncVariant = 'danger';
-            $this->leaveSyncMessage = __('Student marked as left, but fee sync failed: :error', [
-                'error' => $result->feeSyncError,
-            ]);
-
-            Flux::toast(variant: 'danger', text: $this->leaveSyncMessage);
+        if ($result->feeSyncFailed) {
+            $this->announceLeaveSync('danger', __("Student marked as left, but the fee sync failed and was logged. Ask an admin to sync this student's charges."));
 
             return;
         }
@@ -741,22 +460,13 @@ class Edit extends Component
             ? $result->feeSyncResult->chargesSkippedPaid
             : 0;
 
-        $this->leaveSyncVariant = $skippedPaid > 0 ? 'warning' : 'success';
-        $this->leaveSyncMessage = __(
-            'Student marked as left. Fee sync complete: :cancelled charge(s) cancelled, :skippedPaid paid charge(s) kept.',
-            ['cancelled' => $cancelled, 'skippedPaid' => $skippedPaid],
+        $this->announceLeaveSync(
+            $skippedPaid > 0 ? 'warning' : 'success',
+            __(
+                'Student marked as left. Fee sync complete: :cancelled charge(s) cancelled, :skippedPaid paid charge(s) kept.',
+                ['cancelled' => $cancelled, 'skippedPaid' => $skippedPaid],
+            ),
         );
-
-        Flux::toast(variant: $this->leaveSyncVariant, text: $this->leaveSyncMessage);
-    }
-
-    /**
-     * Determine whether the signed-in user may edit this student record.
-     */
-    #[Computed]
-    public function canManage(): bool
-    {
-        return auth()->user()?->can('update', $this->student) ?? false;
     }
 
     /**
@@ -795,7 +505,10 @@ class Edit extends Component
                 'enrollments' => static function ($query) use ($schoolId): void {
                     $query->withoutGlobalScope(SchoolScope::class)
                         ->where('school_id', $schoolId)
-                        ->with('academicYear:id,school_id,name,starts_on,closed_at,is_current');
+                        ->with([
+                            'academicYear:id,school_id,name,starts_on,closed_at,is_current',
+                            'section:id,school_id,class_id,academic_year_id,name',
+                        ]);
                 },
             ])
             ->findOrFail($this->studentId);
@@ -807,7 +520,7 @@ class Edit extends Component
     #[Computed]
     public function activeEnrollment(): ?Enrollment
     {
-        if ($this->currentEnrollmentId === null || ! Str::isUlid($this->currentEnrollmentId)) {
+        if ($this->currentEnrollmentId === null) {
             return null;
         }
 
@@ -830,7 +543,7 @@ class Edit extends Component
         $yearId = $this->currentAcademicYearId ?? '';
         $classId = is_string($this->class_id) ? trim($this->class_id) : '';
 
-        if ($yearId === '' || $classId === '' || ! Str::isUlid($yearId) || ! Str::isUlid($classId)) {
+        if ($yearId === '' || $classId === '' || ! Str::isUlid($classId)) {
             return new Collection;
         }
 
@@ -871,29 +584,82 @@ class Edit extends Component
     }
 
     /**
+     * Resolve the signed-in user or abort when the session has no user.
+     */
+    private function actorOrFail(): User
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        return $actor;
+    }
+
+    /**
+     * Copy the newest active enrollment into the placement form, or clear it when the student has none.
+     */
+    private function syncPlacementState(): void
+    {
+        $activeEnrollment = $this->student->enrollments
+            ->filter(static fn (Enrollment $row): bool => $row->isActive())
+            ->sortByDesc(static fn (Enrollment $row): string => $row->recencySortKey())
+            ->first();
+
+        $this->currentEnrollmentId = $activeEnrollment?->id;
+        $this->currentAcademicYearId = $activeEnrollment?->academic_year_id;
+        $this->enrollmentVersion = $activeEnrollment?->versionToken();
+        $this->class_id = $activeEnrollment !== null ? $activeEnrollment->section->class_id : '';
+        $this->section_id = $activeEnrollment !== null ? $activeEnrollment->section_id : '';
+        $this->roll_number = $activeEnrollment?->roll_number !== null ? (string) $activeEnrollment->roll_number : '';
+
+        unset($this->activeEnrollment, $this->sections);
+    }
+
+    /**
+     * Toast and refresh after a guardian action found its target changed, missing, or no longer permitted.
+     *
+     * @param  AuthorizationException|ModelNotFoundException<Model>|ValidationException  $exception
+     */
+    private function refreshAfterGuardianActionFailure(AuthorizationException|ModelNotFoundException|ValidationException $exception): void
+    {
+        $message = match (true) {
+            $exception instanceof AuthorizationException => __('You no longer have permission to change this student\'s guardians.'),
+            $exception instanceof ModelNotFoundException => __('This guardian is no longer linked to the student. The page has been refreshed.'),
+            default => $exception->validator->errors()->first(),
+        };
+
+        $this->refreshAfterConflict($message);
+    }
+
+    /**
+     * Re-read the student and placement, then explain in a toast why the action could not continue.
+     */
+    private function refreshAfterConflict(string $message): void
+    {
+        $this->clearComputedCaches();
+        $this->syncPlacementState();
+        Flux::toast(variant: 'danger', text: $message);
+    }
+
+    /**
+     * Keep the mark-left fee sync outcome on the page and repeat it in a toast.
+     */
+    private function announceLeaveSync(string $variant, string $message): void
+    {
+        $this->leaveSyncVariant = $variant;
+        $this->leaveSyncMessage = $message;
+
+        Flux::toast(variant: $variant, text: $message);
+    }
+
+    /**
      * Clear memoized student, enrollment, section, and sibling lookup caches after mutations.
      */
     private function clearComputedCaches(): void
     {
-        unset($this->student, $this->activeEnrollment, $this->sections, $this->siblingSuggestions, $this->canManage);
-    }
-
-    /**
-     * Resolve a student belonging to the current school or abort cleanly if tampered input is not a valid ULID.
-     */
-    private function findSchoolStudentOrFail(mixed $studentId): Student
-    {
-        $trimmedId = is_string($studentId) ? trim($studentId) : '';
-
-        if (! Str::isUlid($trimmedId)) {
-            abort(404);
-        }
-
-        return Student::query()
-            ->withoutGlobalScope(SchoolScope::class)
-            ->where('school_id', $this->school->id)
-            ->whereKey($trimmedId)
-            ->firstOrFail();
+        unset($this->student, $this->activeEnrollment, $this->sections, $this->siblingSuggestions);
     }
 
     /**

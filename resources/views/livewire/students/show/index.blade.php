@@ -21,7 +21,7 @@
                     <flux:heading class="truncate !text-lg lg:!text-xl xl:!text-2xl">{{ $student->name }}</flux:heading>
 
                     <flux:badge :color="$student->status->badgeColor()" size="sm" data-test="student-status-badge">
-                        &#9679; {{ $student->status->label() }}
+                        <span aria-hidden="true">&#9679;</span> {{ $student->status->label() }}
                     </flux:badge>
                 </div>
 

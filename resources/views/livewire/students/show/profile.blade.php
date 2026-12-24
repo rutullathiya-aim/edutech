@@ -141,7 +141,7 @@
 
                     @if ($attendance['below_threshold'])
                         <flux:badge color="amber" size="sm" data-test="below-75-attendance-badge">
-                            &#9679; {{ __('Below :threshold%', ['threshold' => (int) \App\Enums\AttendanceStatus::MINIMUM_PERCENTAGE]) }}
+                            <span aria-hidden="true">&#9679;</span> {{ __('Below :threshold%', ['threshold' => (int) \App\Enums\AttendanceStatus::MINIMUM_PERCENTAGE]) }}
                         </flux:badge>
                     @endif
                 </div>

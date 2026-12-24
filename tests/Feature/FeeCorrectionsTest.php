@@ -739,7 +739,7 @@ test('CancelFeeReceipt throws LogicException without partial cancel on corrupted
     $failedResult = app(MarkStudentLeft::class)->handle($admin, $enrollment3, '2026-07-05', $failingSync);
     expect($failedResult->feeSynced)->toBeFalse()
         ->and($failedResult->feeSyncSkipped)->toBeFalse()
-        ->and($failedResult->feeSyncError)->toBe('Simulated post-leave sync timeout')
+        ->and($failedResult->feeSyncFailed)->toBeTrue()
         ->and($enrollment3->fresh()->status)->toBe(EnrollmentStatus::Left);
 
     app()->bind(GenerateFeeCharges::class, static fn () => $failingSync);
@@ -753,7 +753,8 @@ test('CancelFeeReceipt throws LogicException without partial cancel on corrupted
         ->call('markStudentLeft')
         ->assertHasNoErrors()
         ->assertSee('data-test="mark-student-left-sync-notice"', false)
-        ->assertSee('Student marked as left, but fee sync failed: Simulated post-leave sync timeout');
+        ->assertSee("Student marked as left, but the fee sync failed and was logged. Ask an admin to sync this student's charges.")
+        ->assertDontSee('Simulated post-leave sync timeout');
 
     expect($enrollment4->fresh()->status)->toBe(EnrollmentStatus::Left);
 });

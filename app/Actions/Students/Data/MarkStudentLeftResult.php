@@ -12,6 +12,6 @@ readonly class MarkStudentLeftResult
         public bool $feeSynced,
         public ?GenerateFeeChargesResult $feeSyncResult = null,
         public bool $feeSyncSkipped = false,
-        public ?string $feeSyncError = null,
+        public bool $feeSyncFailed = false,
     ) {}
 }

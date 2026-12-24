@@ -6,6 +6,7 @@ use App\Actions\Students\Concerns\InteractsWithStudentRecords;
 use App\Actions\Students\Concerns\ValidatesStudentPayload;
 use App\Enums\EnrollmentStatus;
 use App\Enums\StudentStatus;
+use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\Guardian;
 use App\Models\Scopes\SchoolScope;
@@ -13,10 +14,12 @@ use App\Models\Student;
 use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AdmitStudent
@@ -25,6 +28,8 @@ class AdmitStudent
 
     /**
      * Atomically admit a new student, create or link 1 to 3 guardians, record DPDP consent, and enroll them.
+     *
+     * Without an explicit `enrolled_on`, the student is enrolled on the admission date clamped into the locked academic year.
      *
      * @param  array<string, mixed>  $studentData
      * @param  list<array<string, mixed>>  $guardiansData
@@ -46,7 +51,7 @@ class AdmitStudent
             fn (array $guardian): array => $this->normalizeGuardianInput($guardian),
             $guardiansData,
         );
-        $normalizedEnrollment = $this->normalizeEnrollmentInput($enrollmentData, $normalizedStudent);
+        $normalizedEnrollment = $this->normalizeEnrollmentInput($enrollmentData);
         $attemptedAdmissionNo = (string) ($normalizedStudent['admission_no'] ?? '');
 
         try {
@@ -70,6 +75,11 @@ class AdmitStudent
                 $academicYearId = $normalizedEnrollment['academic_year_id'];
                 $sectionId = $normalizedEnrollment['section_id'];
                 $classId = $normalizedEnrollment['class_id'];
+                $normalizedEnrollment['enrolled_on'] ??= $this->defaultEnrollmentDate(
+                    $lockedSchool->id,
+                    $academicYearId,
+                    $scopedStudentInput['admission_date'] ?? null,
+                );
 
                 $rules = array_merge(
                     $this->studentProfileRules($lockedSchool->id, null, $scopedStudentInput['date_of_birth'] ?? null),
@@ -184,6 +194,33 @@ class AdmitStudent
         } catch (QueryException $exception) {
             $this->rethrowFriendlyStudentConstraintException($actor, $exception, $attemptedAdmissionNo);
         }
+    }
+
+    /**
+     * Lock the selected academic year and clamp the admission date into it, or return the admission date unchanged for validation to judge.
+     */
+    private function defaultEnrollmentDate(string $schoolId, ?string $academicYearId, mixed $admissionDate): mixed
+    {
+        if ($academicYearId === null || ! Str::isUlid($academicYearId) || ! is_string($admissionDate)) {
+            return $admissionDate;
+        }
+
+        $parsedAdmissionDate = CarbonImmutable::createFromFormat('!Y-m-d', $admissionDate);
+
+        if (! $parsedAdmissionDate instanceof CarbonImmutable || $parsedAdmissionDate->toDateString() !== $admissionDate) {
+            return $admissionDate;
+        }
+
+        $academicYear = AcademicYear::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', $schoolId)
+            ->whereKey($academicYearId)
+            ->lockForUpdate()
+            ->first();
+
+        return $academicYear instanceof AcademicYear
+            ? $academicYear->resolveEnrollmentDate($parsedAdmissionDate)->toDateString()
+            : $admissionDate;
     }
 
     /**

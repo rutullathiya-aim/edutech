@@ -61,7 +61,7 @@
 
             <div class="w-full md:w-44">
                 <flux:select wire:model.live="academic_year_id" :aria-label="__('Filter by academic year')" data-test="students-year-filter">
-                    <flux:select.option value="">{{ __('All years') }}</flux:select.option>
+                    <flux:select.option :value="\App\Livewire\Students\Index::ALL_YEARS">{{ __('All years') }}</flux:select.option>
                     @foreach ($this->academicYears as $year)
                         <flux:select.option :value="$year->id" wire:key="student-filter-year-{{ $year->id }}">
                             {{ $year->name }}@if ($year->is_current) ({{ __('Current') }})@endif
@@ -159,9 +159,9 @@
             <flux:table.rows>
                 @forelse ($students as $student)
                     @php
-                        $enrollment = $this->academic_year_id !== ''
+                        $enrollment = \Illuminate\Support\Str::isUlid((string) $this->academic_year_id)
                             ? $student->enrollments->firstWhere('academic_year_id', $this->academic_year_id)
-                            : $student->enrollments->sortByDesc(static fn ($row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))->first();
+                            : $student->enrollments->sortByDesc(static fn (\App\Models\Enrollment $row): string => $row->recencySortKey())->first();
                         $primaryGuardian = $student->studentGuardians->first()?->guardian;
                     @endphp
                     <flux:table.row :key="$student->id" data-test="student-row-{{ $student->id }}">
@@ -204,7 +204,7 @@
                         </flux:table.cell>
                         <flux:table.cell>
                             <flux:badge :color="$student->status->badgeColor()" size="sm">
-                                &#9679; {{ $student->status->label() }}
+                                <span aria-hidden="true">&#9679;</span> {{ $student->status->label() }}
                             </flux:badge>
                         </flux:table.cell>
                         <flux:table.cell align="end">

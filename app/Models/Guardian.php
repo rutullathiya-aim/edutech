@@ -117,6 +117,22 @@ class Guardian extends Model
     }
 
     /**
+     * Build a deterministic optimistic-concurrency version token for this guardian's directory record.
+     */
+    public function versionToken(): string
+    {
+        return hash('sha256', implode('|', [
+            (string) ($this->getKey() ?? ''),
+            (string) $this->school_id,
+            $this->name,
+            $this->mobile ?? '',
+            $this->email ?? '',
+            $this->occupation ?? '',
+            $this->updated_at?->format('U.u') ?? '',
+        ]));
+    }
+
+    /**
      * Get all students linked to this guardian.
      *
      * Read-only: never call attach() or sync(), which bypass ULID, school_id, audit logging, and primary-guardian guards. Use StudentGuardian actions instead.

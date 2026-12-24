@@ -149,12 +149,12 @@ Route::domain(config('app.app_domain'))->group(function (): void {
 
             Route::livewire('students/{student}', StudentsShow::class)
                 ->whereUlid('student')
-                ->can('view', 'student')
+                ->can('viewAny', Student::class)
                 ->name('students.show');
 
             Route::livewire('students/{student}/edit', StudentsEdit::class)
                 ->whereUlid('student')
-                ->can('update', 'student')
+                ->can('viewAny', Student::class)
                 ->name('students.edit');
         });
 

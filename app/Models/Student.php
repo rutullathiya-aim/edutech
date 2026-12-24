@@ -12,7 +12,6 @@ use App\Models\Concerns\ScopedBySchool;
 use Carbon\CarbonImmutable;
 use Database\Factories\StudentFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -370,21 +369,6 @@ class Student extends Model
     }
 
     /**
-     * Format the student's structured address into a readable single-line summary.
-     */
-    public function fullAddress(): ?string
-    {
-        $parts = array_values(array_filter([
-            $this->address_line,
-            $this->city,
-            $this->state?->value,
-            $this->pincode,
-        ], static fn (mixed $part): bool => is_string($part) && trim($part) !== ''));
-
-        return $parts !== [] ? implode(', ', $parts) : null;
-    }
-
-    /**
      * Build a deterministic optimistic-concurrency version token for this student record.
      */
     public function versionToken(): string
@@ -398,23 +382,5 @@ class Student extends Model
             $this->status->value,
             $this->updated_at?->format('U.u') ?? '',
         ]));
-    }
-
-    /**
-     * Determine whether the student is currently active.
-     */
-    public function isActive(): bool
-    {
-        return $this->status === StudentStatus::Active;
-    }
-
-    /**
-     * Scope a query to only include active students.
-     *
-     * @param  Builder<Student>  $query
-     */
-    public function scopeActive(Builder $query): void
-    {
-        $query->where('status', StudentStatus::Active);
     }
 }

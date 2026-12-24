@@ -95,6 +95,12 @@ class MarkStudentLeft
                 ]);
             }
 
+            if (! $lockedEnrollment->isActive()) {
+                throw ValidationException::withMessages([
+                    'enrollment' => __('This enrollment is no longer active. Reload the page to see its current status.'),
+                ]);
+            }
+
             if ($parsedLeftOn->lessThan($lockedEnrollment->enrolled_on->startOfDay())) {
                 throw ValidationException::withMessages([
                     'left_on' => __('Leaving date cannot be before enrollment date (:enrolled).', [
@@ -175,7 +181,7 @@ class MarkStudentLeft
                 enrollment: $updated['enrollment'],
                 feeSynced: false,
                 feeSyncSkipped: false,
-                feeSyncError: $exception->getMessage(),
+                feeSyncFailed: true,
             );
         }
 

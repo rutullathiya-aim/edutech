@@ -21,4 +21,17 @@ enum EnrollmentStatus: string
             self::Left => __('Left'),
         };
     }
+
+    /**
+     * Get the Flux badge color representing this enrollment status.
+     */
+    public function badgeColor(): string
+    {
+        return match ($this) {
+            self::Active => 'green',
+            self::Promoted => 'sky',
+            self::Detained => 'amber',
+            self::Left => 'zinc',
+        };
+    }
 }

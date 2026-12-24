@@ -153,6 +153,7 @@ test('UpdateGuardian updates directory fields, normalizes contacts, preserves pe
 
     // Updating name and occupation (with equivalent mobile/email formatting) keeps pending invitation intact.
     $nonContactResult = $action->handle($owner, $invitedGuardian, [
+        'expected_version' => $invitedGuardian->versionToken(),
         'name' => '  Anita S. Verma  ',
         'mobile' => '091234 56780',
         'email' => '  ANITA@EXAMPLE.COM  ',
@@ -168,6 +169,7 @@ test('UpdateGuardian updates directory fields, normalizes contacts, preserves pe
 
     // Updating directory mobile & email on linked guardian updates guardian only, leaving User login contacts untouched.
     $linkedResult = $action->handle($owner, $guardian, [
+        'expected_version' => $guardian->versionToken(),
         'name' => 'Ramesh K. Patel',
         'mobile' => '98765 43299',
         'email' => 'NEW.DIR@EXAMPLE.COM',
@@ -230,6 +232,7 @@ test('UpdateGuardian revokes open invitations in current school when mobile or e
 
     // Changing mobile revokes open invitation.
     $mobileChangedResult = $action->handle($ownerA, $father, [
+        'expected_version' => $father->versionToken(),
         'name' => $father->name,
         'mobile' => '9876543298',
         'email' => $father->email,
@@ -242,6 +245,7 @@ test('UpdateGuardian revokes open invitations in current school when mobile or e
 
     // Changing email (while keeping mobile identical) also revokes open invitation.
     $emailChangedResult = $action->handle($ownerA, $mother, [
+        'expected_version' => $mother->versionToken(),
         'name' => $mother->name,
         'mobile' => $mother->mobile,
         'email' => 'meena.new@example.com',
@@ -276,6 +280,7 @@ test('UpdateGuardian requires mobile when guardian is primary on any linked stud
 
     // Primary on student1: clearing mobile fails.
     expect(fn () => $action->handle($admin, $father, [
+        'expected_version' => $father->versionToken(),
         'name' => $father->name,
         'mobile' => '',
         'email' => $father->email,
@@ -283,6 +288,7 @@ test('UpdateGuardian requires mobile when guardian is primary on any linked stud
 
     // Non-primary on student1, but primary on sibling student2: clearing mobile still fails.
     expect(fn () => $action->handle($admin, $mother, [
+        'expected_version' => $mother->versionToken(),
         'name' => $mother->name,
         'mobile' => null,
         'email' => $mother->email,
@@ -290,6 +296,7 @@ test('UpdateGuardian requires mobile when guardian is primary on any linked stud
 
     // Invalid Indian mobile format rejected.
     expect(fn () => $action->handle($admin, $father, [
+        'expected_version' => $father->versionToken(),
         'name' => $father->name,
         'mobile' => '1234567890',
     ]))->toThrow(ValidationException::class);
@@ -298,6 +305,7 @@ test('UpdateGuardian requires mobile when guardian is primary on any linked stud
     StudentGuardian::query()->where('student_id', $student2->id)->where('guardian_id', $mother->id)->delete();
 
     $updatedMother = $action->handle($admin, $mother, [
+        'expected_version' => $mother->versionToken(),
         'name' => $mother->name,
         'mobile' => '',
         'email' => 'meena@example.com',
@@ -322,6 +330,7 @@ test('UpdateGuardian and UnlinkGuardianAccount enforce school isolation and Stud
 
     // Unauthorized roles in School A receive 403.
     expect(fn () => app(UpdateGuardian::class)->handle($actor, $guardianA, [
+        'expected_version' => $guardianA->versionToken(),
         'name' => 'Blocked Edit',
         'mobile' => '9876543210',
     ]))->toThrow(AuthorizationException::class);
@@ -331,6 +340,7 @@ test('UpdateGuardian and UnlinkGuardianAccount enforce school isolation and Stud
 
     // Cross-school guardian rejected with 404 even for Owner.
     expect(fn () => app(UpdateGuardian::class)->handle($ownerA, $foreignGuardian, [
+        'expected_version' => $foreignGuardian->versionToken(),
         'name' => 'Cross School',
         'mobile' => '9876543210',
     ]))->toThrow(ModelNotFoundException::class);

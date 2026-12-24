@@ -6,7 +6,6 @@ use App\Concerns\InteractsWithTenantActions;
 use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\User;
-use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
 
 class SuggestAdmissionNumber
@@ -32,7 +31,7 @@ class SuggestAdmissionNumber
                 ->value('admission_no');
 
         if (! is_string($baseAdmissionNo) || trim($baseAdmissionNo) === '') {
-            $year = $school->today()->format('Y') ?: IndianDate::today()->format('Y');
+            $year = $school->today()->format('Y');
 
             return $this->nextAvailableCandidate($school->id, "ADM-{$year}-", 1, 4);
         }

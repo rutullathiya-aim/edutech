@@ -3,6 +3,7 @@
 use App\Enums\GuardianRelationship;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
+use App\Livewire\Students\GuardianFormModal;
 use App\Livewire\Students\Show\Guardians as StudentsShowGuardians;
 use App\Livewire\Students\Show\Index as StudentsShow;
 use App\Models\AcademicYear;
@@ -206,7 +207,6 @@ test('teacher sees portal status badges only without action buttons and receives
     $teacherComponent = Livewire::actingAs($teacher)
         ->test(StudentsShowGuardians::class, ['student' => $seeded['student']]);
 
-    $teacherComponent->set('showEditGuardianModal', true)->assertSet('showEditGuardianModal', false);
     $teacherComponent->set('showUnlinkPortalModal', true)->assertSet('showUnlinkPortalModal', false);
     $teacherComponent->set('showActivationLinkModal', true)->assertSet('showActivationLinkModal', false);
 
@@ -246,13 +246,13 @@ test('teacher sees portal status badges only without action buttons and receives
         ->assertForbidden();
 
     Livewire::actingAs($teacher)
-        ->test(StudentsShowGuardians::class, ['student' => $seeded['student']])
-        ->call('openEditGuardianModal', $seeded['guardian']->id)
+        ->test(GuardianFormModal::class)
+        ->call('openEditModal', $seeded['student']->id, $seeded['guardian']->id)
         ->assertForbidden();
 
     Livewire::actingAs($teacher)
-        ->test(StudentsShowGuardians::class, ['student' => $seeded['student']])
-        ->call('saveEditedGuardian')
+        ->test(GuardianFormModal::class)
+        ->call('save')
         ->assertForbidden();
 
     // Even malformed ID probes return 403 rather than 404 oracle for Teacher.
@@ -601,23 +601,26 @@ test('admin edits guardian via modal, keeps linked user contacts intact, and rev
         'role' => SchoolRole::Parent,
     ]);
 
-    $component = Livewire::actingAs($admin)
-        ->test(StudentsShowGuardians::class, ['student' => $seeded['student']]);
+    $guardiansTab = Livewire::actingAs($admin)
+        ->test(StudentsShowGuardians::class, ['student' => $seeded['student']])
+        ->assertDontSee('Not enabled');
+
+    $guardianModal = Livewire::actingAs($admin)->test(GuardianFormModal::class);
 
     // Connected guardian shows portal notice, enforces primary mobile, and leaves User login untouched.
-    $component->call('openEditGuardianModal', $seeded['guardian']->id)
-        ->assertSet('showEditGuardianModal', true)
+    $guardianModal->call('openEditModal', $seeded['student']->id, $seeded['guardian']->id)
+        ->assertSet('showFormModal', true)
         ->assertSee('data-test="edit-guardian-portal-notice"', false)
-        ->set('edit_guardian_mobile', '')
-        ->call('saveEditedGuardian')
-        ->assertHasErrors(['edit_guardian_mobile'])
-        ->set('edit_guardian_name', 'New Father Name')
-        ->set('edit_guardian_mobile', '9876543299')
-        ->set('edit_guardian_email', 'new.dir@example.com')
-        ->set('edit_guardian_occupation', 'Architect')
-        ->call('saveEditedGuardian')
+        ->set('mobile', '')
+        ->call('save')
+        ->assertHasErrors(['mobile'])
+        ->set('name', 'New Father Name')
+        ->set('mobile', '9876543299')
+        ->set('email', 'new.dir@example.com')
+        ->set('occupation', 'Architect')
+        ->call('save')
         ->assertHasNoErrors()
-        ->assertSet('showEditGuardianModal', false);
+        ->assertSet('showFormModal', false);
 
     expect($seeded['guardian']->fresh()?->name)->toBe('New Father Name')
         ->and($seeded['guardian']->fresh()?->mobile)->toBe('+919876543299')
@@ -627,20 +630,23 @@ test('admin edits guardian via modal, keeps linked user contacts intact, and rev
         ->and($parentUser->fresh()?->mobile)->toBe('+919999000011');
 
     // Non-contact edit keeps mother's pending invitation alive.
-    $component->call('openEditGuardianModal', $mother->id)
+    $guardianModal->call('openEditModal', $seeded['student']->id, $mother->id)
         ->assertDontSee('data-test="edit-guardian-portal-notice"', false)
-        ->set('edit_guardian_name', 'Meena R. Patel')
-        ->set('edit_guardian_occupation', 'Professor')
-        ->call('saveEditedGuardian')
+        ->set('name', 'Meena R. Patel')
+        ->set('occupation', 'Professor')
+        ->call('save')
         ->assertHasNoErrors();
 
     expect($motherInvite->fresh()?->isPending())->toBeTrue();
 
-    // Changing mobile revokes mother's pending invitation automatically.
-    $component->call('openEditGuardianModal', $mother->id)
-        ->set('edit_guardian_mobile', '9876543288')
-        ->call('saveEditedGuardian')
+    // Changing mobile revokes mother's pending invitation, and the Guardians tab re-reads it on the changed event.
+    $guardianModal->call('openEditModal', $seeded['student']->id, $mother->id)
+        ->set('mobile', '9876543288')
+        ->call('save')
         ->assertHasNoErrors()
+        ->assertDispatched(GuardianFormModal::GUARDIAN_CHANGED_EVENT);
+
+    $guardiansTab->dispatch(GuardianFormModal::GUARDIAN_CHANGED_EVENT)
         ->assertSee('Not enabled');
 
     expect($motherInvite->fresh()?->isRevoked())->toBeTrue();
@@ -703,8 +709,8 @@ test('rejects cross-school, cross-student IDOR, staff invitations, malformed ULI
             ->assertNotFound();
 
         Livewire::actingAs($ownerA)
-            ->test(StudentsShowGuardians::class, ['student' => $seededA['student']])
-            ->call('openEditGuardianModal', $targetGuardianId)
+            ->test(GuardianFormModal::class)
+            ->call('openEditModal', $seededA['student']->id, $targetGuardianId)
             ->assertNotFound();
     }
 
@@ -731,7 +737,6 @@ test('rejects cross-school, cross-student IDOR, staff invitations, malformed ULI
 
     foreach ([
         ['studentId', $otherStudentInA->id],
-        ['editingGuardianId', $otherGuardianInA->id],
         ['unlinkingGuardianId', $otherGuardianInA->id],
         ['generatedActivationUrl', 'https://evil.example/invitations/fake'],
     ] as [$property, $value]) {

@@ -5,7 +5,6 @@ namespace App\Livewire\Forms;
 use App\Concerns\AppliesActionValidation;
 use App\Enums\Gender;
 use App\Models\Student;
-use App\Support\IndianDate;
 use Livewire\Form;
 
 /**
@@ -46,13 +45,13 @@ class StudentForm extends Form
     /** Student admission number. Not locked because bound with wire:model. */
     public mixed $admission_no = '';
 
-    /** Student admission date formatted as dd/mm/yyyy. Not locked because bound with wire:model. */
+    /** Student admission date as Y-m-d from the date picker. Not locked because bound with wire:model. */
     public mixed $admission_date = '';
 
     /** Student full name. Not locked because bound with wire:model. */
     public mixed $name = '';
 
-    /** Student date of birth formatted as dd/mm/yyyy. Not locked because bound with wire:model. */
+    /** Student date of birth as Y-m-d from the date picker. Not locked because bound with wire:model. */
     public mixed $date_of_birth = '';
 
     /** Student gender enum value. Not locked because bound with wire:model. */
@@ -103,11 +102,11 @@ class StudentForm extends Form
     /**
      * Prepare default values when admitting a new student.
      */
-    public function fillDefaults(?string $suggestedAdmissionNo = null, ?string $defaultAdmissionDate = null): void
+    public function fillDefaults(string $suggestedAdmissionNo, string $defaultAdmissionDate): void
     {
         $this->resetState();
-        $this->admission_no = $suggestedAdmissionNo ?? '';
-        $this->admission_date = $defaultAdmissionDate ?? IndianDate::today()->format('d/m/Y');
+        $this->admission_no = $suggestedAdmissionNo;
+        $this->admission_date = $defaultAdmissionDate;
     }
 
     /**
@@ -117,22 +116,22 @@ class StudentForm extends Form
     {
         $this->resetState();
         $this->admission_no = $student->admission_no;
-        $this->admission_date = IndianDate::format($student->admission_date);
+        $this->admission_date = $student->admission_date->toDateString();
         $this->name = $student->name;
-        $this->date_of_birth = IndianDate::format($student->date_of_birth);
+        $this->date_of_birth = $student->date_of_birth->toDateString();
         $this->gender = $student->gender->value;
         $this->nationality = $student->nationality;
         $this->mother_tongue = $student->mother_tongue ?? '';
-        $this->blood_group = $student->blood_group?->value ?? '';
+        $this->blood_group = $student->blood_group->value ?? '';
         $this->address_line = $student->address_line ?? '';
         $this->city = $student->city ?? '';
-        $this->state = $student->state?->value ?? '';
+        $this->state = $student->state->value ?? '';
         $this->pincode = $student->pincode ?? '';
         $this->previous_school = $student->previous_school ?? '';
         $this->previous_tc_no = $student->previous_tc_no ?? '';
 
         if ($includeSensitive) {
-            $this->social_category = $student->social_category?->value ?? '';
+            $this->social_category = $student->social_category->value ?? '';
             $this->religion = $student->religion ?? '';
             $this->apaar_id = $student->apaar_id ?? '';
             $this->pen = $student->pen ?? '';
@@ -145,17 +144,13 @@ class StudentForm extends Form
      *
      * @return array<string, mixed>
      */
-    public function profilePayload(
-        string $admissionDateDb,
-        string $dateOfBirthDb,
-        bool $includeSensitive,
-        ?string $expectedVersion = null,
-    ): array {
+    public function profilePayload(bool $includeSensitive, ?string $expectedVersion = null): array
+    {
         $payload = [
             'admission_no' => $this->admission_no,
-            'admission_date' => $admissionDateDb,
+            'admission_date' => $this->admission_date,
             'name' => $this->name,
-            'date_of_birth' => $dateOfBirthDb,
+            'date_of_birth' => $this->date_of_birth,
             'gender' => $this->gender,
             'nationality' => $this->nationality,
             'mother_tongue' => $this->mother_tongue,

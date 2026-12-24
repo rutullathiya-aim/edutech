@@ -845,7 +845,7 @@ test('ResolveRegister handles roll-number nulls-last ordering, admission/exit da
     $takeAttendance->handle($admin, $sectionA, $nov24, $nov24Statuses, 0);
 
     // Mid-day transfer on Nov 24: Aarav moves from 5-A to 5-B.
-    $changeSection->handle($admin, $rollTwo, $sectionB, 1);
+    $changeSection->handle($admin, $rollTwo, $sectionB, 1, $rollTwo->versionToken());
 
     // 5-A on Nov 24 STILL retains Aarav's saved record from that session.
     $sectionANov24AfterTransfer = $resolveRegister->handle($sectionA, $nov24);

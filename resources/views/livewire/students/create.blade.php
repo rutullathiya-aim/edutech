@@ -37,17 +37,15 @@
                     wire:model="form.admission_no"
                     :label="__('Admission number')"
                     required
-                    label:required="true"
                     :placeholder="__('e.g. SPS-0143')"
                     data-test="admit-admission-no"
                 />
 
-                <flux:input
+                <x-date-picker
                     wire:model="form.admission_date"
-                    :label="__('Admission date (dd/mm/yyyy)')"
+                    :label="__('Admission date')"
+                    :max="$this->school->today()->addYear()->toDateString()"
                     required
-                    label:required="true"
-                    :placeholder="__('dd/mm/yyyy')"
                     data-test="admit-admission-date"
                 />
 
@@ -56,22 +54,20 @@
                         wire:model="form.name"
                         :label="__('Full name (as per birth certificate)')"
                         required
-                        label:required="true"
                         :placeholder="__('e.g. Aarav Rajesh Sharma')"
                         data-test="admit-name"
                     />
                 </div>
 
-                <flux:input
+                <x-date-picker
                     wire:model="form.date_of_birth"
-                    :label="__('Date of birth (dd/mm/yyyy)')"
+                    :label="__('Date of birth')"
+                    :max="$this->school->today()->subDay()->toDateString()"
                     required
-                    label:required="true"
-                    :placeholder="__('dd/mm/yyyy')"
                     data-test="admit-dob"
                 />
 
-                <flux:select wire:model="form.gender" :label="__('Gender')" required label:required="true" data-test="admit-gender">
+                <flux:select wire:model="form.gender" :label="__('Gender')" required data-test="admit-gender">
                     @foreach (\App\Enums\Gender::cases() as $genderCase)
                         <flux:select.option :value="$genderCase->value">{{ $genderCase->label() }}</flux:select.option>
                     @endforeach
@@ -106,7 +102,7 @@
 
             <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                    <flux:select wire:model.live="academic_year_id" :label="__('Academic year')" required label:required="true" data-test="admit-year-select">
+                    <flux:select wire:model.live="academic_year_id" :label="__('Academic year')" required data-test="admit-year-select">
                         <flux:select.option value="">{{ __('Select academic year') }}</flux:select.option>
                         @foreach ($this->openAcademicYears as $year)
                             <flux:select.option :value="$year->id">
@@ -117,14 +113,14 @@
                     <flux:error name="enrolled_on" />
                 </div>
 
-                <flux:select wire:model.live="class_id" :label="__('Class')" required label:required="true" data-test="admit-class-select">
+                <flux:select wire:model.live="class_id" :label="__('Class')" required data-test="admit-class-select">
                     <flux:select.option value="">{{ __('Select class') }}</flux:select.option>
                     @foreach ($this->activeClasses as $schoolClass)
                         <flux:select.option :value="$schoolClass->id">{{ $schoolClass->name }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                <flux:select wire:model="section_id" :label="__('Section')" required label:required="true" data-test="admit-section-select">
+                <flux:select wire:model="section_id" :label="__('Section')" required data-test="admit-section-select">
                     <flux:select.option value="">{{ __('Select section') }}</flux:select.option>
                     @foreach ($this->sections as $section)
                         <flux:select.option :value="$section->id">{{ $section->name }}</flux:select.option>
@@ -212,7 +208,6 @@
                                 :label="__('Guardian name')"
                                 :disabled="$linkedId !== null"
                                 required
-                                label:required="true"
                                 data-test="guardian-name-{{ $index }}"
                             />
 
@@ -228,7 +223,6 @@
                                 wire:model="guardians.{{ $index }}.relationship"
                                 :label="__('Relationship')"
                                 required
-                                label:required="true"
                                 data-test="guardian-relationship-{{ $index }}"
                             >
                                 @foreach (\App\Enums\GuardianRelationship::cases() as $rel)
@@ -334,7 +328,6 @@
                     wire:model="consent_confirmed"
                     :label="__('Parent/guardian consent obtained')"
                     required
-                    label:required="true"
                     data-test="admit-consent-checkbox"
                 />
                 <flux:error name="consent_confirmed" />

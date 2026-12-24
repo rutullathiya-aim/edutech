@@ -1,6 +1,6 @@
 @php
     $orderedEnrollments = $this->student->enrollments
-        ->sortByDesc(static fn ($row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'));
+        ->sortByDesc(static fn (\App\Models\Enrollment $row): string => $row->recencySortKey());
 @endphp
 
 <flux:card data-test="history-tab-content">
@@ -24,15 +24,15 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <span>{{ $enrollment->academicYear->name }}</span>
                                 @if ($enrollment->academicYear->is_current)
-                                    <flux:badge color="green" size="sm">&#9679; {{ __('Current') }}</flux:badge>
+                                    <flux:badge color="green" size="sm"><span aria-hidden="true">&#9679;</span> {{ __('Current') }}</flux:badge>
                                 @endif
                             </div>
                         </flux:table.cell>
                         <flux:table.cell>{{ $enrollment->section->schoolClass->name }} - {{ $enrollment->section->name }}</flux:table.cell>
                         <flux:table.cell>{{ $enrollment->roll_number ?? '—' }}</flux:table.cell>
                         <flux:table.cell>
-                            <flux:badge size="sm" :color="$enrollment->isActive() ? 'green' : 'zinc'">
-                                &#9679; {{ $enrollment->status->label() }}
+                            <flux:badge size="sm" :color="$enrollment->status->badgeColor()">
+                                <span aria-hidden="true">&#9679;</span> {{ $enrollment->status->label() }}
                             </flux:badge>
                         </flux:table.cell>
                         <flux:table.cell>

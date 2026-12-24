@@ -3,6 +3,7 @@
 namespace App\Livewire\Students\Show;
 
 use App\Enums\StudentTab;
+use App\Livewire\Students\GuardianFormModal;
 use App\Models\Enrollment;
 use App\Models\FeeCharge;
 use App\Models\Guardian;
@@ -15,6 +16,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -32,6 +34,7 @@ use Livewire\Component;
  * @property-read list<StudentTab> $tabs
  */
 #[Title('Student profile')]
+#[On(GuardianFormModal::GUARDIAN_CHANGED_EVENT)]
 class Index extends Component
 {
     #[Locked]
@@ -42,13 +45,13 @@ class Index extends Component
     public string $activeTab = StudentTab::Profile->value;
 
     /**
-     * Re-authorize viewing access on every Livewire request once bound.
+     * Re-authorize viewing access on every Livewire request (403 before 404).
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
+        $this->authorize('viewAny', Student::class);
 
         if ($this->studentId !== '') {
             if (! Str::isUlid($this->studentId)) {
@@ -60,20 +63,24 @@ class Index extends Component
     }
 
     /**
-     * Authorize viewing the student record and store only the locked primary key on component state.
+     * Mount the profile shell for the requested student, aborting 404 for cross-school IDs.
+     *
+     * Accepts a Student|string union so Livewire skips implicit route-model binding; this lets
+     * us enforce viewAny (403) before the tenant-scoped lookup (404) for anti-enumeration ordering.
      */
-    public function mount(Student $student): void
+    public function mount(Student|string $student): void
     {
-        if ($student->school_id !== $this->school->id) {
+        $studentId = $student instanceof Student ? $student->id : trim($student);
+
+        if (! Str::isUlid($studentId)) {
             abort(404);
         }
 
-        $this->authorize('view', $student);
+        $this->studentId = $studentId;
+        $this->authorize('view', $this->student);
 
-        $this->studentId = $student->id;
-        unset($this->student);
-
-        $requestedTab = StudentTab::resolve(request()->query('tab', $this->activeTab));
+        // #[Url] has already copied ?tab= into activeTab (keeping the default for non-string values).
+        $requestedTab = StudentTab::resolve($this->activeTab);
         $actor = auth()->user();
         $this->activeTab = $actor instanceof User && $requestedTab->isVisibleTo($actor)
             ? $requestedTab->value
@@ -171,25 +178,7 @@ class Index extends Component
                     $query->withoutGlobalScope(SchoolScope::class)
                         ->where('school_id', $schoolId)
                         ->orderByDesc('is_primary')
-                        ->with([
-                            'guardian:id,school_id,name,mobile,email,occupation',
-                            'guardian.studentGuardians' => static function ($siblingLinkQuery) use ($schoolId): void {
-                                $siblingLinkQuery->withoutGlobalScope(SchoolScope::class)
-                                    ->where('school_id', $schoolId)
-                                    ->with([
-                                        'student:id,school_id,admission_no,name',
-                                        'student.enrollments' => static function ($siblingEnrollmentQuery) use ($schoolId): void {
-                                            $siblingEnrollmentQuery->withoutGlobalScope(SchoolScope::class)
-                                                ->where('school_id', $schoolId)
-                                                ->with([
-                                                    'academicYear:id,school_id,is_current,starts_on',
-                                                    'section:id,school_id,class_id,academic_year_id,name',
-                                                    'section.schoolClass:id,school_id,name',
-                                                ]);
-                                        },
-                                    ]);
-                            },
-                        ]);
+                        ->with('guardian:id,school_id,name,mobile');
                 },
             ])
             ->findOrFail($this->studentId);
@@ -202,7 +191,7 @@ class Index extends Component
     public function currentEnrollment(): ?Enrollment
     {
         return $this->student->enrollments
-            ->sortByDesc(static fn (Enrollment $row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))
+            ->sortByDesc(static fn (Enrollment $row): string => $row->recencySortKey())
             ->first();
     }
 

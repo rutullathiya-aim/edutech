@@ -15,7 +15,6 @@ use App\Models\School;
 use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
 use App\Models\User;
-use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
@@ -23,7 +22,6 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
-use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -85,13 +83,11 @@ class Import extends Component
 
     /**
      * Re-authorize student import access on every Livewire request.
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
-
         $this->authorize('import', Student::class);
     }
 
@@ -141,8 +137,6 @@ class Import extends Component
      */
     public function downloadTemplate(BuildImportTemplate $templateBuilder): StreamedResponse
     {
-        $this->authorize('import', Student::class);
-
         $yearId = is_string($this->academic_year_id) && Str::isUlid(trim($this->academic_year_id))
             ? trim($this->academic_year_id)
             : null;
@@ -155,7 +149,6 @@ class Import extends Component
      */
     public function dryRun(ParseStudentImportFile $parser, ValidateStudentImport $validator): void
     {
-        $this->authorize('import', Student::class);
         $this->resetDryRunState();
 
         [, , , , $result] = $this->validateAndInspectUpload($parser, $validator);
@@ -171,8 +164,6 @@ class Import extends Component
         ValidateStudentImport $validator,
         BuildImportErrorReport $errorReportBuilder,
     ): ?StreamedResponse {
-        $this->authorize('import', Student::class);
-
         [, , , $parsed, $result] = $this->validateAndInspectUpload($parser, $validator);
 
         $this->applyValidationResult($result);
@@ -192,8 +183,6 @@ class Import extends Component
         ValidateStudentImport $validator,
         ImportStudents $importer,
     ): void {
-        $this->authorize('import', Student::class);
-
         $actor = $this->actor();
         $confirmRateKey = ImportStudents::rateLimitKey($this->school->id);
 
@@ -253,22 +242,6 @@ class Import extends Component
             route('students.index', ['school' => $this->school->id]),
             navigate: true,
         );
-    }
-
-    /**
-     * Get open (non-closed) academic years for the current school.
-     *
-     * @return Collection<int, AcademicYear>
-     */
-    #[Computed]
-    public function openAcademicYears(): Collection
-    {
-        return AcademicYear::query()
-            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current', 'closed_at'])
-            ->whereNull('closed_at')
-            ->orderByDesc('is_current')
-            ->orderByDesc('starts_on')
-            ->get();
     }
 
     /**

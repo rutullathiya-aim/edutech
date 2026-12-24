@@ -4,10 +4,12 @@ use App\Actions\Students\AdmitStudent;
 use App\Actions\Students\AttachGuardian;
 use App\Actions\Students\ChangeSection;
 use App\Actions\Students\DetachGuardian;
+use App\Actions\Students\MarkStudentLeft;
 use App\Actions\Students\SetPrimaryGuardian;
 use App\Actions\Students\SuggestAdmissionNumber;
 use App\Actions\Students\UpdateStudent;
 use App\Enums\BloodGroup;
+use App\Enums\EnrollmentStatus;
 use App\Enums\Gender;
 use App\Enums\GuardianRelationship;
 use App\Enums\IndianState;
@@ -219,10 +221,10 @@ test('non-managing roles are forbidden from executing student, guardian, or enro
         true,
     ))->toThrow(AuthorizationException::class);
 
-    expect(fn () => (new UpdateStudent)->handle($actor, $student, validStudentPayload()))
+    expect(fn () => (new UpdateStudent)->handle($actor, $student, validStudentPayload(['expected_version' => $student->versionToken()])))
         ->toThrow(AuthorizationException::class);
 
-    expect(fn () => (new ChangeSection)->handle($actor, $enrollment, $sectionB))
+    expect(fn () => (new ChangeSection)->handle($actor, $enrollment, $sectionB, null, $enrollment->versionToken()))
         ->toThrow(AuthorizationException::class);
 
     expect(fn () => (new AttachGuardian)->handle($actor, $student, [
@@ -276,13 +278,13 @@ test('actions reject cross-school student, guardian, year, and section IDs', fun
     $enrollmentA = Enrollment::factory()->for($schoolA)->for($studentA)->forSection($sectionA)->create();
 
     // Update, ChangeSection, and guardian actions reject foreign records.
-    expect(fn () => (new UpdateStudent)->handle($ownerA, $studentB, validStudentPayload()))
+    expect(fn () => (new UpdateStudent)->handle($ownerA, $studentB, validStudentPayload(['expected_version' => $studentB->versionToken()])))
         ->toThrow(ModelNotFoundException::class);
 
-    expect(fn () => (new ChangeSection)->handle($ownerA, $enrollmentB, $sectionA))
+    expect(fn () => (new ChangeSection)->handle($ownerA, $enrollmentB, $sectionA, null, $enrollmentB->versionToken()))
         ->toThrow(ModelNotFoundException::class);
 
-    expect(fn () => (new ChangeSection)->handle($ownerA, $enrollmentA, $sectionB))
+    expect(fn () => (new ChangeSection)->handle($ownerA, $enrollmentA, $sectionB, null, $enrollmentA->versionToken()))
         ->toThrow(ModelNotFoundException::class);
 
     expect(fn () => (new AttachGuardian)->handle($ownerA, $studentB, [
@@ -354,6 +356,7 @@ test('admitting and updating students never leak sensitive field values into act
     );
 
     (new UpdateStudent)->handle($owner, $student, validStudentPayload([
+        'expected_version' => $student->versionToken(),
         'admission_no' => 'SEC-001',
         'name' => 'Aarav N. Sharma',
         'date_of_birth' => '2015-05-07',
@@ -746,24 +749,28 @@ test('change section updates enrollment in place within the same year and blocks
     $originalId = $enrollment->id;
 
     // Cross-year section change is rejected.
-    expect(fn () => (new ChangeSection)->handle($owner, $enrollment, $sectionOtherYear))
+    expect(fn () => (new ChangeSection)->handle($owner, $enrollment, $sectionOtherYear, null, $enrollment->versionToken()))
         ->toThrow(ValidationException::class);
 
     // Inactive class section is rejected.
-    expect(fn () => (new ChangeSection)->handle($owner, $enrollment, $inactiveSection))
+    expect(fn () => (new ChangeSection)->handle($owner, $enrollment, $inactiveSection, null, $enrollment->versionToken()))
         ->toThrow(ValidationException::class);
 
     // Same-year transfer keeps the exact enrollment ID.
-    $updated = (new ChangeSection)->handle($owner, $enrollment, $sectionB, 11);
+    $updated = (new ChangeSection)->handle($owner, $enrollment, $sectionB, 11, $enrollment->versionToken());
 
     expect($updated->id)->toBe($originalId)
         ->and($updated->section_id)->toBe($sectionB->id)
         ->and($updated->roll_number)->toBe(11)
         ->and(Enrollment::query()->count())->toBe(1);
 
+    // A version token read before the move is stale and rejected.
+    expect(fn () => (new ChangeSection)->handle($owner, $updated, $sectionA, null, $enrollment->versionToken()))
+        ->toThrow(ValidationException::class, 'This placement was updated in another session. Reload the page and try again.');
+
     // Closed year blocks section changes.
     $year1->forceFill(['is_current' => false, 'closed_at' => Carbon::now()])->save();
-    expect(fn () => (new ChangeSection)->handle($owner, $updated, $sectionA))
+    expect(fn () => (new ChangeSection)->handle($owner, $updated, $sectionA, null, $updated->versionToken()))
         ->toThrow(ValidationException::class);
 });
 
@@ -806,6 +813,7 @@ test('suggest admission number preserves prefix and zero padding, handles collis
 
     // UpdateStudent allows editing admission_no for typos and returns friendly collision suggestion.
     $updatedLatest = (new UpdateStudent)->handle($owner, $latest, validStudentPayload([
+        'expected_version' => $latest->versionToken(),
         'admission_no' => 'SPS-0199',
         'apaar_id' => null,
     ]));
@@ -911,6 +919,7 @@ test('update student preserves sensitive fields when actor holds students.manage
     $this->actingAs($clerk);
 
     $updated = (new UpdateStudent)->handle($clerk, $student, validStudentPayload([
+        'expected_version' => $student->versionToken(),
         'admission_no' => 'CLK-001',
         'admission_date' => '2026-04-01',
         'name' => 'Riya S. Nair',
@@ -989,7 +998,7 @@ test('admit student strips sensitive fields when actor holds students.manage wit
         ->and($stored?->aadhaar_last4)->toBeNull();
 });
 
-test('update student enforces expected_version optimistic concurrency when provided', function () {
+test('update student requires a version token and rejects stale tokens', function () {
     $school = School::factory()->create();
     $owner = createStudentActionActor($school, SchoolRole::Owner);
 
@@ -1002,6 +1011,12 @@ test('update student enforces expected_version optimistic concurrency when provi
     ]);
 
     $staleToken = $student->versionToken();
+
+    expect(fn () => (new UpdateStudent)->handle($owner, $student, validStudentPayload([
+        'admission_no' => 'VER-001',
+        'name' => 'Tokenless Save',
+        'apaar_id' => null,
+    ])))->toThrow(ValidationException::class, 'A valid version token is required to update this student.');
 
     (new UpdateStudent)->handle($owner, $student, validStudentPayload([
         'admission_no' => 'VER-001',
@@ -1019,3 +1034,33 @@ test('update student enforces expected_version optimistic concurrency when provi
 
     expect($student->fresh()?->name)->toBe('Concurrent Update');
 });
+
+test('mark student left refuses an enrollment that is no longer active', function (EnrollmentStatus $status) {
+    $school = School::factory()->create();
+    $owner = createStudentActionActor($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+    $this->actingAs($owner);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $schoolClass = SchoolClass::factory()->for($school)->create();
+    $section = Section::factory()->for($school)->for($year)->for($schoolClass)->create();
+    $student = Student::factory()->for($school)->create();
+    $enrollment = Enrollment::factory()->for($school)->for($student)->forSection($section)->create([
+        'status' => $status,
+        'enrolled_on' => '2026-04-01',
+    ]);
+
+    expect(fn () => app(MarkStudentLeft::class)->handle($owner, $enrollment, '2026-07-05'))
+        ->toThrow(ValidationException::class, 'This enrollment is no longer active. Reload the page to see its current status.');
+
+    expect($enrollment->fresh()?->status)->toBe($status)
+        ->and($enrollment->fresh()?->left_on)->toBeNull();
+})->with([
+    'Left' => [EnrollmentStatus::Left],
+    'Promoted' => [EnrollmentStatus::Promoted],
+]);

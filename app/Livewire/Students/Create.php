@@ -15,7 +15,6 @@ use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\User;
-use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
@@ -70,13 +69,11 @@ class Create extends Component
 
     /**
      * Re-authorize student admission access on every Livewire request.
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
-
         $this->authorize('create', Student::class);
     }
 
@@ -93,7 +90,7 @@ class Create extends Component
 
         $this->form->fillDefaults(
             suggestedAdmissionNo: $suggestAdmissionNumber->handle($actor) ?? '',
-            defaultAdmissionDate: $this->school->today()->format('d/m/Y'),
+            defaultAdmissionDate: $this->school->today()->toDateString(),
         );
 
         $openYears = $this->openAcademicYears;
@@ -216,8 +213,6 @@ class Create extends Component
      */
     public function linkSiblingGuardian(mixed $index, mixed $guardianId): void
     {
-        $this->authorize('create', Student::class);
-
         if (! is_int($index) || ! array_key_exists($index, $this->guardians)) {
             return;
         }
@@ -273,25 +268,17 @@ class Create extends Component
     }
 
     /**
-     * Validate UI dates, submit admission atomically through AdmitStudent, and redirect to the new profile.
+     * Submit admission atomically through AdmitStudent and redirect to the new profile.
      */
     public function save(AdmitStudent $admitStudent): void
     {
-        $this->authorize('create', Student::class);
-
         $actor = auth()->user();
 
         if (! $actor instanceof User) {
             abort(403);
         }
 
-        $this->resetValidation();
-        $this->form->resetValidation();
-
-        $admissionDate = $this->parseUiDateOrFail('form.admission_date', $this->form->admission_date);
-        $dateOfBirth = $this->parseUiDateOrFail('form.date_of_birth', $this->form->date_of_birth);
-
-        $studentPayload = $this->form->profilePayload($admissionDate, $dateOfBirth, $this->canViewSensitive);
+        $studentPayload = $this->form->profilePayload($this->canViewSensitive);
 
         $guardiansPayload = [];
 
@@ -307,28 +294,16 @@ class Create extends Component
             ];
         }
 
-        $academicYearId = is_string($this->academic_year_id) ? trim($this->academic_year_id) : '';
-        $selectedYear = $academicYearId !== '' && Str::isUlid($academicYearId)
-            ? AcademicYear::query()
-                ->withoutGlobalScope(SchoolScope::class)
-                ->where('school_id', $this->school->id)
-                ->find($academicYearId)
-            : null;
-        $enrolledOn = $selectedYear instanceof AcademicYear
-            ? $selectedYear->resolveEnrollmentDate($admissionDate)->toDateString()
-            : $admissionDate;
-
         try {
             $student = $admitStudent->handle(
                 $actor,
                 $studentPayload,
                 $guardiansPayload,
                 [
-                    'academic_year_id' => $academicYearId,
+                    'academic_year_id' => is_string($this->academic_year_id) ? trim($this->academic_year_id) : '',
                     'class_id' => is_string($this->class_id) ? trim($this->class_id) : '',
                     'section_id' => is_string($this->section_id) ? trim($this->section_id) : '',
                     'roll_number' => $this->roll_number,
-                    'enrolled_on' => $enrolledOn,
                 ],
                 (bool) filter_var($this->consent_confirmed, FILTER_VALIDATE_BOOLEAN),
             );
@@ -338,28 +313,12 @@ class Create extends Component
             return;
         }
 
-        Flux::toast(variant: 'success', text: __('Student admitted cleanly.'));
+        Flux::toast(variant: 'success', text: __('Student admitted.'));
 
         $this->redirect(
             route('students.show', ['school' => $this->school->id, 'student' => $student->id]),
             navigate: true,
         );
-    }
-
-    /**
-     * Get open (non-closed) academic years for enrollment placement with minimal columns.
-     *
-     * @return Collection<int, AcademicYear>
-     */
-    #[Computed]
-    public function openAcademicYears(): Collection
-    {
-        return AcademicYear::query()
-            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current', 'closed_at'])
-            ->whereNull('closed_at')
-            ->orderByDesc('is_current')
-            ->orderByDesc('starts_on')
-            ->get();
     }
 
     /**
@@ -422,7 +381,6 @@ class Create extends Component
     private function applyAdmitValidationException(ValidationException $exception): void
     {
         $this->resetValidation();
-        $this->form->resetValidation();
 
         foreach ($exception->errors() as $field => $messages) {
             $isProfileField = in_array($field, StudentForm::PROFILE_FIELDS, true);

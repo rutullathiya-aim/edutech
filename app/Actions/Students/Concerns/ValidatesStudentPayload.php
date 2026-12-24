@@ -89,10 +89,9 @@ trait ValidatesStudentPayload
     }
 
     /**
-     * Normalize enrollment placement fields for validation.
+     * Normalize enrollment placement fields for validation, leaving a missing enrollment date null for the caller to default.
      *
      * @param  EnrollmentPlacementInput  $enrollmentData
-     * @param  array<string, mixed>  $normalizedStudent
      * @return array{
      *     academic_year_id: string|null,
      *     section_id: string|null,
@@ -101,13 +100,13 @@ trait ValidatesStudentPayload
      *     enrolled_on: mixed,
      * }
      */
-    protected function normalizeEnrollmentInput(array $enrollmentData, array $normalizedStudent): array
+    protected function normalizeEnrollmentInput(array $enrollmentData): array
     {
         $academicYearId = $enrollmentData['academic_year_id'] ?? null;
         $sectionId = $enrollmentData['section_id'] ?? null;
         $classId = $enrollmentData['class_id'] ?? null;
         $rollNumber = $enrollmentData['roll_number'] ?? null;
-        $enrolledOn = $enrollmentData['enrolled_on'] ?? ($normalizedStudent['admission_date'] ?? null);
+        $enrolledOn = $enrollmentData['enrolled_on'] ?? null;
 
         if (is_string($rollNumber)) {
             $trimmedRoll = trim($rollNumber);

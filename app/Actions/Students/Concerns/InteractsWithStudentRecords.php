@@ -69,17 +69,19 @@ trait InteractsWithStudentRecords
     }
 
     /**
-     * Reject stale UI saves when another session already modified the student record.
+     * Require and verify the version token so callers cannot silently overwrite another session's student edits.
      *
      * @throws ValidationException
      */
     protected function ensureExpectedVersion(Student $lockedStudent, mixed $expectedVersion): void
     {
-        if ($expectedVersion === null || $expectedVersion === '') {
-            return;
+        if (! is_string($expectedVersion) || $expectedVersion === '') {
+            throw ValidationException::withMessages([
+                'student' => __('A valid version token is required to update this student.'),
+            ]);
         }
 
-        if (! is_string($expectedVersion) || ! hash_equals($lockedStudent->versionToken(), $expectedVersion)) {
+        if (! hash_equals($lockedStudent->versionToken(), $expectedVersion)) {
             throw ValidationException::withMessages([
                 'student' => __('This student record was updated in another session. Reload the page and try again.'),
             ]);

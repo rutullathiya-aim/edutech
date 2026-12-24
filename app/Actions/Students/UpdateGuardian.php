@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class UpdateGuardian
 {
@@ -23,6 +24,8 @@ class UpdateGuardian
 
     /**
      * Update a guardian's directory profile within the current school without mutating any linked user account.
+     *
+     * Requires the `expected_version` token read when the edit started, so concurrent edits are never silently overwritten.
      *
      * @param  array<string, mixed>  $input
      * @return array{guardian: Guardian, revoked_pending_invitation: bool}
@@ -52,6 +55,7 @@ class UpdateGuardian
                 ->firstOrFail();
 
             $this->authorizeLockedActor($actor, $lockedSchool->id, 'update', $lockedGuardian);
+            $this->ensureExpectedVersion($lockedGuardian, $input['expected_version'] ?? null);
 
             $isPrimaryOnAnyStudent = StudentGuardian::query()
                 ->withoutGlobalScope(SchoolScope::class)
@@ -95,5 +99,25 @@ class UpdateGuardian
                 'revoked_pending_invitation' => $revokedCount > 0,
             ];
         });
+    }
+
+    /**
+     * Require and verify the guardian version token so callers cannot silently overwrite concurrent edits.
+     *
+     * @throws ValidationException
+     */
+    private function ensureExpectedVersion(Guardian $lockedGuardian, mixed $expectedVersion): void
+    {
+        if (! is_string($expectedVersion) || $expectedVersion === '') {
+            throw ValidationException::withMessages([
+                'guardian' => __('A valid version token is required to update this guardian.'),
+            ]);
+        }
+
+        if (! hash_equals($lockedGuardian->versionToken(), $expectedVersion)) {
+            throw ValidationException::withMessages([
+                'guardian' => __('This guardian was updated in another session. Reopen the form and try again.'),
+            ]);
+        }
     }
 }

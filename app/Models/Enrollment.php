@@ -193,6 +193,31 @@ class Enrollment extends Model
     }
 
     /**
+     * Build a deterministic optimistic-concurrency version token for this enrollment's placement.
+     */
+    public function versionToken(): string
+    {
+        return hash('sha256', implode('|', [
+            (string) ($this->getKey() ?? ''),
+            (string) $this->school_id,
+            $this->section_id,
+            (string) ($this->roll_number ?? ''),
+            $this->status->value,
+            $this->updated_at?->format('U.u') ?? '',
+        ]));
+    }
+
+    /**
+     * Sort key placing the current academic year first, then newer years, for picking a student's latest enrollment.
+     *
+     * Requires the academicYear relation with is_current and starts_on loaded.
+     */
+    public function recencySortKey(): string
+    {
+        return ($this->academicYear->is_current ? '1' : '0').$this->academicYear->starts_on->format('Y-m-d');
+    }
+
+    /**
      * Determine whether this enrollment is active.
      */
     public function isActive(): bool

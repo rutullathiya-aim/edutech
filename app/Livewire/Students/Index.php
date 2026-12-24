@@ -10,7 +10,6 @@ use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Models\Student;
 use App\Queries\StudentDirectoryQuery;
-use App\Tenant\CurrentSchool;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -18,6 +17,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 
@@ -26,7 +26,6 @@ use Livewire\WithPagination;
  * @property-read AcademicYear|null $currentAcademicYear
  * @property-read bool $canCreate
  * @property-read bool $canImport
- * @property-read bool $canManage
  * @property-read Collection<int, AcademicYear> $academicYears
  * @property-read Collection<int, SchoolClass> $classes
  * @property-read Collection<int, Section> $sections
@@ -45,34 +44,47 @@ class Index extends Component
 
     private const int MAX_SEARCH_LENGTH = 100;
 
+    /** Year filter value that lists students from every academic year. */
+    public const string ALL_YEARS = 'all';
+
+    /** Academic year ULID, ALL_YEARS, or '' until mount applies the default year. */
+    #[Url(as: 'year', except: '')]
     public mixed $academic_year_id = '';
 
+    #[Url(as: 'class', except: '')]
     public mixed $class_id = '';
 
+    #[Url(as: 'section', except: '')]
     public mixed $section_id = '';
 
+    #[Url(except: '')]
     public mixed $status = '';
 
+    #[Url(except: '')]
     public mixed $search = '';
 
     /**
      * Re-authorize students directory access on every Livewire request.
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
-
         $this->authorize('viewAny', Student::class);
     }
 
     /**
-     * Default academic year filter on first mount.
+     * Normalize filters copied from the URL, defaulting the year filter to the current academic year.
      */
     public function mount(): void
     {
-        $this->academic_year_id = $this->defaultAcademicYearId();
+        $this->academic_year_id = $this->normalizedYearFilter();
+        $this->class_id = $this->normalizedUlid($this->class_id) ?? '';
+        $this->section_id = $this->normalizedUlid($this->section_id) ?? '';
+        $status = $this->normalizedStatusFilter();
+        $this->status = $status instanceof StudentStatus ? $status->value : '';
+        $this->search = $this->clampSearch($this->search);
+        $this->showLastPageWhenCurrentPageIsEmpty();
     }
 
     /**
@@ -80,7 +92,7 @@ class Index extends Component
      */
     public function updatedAcademicYearId(): void
     {
-        $this->academic_year_id = $this->normalizedUlid($this->academic_year_id) ?? '';
+        $this->academic_year_id = $this->normalizedYearFilter();
         $this->section_id = '';
         $this->resetPage();
         $this->clearFilterCaches();
@@ -112,7 +124,8 @@ class Index extends Component
      */
     public function updatedStatus(): void
     {
-        $this->status = $this->normalizedStatusFilter()?->value ?? '';
+        $status = $this->normalizedStatusFilter();
+        $this->status = $status instanceof StudentStatus ? $status->value : '';
         $this->resetPage();
         $this->clearFilterCaches();
     }
@@ -163,15 +176,6 @@ class Index extends Component
     public function canImport(): bool
     {
         return auth()->user()?->can('import', Student::class) ?? false;
-    }
-
-    /**
-     * Determine whether the signed-in user may manage students (backwards-compatible alias for directory view).
-     */
-    #[Computed]
-    public function canManage(): bool
-    {
-        return $this->canCreate;
     }
 
     /**
@@ -239,13 +243,11 @@ class Index extends Component
     #[Computed]
     public function hasActiveFilters(): bool
     {
-        $yearId = $this->normalizedUlid($this->academic_year_id) ?? '';
-
         return $this->hasSearchFilter
             || $this->normalizedUlid($this->class_id) !== null
             || $this->normalizedUlid($this->section_id) !== null
             || $this->normalizedStatusFilter() instanceof StudentStatus
-            || $yearId !== $this->defaultAcademicYearId();
+            || $this->academic_year_id !== $this->defaultAcademicYearId();
     }
 
     /**
@@ -276,7 +278,6 @@ class Index extends Component
             statusFilter: $this->normalizedStatusFilter(),
             page: (int) $this->getPage(),
             perPage: self::PER_PAGE,
-            onPageClamped: fn (int $clampedPage): mixed => $this->setPage($clampedPage),
         );
     }
 
@@ -299,6 +300,35 @@ class Index extends Component
             $this->hasSearchFilter,
             $this->hasActiveFilters,
         );
+    }
+
+    /**
+     * Move to the last page when the current page has no rows, e.g. after a URL page beyond the filtered results.
+     */
+    private function showLastPageWhenCurrentPageIsEmpty(): void
+    {
+        $students = $this->students;
+
+        if ($students->isEmpty() && $students->currentPage() > 1) {
+            $this->setPage($students->lastPage());
+            $this->clearFilterCaches();
+        }
+    }
+
+    /**
+     * Resolve the year filter to ALL_YEARS or a school year ULID, falling back to the default year for anything else.
+     */
+    private function normalizedYearFilter(): string
+    {
+        if ($this->academic_year_id === self::ALL_YEARS) {
+            return self::ALL_YEARS;
+        }
+
+        $yearId = $this->normalizedUlid($this->academic_year_id);
+
+        return $yearId !== null && $this->academicYears->contains('id', $yearId)
+            ? $yearId
+            : $this->defaultAcademicYearId();
     }
 
     /**

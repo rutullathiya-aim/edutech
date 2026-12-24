@@ -7,14 +7,13 @@ use App\Actions\Guardians\RegenerateGuardianActivationLink;
 use App\Actions\Guardians\ResendGuardianInvitation;
 use App\Actions\Guardians\RevokeGuardianInvitation;
 use App\Actions\Guardians\UnlinkGuardianAccount;
-use App\Actions\Students\UpdateGuardian;
 use App\Enums\SchoolRole;
+use App\Livewire\Students\GuardianFormModal;
 use App\Models\Guardian;
 use App\Models\Invitation;
 use App\Models\School;
 use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
-use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Support\EmailMasker;
 use App\Support\IndianDate;
@@ -27,6 +26,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
@@ -40,15 +40,6 @@ class Guardians extends Component
 {
     #[Locked]
     public string $studentId = '';
-
-    #[Locked]
-    public ?string $editingGuardianId = null;
-
-    #[Locked]
-    public bool $editingGuardianHasPortalAccount = false;
-
-    #[Locked]
-    public bool $editingGuardianIsPrimary = false;
 
     #[Locked]
     public ?string $unlinkingGuardianId = null;
@@ -77,30 +68,18 @@ class Guardians extends Component
     #[Locked]
     public bool $activationLinkIsRecovery = false;
 
-    public mixed $edit_guardian_name = '';
-
-    public mixed $edit_guardian_mobile = '';
-
-    public mixed $edit_guardian_email = '';
-
-    public mixed $edit_guardian_occupation = '';
-
-    public bool $showEditGuardianModal = false;
-
     public bool $showUnlinkPortalModal = false;
 
     public bool $showActivationLinkModal = false;
 
-    private ?Student $resolvedStudent = null;
-
     /**
-     * Re-authorize viewing access on every Livewire request once bound.
+     * Re-authorize viewing access on every Livewire request once bound (403 before 404).
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
+        $this->authorize('viewAny', Student::class);
 
         if ($this->studentId !== '') {
             if (! Str::isUlid($this->studentId)) {
@@ -112,7 +91,7 @@ class Guardians extends Component
     }
 
     /**
-     * Mount the guardians tab, reusing a passed Student only when portal relations and counts are already loaded.
+     * Mount the guardians tab for the student the parent page already authorized; the tab always loads its own portal data.
      */
     public function mount(Student $student): void
     {
@@ -123,22 +102,15 @@ class Guardians extends Component
         $this->authorize('view', $student);
 
         $this->studentId = $student->id;
-
-        if ($this->hasLoadedPortalRelations($student)) {
-            $this->resolvedStudent = $student;
-        }
-
-        unset($this->student);
     }
 
     /**
-     * Clear edit-guardian modal state when closed or block unauthorized client opens.
+     * Re-read guardians after the shared guardian modal saved or found them changed elsewhere.
      */
-    public function updatedShowEditGuardianModal(mixed $value): void
+    #[On(GuardianFormModal::GUARDIAN_CHANGED_EVENT)]
+    public function refreshGuardians(): void
     {
-        if ($value !== true || ! $this->canManage || $this->editingGuardianId === null) {
-            $this->resetEditGuardianModal();
-        }
+        $this->clearComputedCaches();
     }
 
     /**
@@ -347,103 +319,6 @@ class Guardians extends Component
     }
 
     /**
-     * Open the modal to edit a linked guardian's school directory contact details.
-     */
-    public function openEditGuardianModal(mixed $guardianId): void
-    {
-        $actor = $this->authorizeAndPrepareMutation();
-
-        $guardian = $this->findStudentGuardianOrFail($guardianId);
-        Gate::forUser($actor)->authorize('update', $guardian);
-
-        $this->resetEditGuardianModal();
-        $this->editingGuardianId = $guardian->id;
-        $this->editingGuardianHasPortalAccount = $guardian->user_id !== null;
-        $this->editingGuardianIsPrimary = StudentGuardian::query()
-            ->withoutGlobalScope(SchoolScope::class)
-            ->where('school_id', $this->school->id)
-            ->where('guardian_id', $guardian->id)
-            ->where('is_primary', true)
-            ->exists();
-        $this->edit_guardian_name = $guardian->name;
-        $this->edit_guardian_mobile = $guardian->mobile ?? '';
-        $this->edit_guardian_email = $guardian->email ?? '';
-        $this->edit_guardian_occupation = $guardian->occupation ?? '';
-        $this->showEditGuardianModal = true;
-    }
-
-    /**
-     * Save directory edits for the locked guardian target via UpdateGuardian.
-     */
-    public function saveEditedGuardian(UpdateGuardian $updateGuardian): void
-    {
-        $actor = $this->authorizeAndPrepareMutation();
-
-        if ($this->editingGuardianId === null) {
-            return;
-        }
-
-        $guardian = $this->findStudentGuardianOrFail($this->editingGuardianId);
-        Gate::forUser($actor)->authorize('update', $guardian);
-
-        try {
-            $result = $updateGuardian->handle($actor, $guardian, [
-                'name' => $this->edit_guardian_name,
-                'mobile' => $this->edit_guardian_mobile,
-                'email' => $this->edit_guardian_email,
-                'occupation' => $this->edit_guardian_occupation,
-            ]);
-        } catch (ValidationException $exception) {
-            $mapped = [];
-
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'name' => 'edit_guardian_name',
-                    'mobile' => 'edit_guardian_mobile',
-                    'email' => 'edit_guardian_email',
-                    'occupation' => 'edit_guardian_occupation',
-                    default => $key,
-                };
-                $mapped[$targetKey] = $messages;
-            }
-
-            throw ValidationException::withMessages($mapped);
-        }
-
-        $this->resetEditGuardianModal();
-        $this->clearComputedCaches();
-
-        if ($result['revoked_pending_invitation']) {
-            Flux::toast(
-                variant: 'warning',
-                text: __('Guardian updated. Their pending portal invitation was revoked because contact details changed.'),
-            );
-
-            return;
-        }
-
-        Flux::toast(variant: 'success', text: __('Guardian updated.'));
-    }
-
-    /**
-     * Reset the edit-guardian modal inputs and validation state cleanly.
-     */
-    public function resetEditGuardianModal(): void
-    {
-        $this->reset([
-            'showEditGuardianModal',
-            'editingGuardianId',
-            'editingGuardianHasPortalAccount',
-            'editingGuardianIsPrimary',
-            'edit_guardian_name',
-            'edit_guardian_mobile',
-            'edit_guardian_email',
-            'edit_guardian_occupation',
-        ]);
-        $this->resetValidation();
-    }
-
-    /**
      * Reset the unlink-portal confirmation modal state cleanly.
      */
     public function resetUnlinkPortalModal(): void
@@ -497,13 +372,9 @@ class Guardians extends Component
     #[Computed]
     public function student(): Student
     {
-        if ($this->resolvedStudent instanceof Student && $this->resolvedStudent->id === $this->studentId) {
-            return $this->resolvedStudent;
-        }
-
         $schoolId = $this->school->id;
 
-        return $this->resolvedStudent = Student::query()
+        return Student::query()
             ->withoutGlobalScope(SchoolScope::class)
             ->where('school_id', $schoolId)
             ->select(['id', 'school_id', 'name', 'admission_no', 'status'])
@@ -572,7 +443,7 @@ class Guardians extends Component
     /**
      * Format a user's login contact safely with masking for UI display.
      */
-    public function maskedUserContact(?User $user): string
+    private function maskedUserContact(?User $user): string
     {
         if (! $user instanceof User) {
             return '***';
@@ -623,34 +494,6 @@ class Guardians extends Component
         $this->resetActivationLinkModal();
 
         return $actor;
-    }
-
-    /**
-     * Verify whether a preloaded Student already has every portal relation and attribute needed by this tab.
-     */
-    private function hasLoadedPortalRelations(Student $student): bool
-    {
-        if (! $student->relationLoaded('studentGuardians')) {
-            return false;
-        }
-
-        foreach ($student->studentGuardians as $link) {
-            if (! $link->relationLoaded('guardian')) {
-                return false;
-            }
-
-            $guardian = $link->guardian;
-
-            if (! array_key_exists('user_id', $guardian->getAttributes())
-                || ! array_key_exists('school_students_count', $guardian->getAttributes())
-                || ! $guardian->relationLoaded('user')
-                || ! $guardian->relationLoaded('invitations')
-                || ! $guardian->relationLoaded('studentGuardians')) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**
@@ -763,7 +606,6 @@ class Guardians extends Component
      */
     private function clearComputedCaches(): void
     {
-        $this->resolvedStudent = null;
         unset($this->student, $this->canManage);
     }
 }

@@ -36,7 +36,6 @@
                     wire:model.live="academic_year_id"
                     :label="__('1. Target academic year')"
                     required
-                    label:required="true"
                     data-test="import-academic-year"
                 >
                     <flux:select.option value="">{{ __('Select open academic year') }}</flux:select.option>
@@ -74,7 +73,6 @@
                 wire:model="file"
                 accept=".xlsx,.csv"
                 :label="__('Spreadsheet file (.xlsx or .csv, max 5 MB)')"
-                label:required="true"
                 data-test="import-file-input"
             />
 
@@ -170,7 +168,6 @@
                     <flux:checkbox
                         wire:model="consent_confirmed"
                         :label="__('I confirm parental or guardian consent has been obtained and documented for all students in this upload.')"
-                        label:required="true"
                         data-test="import-consent-checkbox"
                     />
                     <flux:error name="consent_confirmed" />

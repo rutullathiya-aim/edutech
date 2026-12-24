@@ -34,13 +34,11 @@ class Profile extends Component
 
     /**
      * Re-authorize viewing access on every Livewire request once bound.
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
-
         if ($this->studentId !== '') {
             if (! Str::isUlid($this->studentId)) {
                 abort(404);
@@ -177,7 +175,7 @@ class Profile extends Component
 
         /** @var Enrollment|null $targetEnrollment */
         $targetEnrollment = $this->student->enrollments
-            ->sortByDesc(static fn (Enrollment $row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))
+            ->sortByDesc(static fn (Enrollment $row): string => $row->recencySortKey())
             ->first();
 
         if (! $targetEnrollment instanceof Enrollment) {

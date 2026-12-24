@@ -21,12 +21,15 @@ class ChangeSection
 
     /**
      * Move an existing enrollment to another section within the same academic year in place.
+     *
+     * Requires the enrollment version token read when the edit started, so concurrent moves are never silently overwritten.
      */
     public function handle(
         User $actor,
         Enrollment $enrollment,
         Section $section,
-        ?int $rollNumber = null,
+        ?int $rollNumber,
+        string $expectedVersion,
     ): Enrollment {
         $school = CurrentSchool::getOrFail();
 
@@ -41,7 +44,7 @@ class ChangeSection
         $this->authorizeForSchool($actor, $school->id, 'update', $enrollment);
 
         try {
-            return $this->transactionWithBackoff(function () use ($actor, $school, $enrollment, $section, $rollNumber): Enrollment {
+            return $this->transactionWithBackoff(function () use ($actor, $school, $enrollment, $section, $rollNumber, $expectedVersion): Enrollment {
                 $lockedSchool = $this->lockSchool($school->id);
 
                 $lockedAcademicYear = AcademicYear::query()
@@ -60,6 +63,12 @@ class ChangeSection
                     ->firstOrFail();
 
                 $this->authorizeLockedActor($actor, $lockedSchool->id, 'update', $lockedEnrollment);
+
+                if ($expectedVersion === '' || ! hash_equals($lockedEnrollment->versionToken(), $expectedVersion)) {
+                    throw ValidationException::withMessages([
+                        'enrollment' => __('This placement was updated in another session. Reload the page and try again.'),
+                    ]);
+                }
 
                 if (! $lockedEnrollment->isActive()) {
                     throw ValidationException::withMessages([

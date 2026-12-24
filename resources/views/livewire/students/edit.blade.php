@@ -3,6 +3,9 @@
         $student = $this->student;
         $enrollment = $this->activeEnrollment;
         $links = $student->studentGuardians;
+        $profileErrors = collect($errors->getMessages())
+            ->filter(static fn (array $messages, string $key): bool => str_starts_with($key, 'form.'))
+            ->flatten();
     @endphp
 
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -21,12 +24,12 @@
     </div>
 
     {{-- Section A: Profile --}}
-    @if ($errors->any())
+    @if ($profileErrors->isNotEmpty())
         <flux:callout variant="danger" icon="exclamation-triangle" data-test="form-error-summary">
             <flux:callout.heading>{{ __('Please fix the following errors before saving.') }}</flux:callout.heading>
             <flux:callout.text>
                 <ul class="mt-1 list-disc space-y-0.5 ps-5 text-sm">
-                    @foreach ($errors->all() as $message)
+                    @foreach ($profileErrors as $message)
                         <li>{{ $message }}</li>
                     @endforeach
                 </ul>
@@ -39,16 +42,16 @@
             <flux:heading size="lg">{{ __('Profile details') }}</flux:heading>
 
             <div class="grid gap-4 sm:grid-cols-2">
-                <flux:input wire:model="form.admission_no" :label="__('Admission number')" required label:required="true" data-test="edit-admission-no" />
-                <flux:input wire:model="form.admission_date" :label="__('Admission date (dd/mm/yyyy)')" required label:required="true" data-test="edit-admission-date" />
+                <flux:input wire:model="form.admission_no" :label="__('Admission number')" required data-test="edit-admission-no" />
+                <x-date-picker wire:model="form.admission_date" :label="__('Admission date')" :max="$this->school->today()->addYear()->toDateString()" required data-test="edit-admission-date" />
 
                 <div class="sm:col-span-2">
-                    <flux:input wire:model="form.name" :label="__('Full name')" required label:required="true" data-test="edit-name" />
+                    <flux:input wire:model="form.name" :label="__('Full name')" required data-test="edit-name" />
                 </div>
 
-                <flux:input wire:model="form.date_of_birth" :label="__('Date of birth (dd/mm/yyyy)')" required label:required="true" data-test="edit-dob" />
+                <x-date-picker wire:model="form.date_of_birth" :label="__('Date of birth')" :max="$this->school->today()->subDay()->toDateString()" required data-test="edit-dob" />
 
-                <flux:select wire:model="form.gender" :label="__('Gender')" required label:required="true" data-test="edit-gender">
+                <flux:select wire:model="form.gender" :label="__('Gender')" required data-test="edit-gender">
                     @foreach (\App\Enums\Gender::cases() as $genderCase)
                         <flux:select.option :value="$genderCase->value">{{ $genderCase->label() }}</flux:select.option>
                     @endforeach
@@ -105,7 +108,7 @@
             <flux:error name="form.student" />
 
             <div class="flex justify-end pt-2">
-                <flux:button type="submit" variant="primary" data-test="save-profile-button">
+                <flux:button type="submit" variant="primary" :loading="true" data-test="save-profile-button">
                     {{ __('Save profile') }}
                 </flux:button>
             </div>
@@ -131,14 +134,14 @@
                 </flux:text>
 
                 <div class="grid gap-4 sm:grid-cols-3">
-                    <flux:select wire:model.live="class_id" :label="__('Class')" required label:required="true" data-test="edit-section-class">
+                    <flux:select wire:model.live="class_id" :label="__('Class')" required data-test="edit-section-class">
                         <flux:select.option value="">{{ __('Select class') }}</flux:select.option>
                         @foreach ($this->activeClasses as $schoolClass)
                             <flux:select.option :value="$schoolClass->id">{{ $schoolClass->name }}</flux:select.option>
                         @endforeach
                     </flux:select>
 
-                    <flux:select wire:model="section_id" :label="__('Section')" required label:required="true" data-test="edit-section-select">
+                    <flux:select wire:model="section_id" :label="__('Section')" required data-test="edit-section-select">
                         <flux:select.option value="">{{ __('Select section') }}</flux:select.option>
                         @foreach ($this->sections as $section)
                             <flux:select.option :value="$section->id">{{ $section->name }}</flux:select.option>
@@ -149,7 +152,7 @@
                 </div>
 
                 <div class="flex justify-end">
-                    <flux:button type="submit" variant="outline" data-test="save-section-button">
+                    <flux:button type="submit" variant="outline" :loading="true" data-test="save-section-button">
                         {{ __('Update section') }}
                     </flux:button>
                 </div>
@@ -166,6 +169,7 @@
                 @php
                     $guardian = $link->guardian;
                     $detachWarning = $links->count() > 1 ? $this->guardianDetachWarning($guardian) : null;
+                    $guardianTarget = ['studentId' => $student->id, 'guardianId' => $guardian->id];
                 @endphp
                 <div
                     wire:key="edit-guardian-link-{{ $link->id }}"
@@ -202,7 +206,7 @@
                         <flux:button
                             size="sm"
                             variant="outline"
-                            wire:click="openEditGuardianModal({{ \Illuminate\Support\Js::from($guardian->id) }})"
+                            wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\GuardianFormModal::OPEN_EDIT_EVENT) }}, {{ \Illuminate\Support\Js::from($guardianTarget) }})"
                             data-test="edit-guardian-{{ $guardian->id }}"
                         >
                             {{ __('Edit') }}
@@ -224,7 +228,7 @@
                                 <flux:button
                                     size="sm"
                                     variant="danger"
-                                    wire:click="openDetachPrimaryModal({{ \Illuminate\Support\Js::from($guardian->id) }})"
+                                    wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\RemovePrimaryGuardianModal::OPEN_EVENT) }}, {{ \Illuminate\Support\Js::from($guardianTarget) }})"
                                     data-test="detach-primary-{{ $guardian->id }}"
                                 >
                                     {{ __('Remove') }}
@@ -265,10 +269,10 @@
                 @endif
 
                 <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <flux:input wire:model="new_guardian_name" :label="__('Name')" :disabled="$linkedGuardianId !== null" required label:required="true" data-test="attach-guardian-name" />
+                    <flux:input wire:model="new_guardian_name" :label="__('Name')" :disabled="$linkedGuardianId !== null" required data-test="attach-guardian-name" />
                     <flux:input wire:model.live.debounce.300ms="new_guardian_mobile" :label="__('Mobile number')" :disabled="$linkedGuardianId !== null" data-test="attach-guardian-mobile" />
 
-                    <flux:select wire:model="new_guardian_relationship" :label="__('Relationship')" required label:required="true" data-test="attach-guardian-relationship">
+                    <flux:select wire:model="new_guardian_relationship" :label="__('Relationship')" required data-test="attach-guardian-relationship">
                         @foreach (\App\Enums\GuardianRelationship::cases() as $rel)
                             <flux:select.option :value="$rel->value">{{ $rel->label() }}</flux:select.option>
                         @endforeach
@@ -304,7 +308,7 @@
                 @endif
 
                 <div class="flex justify-end">
-                    <flux:button type="submit" variant="outline" data-test="attach-guardian-submit">
+                    <flux:button type="submit" variant="outline" :loading="true" data-test="attach-guardian-submit">
                         {{ __('Add guardian') }}
                     </flux:button>
                 </div>
@@ -335,123 +339,52 @@
                 </flux:text>
             </div>
 
-            <form wire:submit="markStudentLeft" class="flex flex-wrap items-end gap-4">
-                <flux:field class="min-w-48">
-                    <flux:label>{{ __('Leaving date') }}</flux:label>
-                    <x-date-picker wire:model="leaveDate" data-test="leave-date-input" />
-                    <flux:error name="leaveDate" />
-                    <flux:error name="academic_year_id" />
-                </flux:field>
+            <div class="flex flex-wrap items-end gap-4">
+                <x-date-picker
+                    wire:model="leaveDate"
+                    :label="__('Leaving date')"
+                    required
+                    class="min-w-48"
+                    data-test="leave-date-input"
+                />
 
-                <flux:button
-                    type="submit"
-                    variant="danger"
-                    wire:confirm="{{ __('Mark this student as left from the selected date?') }}"
-                    data-test="mark-student-left-button"
-                >
-                    {{ __('Mark as left') }}
-                </flux:button>
-            </form>
+                <flux:modal.trigger name="mark-student-left-modal">
+                    <flux:button type="button" variant="danger" data-test="mark-student-left-button">
+                        {{ __('Mark as left') }}
+                    </flux:button>
+                </flux:modal.trigger>
+            </div>
         </flux:card>
-    @endif
 
-    @if ($this->canManage)
-        <flux:modal name="detach-primary-guardian-modal" wire:model="showDetachPrimaryModal" @close="resetDetachModal" class="w-full max-w-md">
-            @if ($showDetachPrimaryModal)
-                <form wire:submit="confirmDetachPrimary" class="space-y-5">
-                    <div>
-                        <flux:heading size="lg">{{ __('Choose a new primary guardian') }}</flux:heading>
-                        <flux:subheading>{{ __('Select which remaining guardian (with a mobile number) should become the primary contact before removing this link.') }}</flux:subheading>
-                    </div>
+        <flux:modal name="mark-student-left-modal" class="w-full max-w-md" data-test="mark-student-left-modal">
+            <div class="space-y-5">
+                <div>
+                    <flux:heading size="lg">{{ __('Mark student as left?') }}</flux:heading>
+                    <flux:text class="mt-2">
+                        {{ __(':name will be marked as left from the selected leaving date. This cannot be undone from this page.', ['name' => $student->name]) }}
+                    </flux:text>
+                </div>
 
-                    @if ($detachingPrimaryWarning = $this->detachingPrimaryGuardianDetachWarning())
-                        <flux:callout variant="warning" icon="exclamation-triangle" data-test="detach-primary-portal-warning">
-                            <flux:callout.text>{{ $detachingPrimaryWarning }}</flux:callout.text>
-                        </flux:callout>
-                    @endif
-
-                    <flux:select wire:model="replacementPrimaryGuardianId" :label="__('New primary guardian')" required label:required="true">
-                        <flux:select.option value="">{{ __('Select guardian') }}</flux:select.option>
-                        @foreach ($links as $candidateLink)
-                            @if ($candidateLink->guardian_id !== $detachingPrimaryGuardianId && $candidateLink->guardian->mobile !== null)
-                                <flux:select.option :value="$candidateLink->guardian_id" wire:key="detach-candidate-{{ $candidateLink->guardian_id }}">
-                                    {{ $candidateLink->guardian->name }} ({{ $candidateLink->guardian->mobile }})
-                                </flux:select.option>
-                            @endif
-                        @endforeach
-                    </flux:select>
-
-                    <flux:error name="new_primary_guardian_id" />
-
-                    <div class="flex justify-end gap-2">
-                        <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Cancel') }}
-                            </flux:button>
-                        </flux:modal.close>
-                        <flux:button type="submit" variant="danger">
-                            {{ __('Replace primary and remove') }}
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close>
+                        <flux:button type="button" variant="ghost" wire:loading.attr="disabled" wire:target="markStudentLeft">
+                            {{ __('Cancel') }}
                         </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
-
-        <flux:modal name="edit-guardian-modal" wire:model.self="showEditGuardianModal" @close="resetEditGuardianModal" class="w-full max-w-md" data-test="edit-guardian-modal">
-            @if ($showEditGuardianModal)
-                <form wire:submit="saveGuardian" class="space-y-5">
-                    <div>
-                        <flux:heading size="lg">{{ __('Edit guardian') }}</flux:heading>
-                        <flux:subheading>{{ __('Update directory contact details for this guardian across their linked students in this school.') }}</flux:subheading>
-                    </div>
-
-                    @if ($editingGuardianHasPortalAccount)
-                        <flux:callout variant="info" icon="information-circle" data-test="edit-guardian-portal-notice">
-                            <flux:callout.heading>{{ __('Linked parent portal account') }}</flux:callout.heading>
-                            <flux:callout.text>
-                                {{ __('Updates saved here only change the school directory record. They do not alter the parent\'s signed-in User login email or mobile.') }}
-                            </flux:callout.text>
-                        </flux:callout>
-                    @endif
-
-                    <div class="space-y-4">
-                        <flux:field>
-                            <flux:label>{{ __('Name') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_name" required data-test="edit-guardian-name-input" />
-                            <flux:error name="edit_guardian_name" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ $editingGuardianIsPrimary ? __('Mobile number') : __('Mobile number (optional)') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_mobile" :required="$editingGuardianIsPrimary" data-test="edit-guardian-mobile-input" />
-                            <flux:error name="edit_guardian_mobile" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Email (optional)') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_email" type="email" data-test="edit-guardian-email-input" />
-                            <flux:error name="edit_guardian_email" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Occupation (optional)') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_occupation" data-test="edit-guardian-occupation-input" />
-                            <flux:error name="edit_guardian_occupation" />
-                        </flux:field>
-                    </div>
-
-                    <div class="flex justify-end gap-2 pt-2">
-                        <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Cancel') }}
-                            </flux:button>
-                        </flux:modal.close>
-                        <flux:button type="submit" variant="primary" data-test="save-guardian-button">
-                            {{ __('Save guardian') }}
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
+                    </flux:modal.close>
+                    <flux:button
+                        type="button"
+                        variant="danger"
+                        wire:click="markStudentLeft"
+                        :loading="true"
+                        data-test="confirm-mark-student-left-button"
+                    >
+                        {{ __('Mark as left') }}
+                    </flux:button>
+                </div>
+            </div>
         </flux:modal>
     @endif
+
+    <livewire:students.guardian-form-modal />
+    <livewire:students.remove-primary-guardian-modal />
 </div>

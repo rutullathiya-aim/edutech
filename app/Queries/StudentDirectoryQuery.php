@@ -20,7 +20,6 @@ final readonly class StudentDirectoryQuery
     /**
      * Paginate filtered school students at the SQL level, hydrating only current-page non-sensitive rows.
      *
-     * @param  (callable(int): void)|null  $onPageClamped
      * @return LengthAwarePaginator<int, Student>
      */
     public function paginate(
@@ -32,7 +31,6 @@ final readonly class StudentDirectoryQuery
         ?StudentStatus $statusFilter,
         int $page,
         int $perPage,
-        ?callable $onPageClamped = null,
     ): LengthAwarePaginator {
         $trimmedSearch = trim($search);
         $likePattern = LikePattern::escaped(mb_strtolower($trimmedSearch));
@@ -49,12 +47,7 @@ final readonly class StudentDirectoryQuery
         );
 
         $total = (clone $baseQuery)->count();
-        $lastPage = max(1, (int) ceil($total / $perPage));
-        $currentPage = max(1, min($page, $lastPage));
-
-        if ($currentPage !== $page && $onPageClamped !== null) {
-            $onPageClamped($currentPage);
-        }
+        $currentPage = max(1, $page);
 
         if ($total === 0) {
             return new LengthAwarePaginator(

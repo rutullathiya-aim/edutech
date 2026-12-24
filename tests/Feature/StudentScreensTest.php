@@ -20,7 +20,9 @@ use App\Enums\SocialCategory;
 use App\Enums\StudentStatus;
 use App\Livewire\Students\Create as StudentsCreate;
 use App\Livewire\Students\Edit as StudentsEdit;
+use App\Livewire\Students\GuardianFormModal;
 use App\Livewire\Students\Index as StudentsIndex;
+use App\Livewire\Students\RemovePrimaryGuardianModal;
 use App\Livewire\Students\Show\Fees as StudentsShowFees;
 use App\Livewire\Students\Show\Index as StudentsShow;
 use App\Models\AcademicYear;
@@ -296,9 +298,9 @@ test('cross-school student, guardian, and section IDs are rejected across routes
     Livewire::actingAs($ownerA)
         ->test(StudentsCreate::class)
         ->set('form.admission_no', 'SPS-9991')
-        ->set('form.admission_date', '01/04/2026')
+        ->set('form.admission_date', '2026-04-01')
         ->set('form.name', 'Test Child')
-        ->set('form.date_of_birth', '05/06/2015')
+        ->set('form.date_of_birth', '2015-06-05')
         ->set('academic_year_id', $seededA['year']->id)
         ->set('class_id', $seededA['schoolClass']->id)
         ->set('section_id', $seededB['section']->id)
@@ -325,7 +327,7 @@ test('cross-school student, guardian, and section IDs are rejected across routes
         ->assertNotFound();
 });
 
-test('admission screen prefills suggestion, parses dd/mm/yyyy strictly, links sibling by locked ID, and displays siblings on profile', function () {
+test('admission screen prefills suggestion, rejects impossible calendar dates, links sibling by locked ID, and displays siblings on profile', function () {
     $school = School::factory()->active()->create();
     $owner = createStudentScreenMember($school, SchoolRole::Owner);
     $seeded = createSeededStudentInSchool($school);
@@ -333,22 +335,22 @@ test('admission screen prefills suggestion, parses dd/mm/yyyy strictly, links si
     CurrentSchool::set($school);
     setPermissionsTeamId($school->id);
 
-    // Invalid calendar date or mm/dd overflow rejected cleanly.
+    // An impossible calendar date is rejected cleanly.
     Livewire::actingAs($owner)
         ->test(StudentsCreate::class)
         ->assertSet('form.admission_no', 'SPS-0143')
-        ->set('form.admission_date', '01/04/2026')
+        ->set('form.admission_date', '2026-04-01')
         ->set('form.name', 'Bad Date Child')
-        ->set('form.date_of_birth', '31/02/2015')
+        ->set('form.date_of_birth', '2015-02-31')
         ->call('save')
         ->assertHasErrors(['form.date_of_birth']);
 
-    // Admitting second child parses 05/06/2015 as 5 June 2015 and links Ramesh Patel via locked sibling ID.
+    // Admitting a second child stores the picked date of birth and links Ramesh Patel via locked sibling ID.
     $createComponent = Livewire::actingAs($owner)
         ->test(StudentsCreate::class)
-        ->set('form.admission_date', '01/04/2026')
+        ->set('form.admission_date', '2026-04-01')
         ->set('form.name', 'Diya Patel')
-        ->set('form.date_of_birth', '05/06/2015')
+        ->set('form.date_of_birth', '2015-06-05')
         ->set('form.gender', Gender::Female->value)
         ->set('academic_year_id', $seeded['year']->id)
         ->set('class_id', $seeded['schoolClass']->id)
@@ -505,7 +507,7 @@ test('edit screen updates profile, changes section in place, manages guardians, 
     $enrollmentId = $seeded['enrollment']->id;
     $xssName = "O'Connor <script>alert('xss')</script>";
 
-    $editComponent = Livewire::actingAs($owner)
+    Livewire::actingAs($owner)
         ->test(StudentsEdit::class, ['student' => $seeded['student']])
         ->set('form.name', $xssName)
         ->set('form.state', IndianState::Maharashtra->value)
@@ -531,11 +533,14 @@ test('edit screen updates profile, changes section in place, manages guardians, 
 
     $mother = $student?->guardians()->where('name', 'Meena Patel')->firstOrFail();
 
-    // Open replace-and-detach primary flow on Edit screen.
-    $editComponent->call('openDetachPrimaryModal', $seeded['guardian']->id)
-        ->set('replacementPrimaryGuardianId', $mother->id)
-        ->call('confirmDetachPrimary')
-        ->assertHasNoErrors();
+    // Replace-and-detach the primary guardian through the shared confirmation modal.
+    Livewire::actingAs($owner)
+        ->test(RemovePrimaryGuardianModal::class)
+        ->call('openModal', $seeded['student']->id, $seeded['guardian']->id)
+        ->assertSet('replacementPrimaryGuardianId', $mother->id)
+        ->call('confirm')
+        ->assertHasNoErrors()
+        ->assertDispatched(GuardianFormModal::GUARDIAN_CHANGED_EVENT);
 
     expect($student?->studentGuardians()->count())->toBe(1)
         ->and($student?->studentGuardians()->first()?->isPrimary())->toBeTrue()
@@ -578,9 +583,9 @@ test('admitting into a future open academic year uses the academic year start da
         // Validation error renders visibly in the form error summary callout.
         Livewire::actingAs($owner)
             ->test(StudentsCreate::class)
-            ->assertSet('form.admission_date', '26/11/2026')
+            ->assertSet('form.admission_date', '2026-11-26')
             ->set('form.name', 'Future Student')
-            ->set('form.date_of_birth', '05/06/2018')
+            ->set('form.date_of_birth', '2018-06-05')
             ->set('academic_year_id', $futureYear->id)
             ->set('class_id', $seeded['schoolClass']->id)
             ->set('section_id', $futureSection->id)
@@ -594,9 +599,9 @@ test('admitting into a future open academic year uses the academic year start da
         // Confirming consent succeeds cleanly and sets enrolled_on to 2027-04-01 (starts_on of 2027-28).
         Livewire::actingAs($owner)
             ->test(StudentsCreate::class)
-            ->assertSet('form.admission_date', '26/11/2026')
+            ->assertSet('form.admission_date', '2026-11-26')
             ->set('form.name', 'Future Student')
-            ->set('form.date_of_birth', '05/06/2018')
+            ->set('form.date_of_birth', '2018-06-05')
             ->set('academic_year_id', $futureYear->id)
             ->set('class_id', $seeded['schoolClass']->id)
             ->set('section_id', $futureSection->id)
@@ -754,13 +759,17 @@ test('students index displays stats header, paginates with page clamping, saniti
         'enrolled_on' => '2026-04-01',
     ]);
 
-    $component = Livewire::actingAs($owner)
+    Livewire::actingAs($owner)
         ->test(StudentsIndex::class)
         ->assertSeeHtml('data-test="school-header"')
         ->assertSeeHtml('data-test="student-stats"')
         ->assertSee('Aarav Zero')
-        ->assertDontSee('Student 26')
-        ->call('gotoPage', 99)
+        ->assertDontSee('Student 26');
+
+    // A shared URL with a page beyond the results shows the last page instead of an empty table.
+    $component = Livewire::withQueryParams(['page' => 99])
+        ->actingAs($owner)
+        ->test(StudentsIndex::class)
         ->assertSee('Zoya Left');
 
     expect($component->get('stats'))->toBe([
@@ -773,8 +782,10 @@ test('students index displays stats header, paginates with page clamping, saniti
     // Non-string/malformed filter inputs and oversized search strings are safely normalized.
     $oversizedSearch = str_repeat('a', 150);
 
-    $component->set('academic_year_id', 'not-a-ulid')
-        ->assertSet('academic_year_id', '')
+    $component->set('academic_year_id', StudentsIndex::ALL_YEARS)
+        ->assertSet('academic_year_id', StudentsIndex::ALL_YEARS)
+        ->set('academic_year_id', 'not-a-ulid')
+        ->assertSet('academic_year_id', $seeded['year']->id)
         ->set('class_id', ['nested'])
         ->assertSet('class_id', '')
         ->set('status', 'bogus-status')
@@ -886,53 +897,47 @@ test('students edit updates guardian via modal, shows portal notice, revokes pen
         ->assertSee("data-test=\"detach-portal-warning-{$mother->id}\"", false);
 
     // Security checks: locked modal properties, client-side open guard, & foreign/unlinked/invalid opens.
-    expect(fn () => Livewire::actingAs($owner)
-        ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->set('editingGuardianId', $foreignSeeded['guardian']->id))
-        ->toThrow(CannotUpdateLockedPropertyException::class);
-
-    expect(fn () => Livewire::actingAs($owner)
-        ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->set('editingGuardianHasPortalAccount', true))
-        ->toThrow(CannotUpdateLockedPropertyException::class);
-
-    expect(fn () => Livewire::actingAs($owner)
-        ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->set('editingGuardianIsPrimary', true))
-        ->toThrow(CannotUpdateLockedPropertyException::class);
-
-    $editComponent->set('showEditGuardianModal', true)
-        ->assertSet('showEditGuardianModal', false);
+    foreach ([
+        'editingId' => $foreignSeeded['guardian']->id,
+        'editingVersion' => 'forged-version',
+        'editingHasPortalAccount' => true,
+        'editingIsPrimary' => true,
+    ] as $lockedProperty => $forgedValue) {
+        expect(fn () => Livewire::actingAs($owner)
+            ->test(GuardianFormModal::class)
+            ->set($lockedProperty, $forgedValue))
+            ->toThrow(CannotUpdateLockedPropertyException::class);
+    }
 
     Livewire::actingAs($owner)
-        ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->call('openEditGuardianModal', $foreignSeeded['guardian']->id)
-        ->assertNotFound();
+        ->test(GuardianFormModal::class)
+        ->set('showFormModal', true)
+        ->assertSet('showFormModal', false);
 
-    Livewire::actingAs($owner)
-        ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->call('openEditGuardianModal', $unrelatedGuardian->id)
-        ->assertNotFound();
-
-    Livewire::actingAs($owner)
-        ->test(StudentsEdit::class, ['student' => $seeded['student']])
-        ->call('openEditGuardianModal', 'not-a-ulid')
-        ->assertNotFound();
+    foreach ([$foreignSeeded['guardian']->id, $unrelatedGuardian->id, 'not-a-ulid'] as $invalidGuardianId) {
+        Livewire::actingAs($owner)
+            ->test(GuardianFormModal::class)
+            ->call('openEditModal', $seeded['student']->id, $invalidGuardianId)
+            ->assertNotFound();
+    }
 
     // Open Edit modal for linked Father -> portal notice MUST be visible; clearing primary mobile fails validation; saving updates directory without changing User login contacts.
-    $editComponent->call('openEditGuardianModal', $father->id)
-        ->assertSet('showEditGuardianModal', true)
+    $guardianModal = Livewire::actingAs($owner)->test(GuardianFormModal::class);
+
+    $guardianModal->call('openEditModal', $seeded['student']->id, $father->id)
+        ->assertSet('showFormModal', true)
         ->assertSee('data-test="edit-guardian-portal-notice"', false)
-        ->set('edit_guardian_mobile', '')
-        ->call('saveGuardian')
-        ->assertHasErrors(['edit_guardian_mobile'])
-        ->set('edit_guardian_name', 'Rameshbhai Patel')
-        ->set('edit_guardian_mobile', '9876543290')
-        ->set('edit_guardian_email', 'ramesh.dir@example.com')
-        ->set('edit_guardian_occupation', 'Architect')
-        ->call('saveGuardian')
+        ->set('mobile', '')
+        ->call('save')
+        ->assertHasErrors(['mobile'])
+        ->set('name', 'Rameshbhai Patel')
+        ->set('mobile', '9876543290')
+        ->set('email', 'ramesh.dir@example.com')
+        ->set('occupation', 'Architect')
+        ->call('save')
         ->assertHasNoErrors()
-        ->assertSet('showEditGuardianModal', false);
+        ->assertSet('showFormModal', false)
+        ->assertDispatched(GuardianFormModal::GUARDIAN_CHANGED_EVENT);
 
     expect($father->fresh()?->name)->toBe('Rameshbhai Patel')
         ->and($father->fresh()?->mobile)->toBe('+919876543290')
@@ -943,13 +948,13 @@ test('students edit updates guardian via modal, shows portal notice, revokes pen
         ->and($parentUser->fresh()?->mobile)->toBe('+919999000011');
 
     // Open Edit modal for unlinked Mother -> portal notice is NOT visible; changing mobile revokes pending invite.
-    $editComponent->call('openEditGuardianModal', $mother->id)
-        ->assertSet('showEditGuardianModal', true)
+    $guardianModal->call('openEditModal', $seeded['student']->id, $mother->id)
+        ->assertSet('showFormModal', true)
         ->assertDontSee('data-test="edit-guardian-portal-notice"', false)
-        ->set('edit_guardian_mobile', '9876543291')
-        ->call('saveGuardian')
+        ->set('mobile', '9876543291')
+        ->call('save')
         ->assertHasNoErrors()
-        ->assertSet('showEditGuardianModal', false);
+        ->assertSet('showFormModal', false);
 
     expect($motherInvite->fresh()?->isRevoked())->toBeTrue();
 
@@ -965,19 +970,115 @@ test('students edit updates guardian via modal, shows portal notice, revokes pen
         'role' => SchoolRole::Parent,
     ]);
 
-    $freshComponent = Livewire::actingAs($owner)
+    Livewire::actingAs($owner)
         ->test(StudentsEdit::class, ['student' => $seeded['student']])
         ->assertSee("data-test=\"detach-portal-warning-{$father->id}\"", false)
         ->assertDontSee("data-test=\"detach-portal-warning-{$mother->id}\"", false);
 
     // Detaching primary Father (his final student) via modal shows warning and unlinks his portal account.
-    $freshComponent->call('openDetachPrimaryModal', $father->id)
+    Livewire::actingAs($owner)
+        ->test(RemovePrimaryGuardianModal::class)
+        ->call('openModal', $seeded['student']->id, $father->id)
         ->assertSee('data-test="detach-primary-portal-warning"', false)
         ->set('replacementPrimaryGuardianId', $mother->id)
-        ->call('confirmDetachPrimary')
+        ->call('confirm')
         ->assertHasNoErrors();
 
     expect($father->fresh()?->user_id)->toBeNull()
         ->and($parentMembership->fresh()?->isDisabled())->toBeTrue()
         ->and($newMotherInvite->fresh()?->isPending())->toBeTrue();
+});
+
+test('student show and edit return 403 before revealing whether a student ID exists', function () {
+    $schoolA = School::factory()->active()->create();
+    $schoolB = School::factory()->active()->create();
+    $parent = createStudentScreenMember($schoolA, SchoolRole::Parent);
+    $teacher = createStudentScreenMember($schoolA, SchoolRole::Teacher);
+    $seededB = createSeededStudentInSchool($schoolB);
+
+    foreach ([$seededB['student']->id, (string) Str::ulid()] as $hiddenStudentId) {
+        $showUrl = route('students.show', ['school' => $schoolA->id, 'student' => $hiddenStudentId]);
+        $editUrl = route('students.edit', ['school' => $schoolA->id, 'student' => $hiddenStudentId]);
+
+        $this->actingAs($parent)->get($showUrl)->assertForbidden();
+        $this->actingAs($parent)->get($editUrl)->assertForbidden();
+        $this->actingAs($teacher)->get($editUrl)->assertForbidden();
+        $this->actingAs($teacher)->get($showUrl)->assertNotFound();
+    }
+});
+
+test('edit page refreshes with a toast when the placement changed elsewhere and shows guardian action failures as toasts', function () {
+    $school = School::factory()->active()->create();
+    $owner = createStudentScreenMember($school, SchoolRole::Owner);
+    $seeded = createSeededStudentInSchool($school);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $sectionB = Section::factory()->for($school)->for($seeded['year'])->for($seeded['schoolClass'])->create(['name' => 'B']);
+
+    $editComponent = Livewire::actingAs($owner)
+        ->test(StudentsEdit::class, ['student' => $seeded['student']]);
+
+    DB::table('enrollments')
+        ->where('id', $seeded['enrollment']->id)
+        ->update(['roll_number' => 9, 'updated_at' => now()->addSeconds(5)]);
+
+    $editComponent->set('section_id', $sectionB->id)
+        ->call('saveSection')
+        ->assertHasNoErrors()
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'This placement was updated in another session. Reload the page and try again.')
+        ->assertSet('section_id', $seeded['section']->id)
+        ->assertSet('roll_number', '9');
+
+    expect($seeded['enrollment']->fresh()?->section_id)->toBe($seeded['section']->id);
+
+    // The refreshed version token lets the next save through.
+    $editComponent->set('section_id', $sectionB->id)
+        ->call('saveSection')
+        ->assertHasNoErrors();
+
+    expect($seeded['enrollment']->fresh()?->section_id)->toBe($sectionB->id);
+
+    // A guardian action rejected by the action layer shows a toast instead of a page-level error.
+    $editComponent->call('detachGuardian', $seeded['guardian']->id)
+        ->assertHasNoErrors()
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === "Cannot remove the student's last guardian.");
+});
+
+test('guardian modal rejects a stale save and closes with a refresh when the guardian was unlinked elsewhere', function () {
+    $school = School::factory()->active()->create();
+    $owner = createStudentScreenMember($school, SchoolRole::Owner);
+    $seeded = createSeededStudentInSchool($school);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $guardianModal = Livewire::actingAs($owner)
+        ->test(GuardianFormModal::class)
+        ->call('openEditModal', $seeded['student']->id, $seeded['guardian']->id);
+
+    DB::table('guardians')
+        ->where('id', $seeded['guardian']->id)
+        ->update(['name' => 'Changed Elsewhere', 'updated_at' => now()->addSeconds(5)]);
+
+    $guardianModal->set('name', 'Stale Overwrite')
+        ->call('save')
+        ->assertHasErrors(['guardian'])
+        ->assertDispatched(GuardianFormModal::GUARDIAN_CHANGED_EVENT);
+
+    expect($seeded['guardian']->fresh()?->name)->toBe('Changed Elsewhere');
+
+    $guardianModal->call('openEditModal', $seeded['student']->id, $seeded['guardian']->id);
+
+    StudentGuardian::query()->where('guardian_id', $seeded['guardian']->id)->delete();
+
+    $guardianModal->set('name', 'After Unlink')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertDispatched(GuardianFormModal::GUARDIAN_CHANGED_EVENT)
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'This guardian is no longer linked to the student.');
+
+    expect($seeded['guardian']->fresh()?->name)->toBe('Changed Elsewhere');
 });

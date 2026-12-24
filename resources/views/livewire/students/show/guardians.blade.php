@@ -24,25 +24,25 @@
                 <div class="flex flex-wrap items-center gap-2.5">
                     <flux:avatar size="sm" :name="$guardian->name" color="auto" />
                     <flux:heading size="lg">{{ $guardian->name }}</flux:heading>
-                    <flux:badge color="zinc" size="sm">&#9679; {{ $link->relationship->label() }}</flux:badge>
+                    <flux:badge color="zinc" size="sm">{{ $link->relationship->label() }}</flux:badge>
                     @if ($link->isPrimary())
-                        <flux:badge color="green" size="sm">&#9679; {{ __('Primary contact') }}</flux:badge>
+                        <flux:badge color="green" size="sm">{{ __('Primary contact') }}</flux:badge>
                     @endif
                     @if ($guardian->user_id !== null)
                         <flux:badge color="green" size="sm" data-test="guardian-portal-badge-{{ $guardian->id }}">
-                            &#9679; {{ __('Connected') }}
+                            <span aria-hidden="true">&#9679;</span> {{ __('Connected') }}
                         </flux:badge>
                     @elseif ($openInvitation !== null && $openInvitation->isPending())
                         <flux:badge color="sky" size="sm" data-test="guardian-portal-badge-{{ $guardian->id }}">
-                            &#9679; {{ __('Invite pending') }}
+                            <span aria-hidden="true">&#9679;</span> {{ __('Invite pending') }}
                         </flux:badge>
                     @elseif ($openInvitation !== null)
                         <flux:badge color="amber" size="sm" data-test="guardian-portal-badge-{{ $guardian->id }}">
-                            &#9679; {{ __('Invite expired') }}
+                            <span aria-hidden="true">&#9679;</span> {{ __('Invite expired') }}
                         </flux:badge>
                     @else
                         <flux:badge color="zinc" size="sm" data-test="guardian-portal-badge-{{ $guardian->id }}">
-                            &#9679; {{ __('Not enabled') }}
+                            <span aria-hidden="true">&#9679;</span> {{ __('Not enabled') }}
                         </flux:badge>
                     @endif
                 </div>
@@ -62,7 +62,7 @@
                             size="sm"
                             variant="outline"
                             icon="pencil-square"
-                            wire:click="openEditGuardianModal({{ \Illuminate\Support\Js::from($guardian->id) }})"
+                            wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\GuardianFormModal::OPEN_EDIT_EVENT) }}, {{ \Illuminate\Support\Js::from(['studentId' => $student->id, 'guardianId' => $guardian->id]) }})"
                             data-test="edit-guardian-{{ $guardian->id }}"
                         >
                             {{ __('Edit') }}
@@ -253,7 +253,7 @@
                             @php
                                 $sibling = $siblingLink->student;
                                 $siblingEnrollment = $sibling->enrollments
-                                    ->sortByDesc(static fn ($row): string => ($row->academicYear->is_current ? '1' : '0').$row->academicYear->starts_on->format('Y-m-d'))
+                                    ->sortByDesc(static fn (\App\Models\Enrollment $row): string => $row->recencySortKey())
                                     ->first();
                             @endphp
                             <li wire:key="guardian-sibling-{{ $guardian->id }}-{{ $sibling->id }}">
@@ -439,11 +439,11 @@
 
                     <div class="flex justify-end gap-2 pt-2">
                         <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
+                            <flux:button type="button" variant="ghost" wire:loading.attr="disabled" wire:target="unlinkPortalAccount">
                                 {{ __('Cancel') }}
                             </flux:button>
                         </flux:modal.close>
-                        <flux:button type="submit" variant="danger" data-test="confirm-unlink-portal-button">
+                        <flux:button type="submit" variant="danger" :loading="true" data-test="confirm-unlink-portal-button">
                             {{ __('Unlink account') }}
                         </flux:button>
                     </div>
@@ -451,67 +451,6 @@
             @endif
         </flux:modal>
 
-        <flux:modal
-            name="edit-guardian-modal"
-            wire:model.self="showEditGuardianModal"
-            @close="resetEditGuardianModal"
-            class="w-full max-w-md"
-            data-test="edit-guardian-modal"
-        >
-            @if ($showEditGuardianModal)
-                <form wire:submit="saveEditedGuardian" class="space-y-5">
-                    <div>
-                        <flux:heading size="lg">{{ __('Edit guardian') }}</flux:heading>
-                        <flux:subheading>{{ __('Update directory contact details for this guardian across their linked students in this school.') }}</flux:subheading>
-                    </div>
-
-                    @if ($editingGuardianHasPortalAccount)
-                        <flux:callout color="sky" icon="information-circle" data-test="edit-guardian-portal-notice">
-                            <flux:callout.heading>{{ __('Linked parent portal account') }}</flux:callout.heading>
-                            <flux:callout.text>
-                                {{ __("Updates saved here only change the school directory record. They do not alter the parent's signed-in User login email or mobile.") }}
-                            </flux:callout.text>
-                        </flux:callout>
-                    @endif
-
-                    <div class="space-y-4">
-                        <flux:field>
-                            <flux:label>{{ __('Name') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_name" required data-test="edit-guardian-name-input" />
-                            <flux:error name="edit_guardian_name" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ $editingGuardianIsPrimary ? __('Mobile number') : __('Mobile number (optional)') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_mobile" :required="$editingGuardianIsPrimary" data-test="edit-guardian-mobile-input" />
-                            <flux:error name="edit_guardian_mobile" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Email (optional)') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_email" type="email" data-test="edit-guardian-email-input" />
-                            <flux:error name="edit_guardian_email" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Occupation (optional)') }}</flux:label>
-                            <flux:input wire:model="edit_guardian_occupation" data-test="edit-guardian-occupation-input" />
-                            <flux:error name="edit_guardian_occupation" />
-                        </flux:field>
-                    </div>
-
-                    <div class="flex justify-end gap-2 pt-2">
-                        <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Cancel') }}
-                            </flux:button>
-                        </flux:modal.close>
-                        <flux:button type="submit" variant="primary" data-test="save-edited-guardian-button">
-                            {{ __('Save guardian') }}
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
+        <livewire:students.guardian-form-modal />
     @endif
 </div>

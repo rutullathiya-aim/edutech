@@ -47,6 +47,14 @@ class StudentPolicy
     }
 
     /**
+     * Determine whether the user can manage students in the current school, checked before resolving a student ID.
+     */
+    public function manageAny(User $user): bool
+    {
+        return $this->canForCurrentSchool($user, SchoolPermission::StudentsManage);
+    }
+
+    /**
      * Determine whether the user can update a student profile or their guardians.
      */
     public function update(User $user, Student $student): bool

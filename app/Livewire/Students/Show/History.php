@@ -27,13 +27,11 @@ class History extends Component
 
     /**
      * Re-authorize viewing access on every Livewire request once bound.
+     *
+     * Relies on SetCurrentSchool persistent middleware to manage Spatie team context cleanly via TenantPermissions.
      */
     public function boot(): void
     {
-        if ($schoolId = CurrentSchool::id()) {
-            setPermissionsTeamId($schoolId);
-        }
-
         if ($this->studentId !== '') {
             if (! Str::isUlid($this->studentId)) {
                 abort(404);
