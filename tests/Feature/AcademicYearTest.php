@@ -867,23 +867,6 @@ it('allows changing the dates of a year whose late-fee charge is dated after the
         ->and($updated->ends_on->toDateString())->toBe('2027-03-20');
 });
 
-it('treats an academic year as ended only after its last day in the school timezone', function (string $timezone, string $today, bool $hasEnded) {
-    $academicYear = new AcademicYear([
-        'name' => '2026-27',
-        'starts_on' => '2026-04-01',
-        'ends_on' => '2027-03-31',
-    ]);
-
-    $result = $academicYear->hasEndedAsOf(CarbonImmutable::parse($today, $timezone)->startOfDay());
-
-    expect($result)->toBe($hasEnded);
-})->with([
-    'last day in India' => ['Asia/Kolkata', '2027-03-31', false],
-    'day after in India' => ['Asia/Kolkata', '2027-04-01', true],
-    'last day west of UTC' => ['America/New_York', '2027-03-31', false],
-    'day after west of UTC' => ['America/New_York', '2027-04-01', true],
-]);
-
 it('lists every table that references an academic year as a linked record', function () {
     $tablesReferencingYears = collect(Schema::getTableListing(Schema::getCurrentSchemaName(), schemaQualified: false))
         ->filter(fn (string $table): bool => Schema::hasColumn($table, 'academic_year_id'))
@@ -1585,7 +1568,7 @@ it('skips linked-data scans on pure date extensions, avoids duplicate status act
     // Denying makeCurrent when creating fails before inserting a row
     $policyWithoutMakeCurrent = new class extends AcademicYearPolicy
     {
-        public function makeCurrent(User $user, AcademicYear $academicYear): bool
+        public function makeCurrent(User $user, ?AcademicYear $academicYear = null): bool
         {
             return false;
         }
@@ -1663,7 +1646,7 @@ it('expands drifted linked years, skips linked-data scans on malformed dates, au
     // Denying makeCurrent during a combined date edit + Current promotion fails before writing any UPDATE or INSERT
     $policyWithoutMakeCurrent = new class extends AcademicYearPolicy
     {
-        public function makeCurrent(User $user, AcademicYear $academicYear): bool
+        public function makeCurrent(User $user, ?AcademicYear $academicYear = null): bool
         {
             return false;
         }

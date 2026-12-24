@@ -21,6 +21,8 @@
         ? filter_var($invalid, FILTER_VALIDATE_BOOLEAN)
         : (is_string($name) && $name !== '' && $errors->has($name));
 
+    // The field wrapper marks the label required from the attributes, but @props above consumed `required`.
+    $fieldAttributes = $isRequired ? $attributes->merge(['required' => true]) : $attributes;
     $wireModelAttributes = $attributes->whereStartsWith('wire:model');
     $inputAttributes = $attributes->only(['id', 'data-test', 'aria-label', 'aria-describedby', 'autofocus']);
     $todayString = \App\Support\IndianDate::today()->toDateString();
@@ -40,7 +42,7 @@
     ]));
 @endphp
 
-<flux:with-field :$attributes :$name>
+<flux:with-field :attributes="$fieldAttributes" :$name>
     <div
         x-ref="root"
         x-data="edutechDatePicker()"

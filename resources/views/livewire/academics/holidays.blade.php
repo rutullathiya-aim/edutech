@@ -85,7 +85,7 @@
                         <flux:table.cell>{{ $formattedHolidayDate }}</flux:table.cell>
                         <flux:table.cell>{{ $holiday->formattedDuration() }}</flux:table.cell>
                         <flux:table.cell>
-                            <flux:badge :color="$holiday->type->badgeColor()" size="sm">{{ $holiday->type->label() }}</flux:badge>
+                            <flux:badge :color="$holiday->type->badgeColor()" size="sm"><span aria-hidden="true">&#9679;</span> {{ $holiday->type->label() }}</flux:badge>
                         </flux:table.cell>
 
                         @if ($this->canActOnRows && ! $this->isSelectedYearClosed)
@@ -169,7 +169,7 @@
 
                     <div class="flex justify-end gap-2">
                         <flux:modal.close>
-                            <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
+                            <flux:button variant="filled" type="button" wire:loading.attr="disabled" wire:target="delete">{{ __('Cancel') }}</flux:button>
                         </flux:modal.close>
 
                         <flux:button

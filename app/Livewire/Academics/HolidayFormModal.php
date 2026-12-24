@@ -107,7 +107,7 @@ class HolidayFormModal extends Component
         $academicYear = $this->findSchoolAcademicYearOrFail($academicYearId);
 
         if ($academicYear->isClosed()) {
-            $this->closeAfterConflict(__('A closed academic year is read-only.'));
+            $this->closeAfterConflict(__(CreateHoliday::CLOSED_YEAR_MESSAGE));
 
             return;
         }

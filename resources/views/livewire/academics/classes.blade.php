@@ -54,14 +54,7 @@
                         <flux:table.cell variant="strong">{{ $schoolClass->name }}</flux:table.cell>
                         <flux:table.cell>{{ filled($schoolClass->short_name) ? $schoolClass->short_name : '—' }}</flux:table.cell>
                         <flux:table.cell>
-                            @php($classStatus = $schoolClass->status)
-                            <div class="flex items-center gap-2">
-                                @if ($classStatus === \App\Enums\SchoolClassStatus::Inactive)
-                                    <flux:badge color="zinc" size="sm"><span aria-hidden="true">&#9679;</span> {{ $classStatus->label() }}</flux:badge>
-                                @else
-                                    <flux:badge color="green" size="sm"><span aria-hidden="true">&#9679;</span> {{ $classStatus->label() }}</flux:badge>
-                                @endif
-                            </div>
+                            <flux:badge :color="$schoolClass->status->badgeColor()" size="sm"><span aria-hidden="true">&#9679;</span> {{ $schoolClass->status->label() }}</flux:badge>
                         </flux:table.cell>
 
                         @if ($this->canActOnRows)

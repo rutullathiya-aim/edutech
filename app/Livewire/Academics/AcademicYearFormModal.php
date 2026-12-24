@@ -342,18 +342,7 @@ class AcademicYearFormModal extends Component
             return true;
         }
 
-        $user = auth()->user();
-        $schoolId = CurrentSchool::id();
-
-        if (! $user instanceof User || $schoolId === null) {
-            return false;
-        }
-
-        // The policy only checks the year's school, so an unsaved year in this school stands in for any target.
-        $targetYear = new AcademicYear;
-        $targetYear->school_id = $schoolId;
-
-        return $user->can('makeCurrent', $targetYear);
+        return auth()->user()?->can('makeCurrent', AcademicYear::class) ?? false;
     }
 
     /**

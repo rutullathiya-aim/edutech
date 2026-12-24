@@ -17,6 +17,11 @@ class DeleteSection
     use InteractsWithSectionActions;
 
     /**
+     * Message shown when attempting to delete a section in a closed academic year.
+     */
+    public const string CLOSED_YEAR_MESSAGE = 'Sections in a closed academic year cannot be deleted.';
+
+    /**
      * Delete a section inside an open academic year when no enrollments or attendance sessions depend on it.
      */
     public function handle(User $actor, Section $section, ?string $expectedVersion = null): void
@@ -40,7 +45,7 @@ class DeleteSection
 
             if ($lockedYear->isClosed()) {
                 throw ValidationException::withMessages([
-                    'academic_year_id' => __('Sections in a closed academic year cannot be deleted.'),
+                    'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
                 ]);
             }
 

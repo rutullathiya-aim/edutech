@@ -182,8 +182,8 @@ trait SectionValidationRules
                 }
             },
             'integer',
-            'min:1',
-            'max:200',
+            'min:'.Section::MIN_CAPACITY,
+            'max:'.Section::MAX_CAPACITY,
         ];
     }
 
@@ -222,8 +222,8 @@ trait SectionValidationRules
             'name.regex' => __('Section name may only contain letters, numbers, and spaces.'),
             'name.unique' => __('A section with this name already exists for the selected class and academic year.'),
             'capacity.integer' => __('The section capacity must be a whole number.'),
-            'capacity.min' => __('The section capacity must be at least 1.'),
-            'capacity.max' => __('The section capacity may not exceed 200.'),
+            'capacity.min' => __('The section capacity must be at least :min.', ['min' => Section::MIN_CAPACITY]),
+            'capacity.max' => __('The section capacity may not exceed :max.', ['max' => Section::MAX_CAPACITY]),
             'room.max' => __('The room name may not exceed 30 characters.'),
             'class_teacher_user_id.string' => __('The selected user must have an active staff membership in this school.'),
             'class_teacher_user_id.ulid' => __('The selected user must have an active staff membership in this school.'),

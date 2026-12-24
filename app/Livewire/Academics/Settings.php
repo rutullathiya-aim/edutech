@@ -55,8 +55,6 @@ class Settings extends Component
      */
     public function save(UpdateWeeklyOffDays $updateWeeklyOffDays): void
     {
-        $this->authorize('manageSettings', School::class);
-
         $actor = auth()->user();
 
         if (! $actor instanceof User) {
@@ -75,14 +73,16 @@ class Settings extends Component
         try {
             $updatedSchool = $updateWeeklyOffDays->handle($actor, $selectedDays, $this->editingVersion);
         } catch (ValidationException $exception) {
-            unset($this->school);
-            $freshSchool = $this->school->fresh();
+            // A record-level error means the settings changed elsewhere, so reload the saved days and version.
+            if (array_key_exists('school', $exception->errors())) {
+                $freshSchool = $this->school->fresh();
 
-            if ($freshSchool instanceof School) {
-                CurrentSchool::set($freshSchool);
-                unset($this->school);
-                $this->editingVersion = $freshSchool->weeklyOffDaysVersionToken();
-                $this->syncWeeklyOffMap($freshSchool->weeklyOffDays());
+                if ($freshSchool instanceof School) {
+                    CurrentSchool::set($freshSchool);
+                    unset($this->school);
+                    $this->editingVersion = $freshSchool->weeklyOffDaysVersionToken();
+                    $this->syncWeeklyOffMap($freshSchool->weeklyOffDays());
+                }
             }
 
             throw $exception;

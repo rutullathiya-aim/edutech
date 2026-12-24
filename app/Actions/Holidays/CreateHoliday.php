@@ -62,14 +62,7 @@ class CreateHoliday
                 checkAcademicYear: ! $lockedYear instanceof AcademicYear,
             );
 
-            $lockedYear ??= $this->lockAcademicYearForHoliday($school->id, $validated['academic_year_id']);
-
-            if ($lockedYear->isClosed()) {
-                throw ValidationException::withMessages([
-                    'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
-                ]);
-            }
-
+            /** @var AcademicYear $lockedYear Validation rejects any academic year ID that did not lock above. */
             $this->ensureRangeWithinAcademicYear($lockedYear, $validated['starts_on'], $validated['ends_on']);
             $this->ensureHolidayRangeAvailable($school->id, $validated['starts_on'], $validated['ends_on']);
 

@@ -155,22 +155,6 @@ class Holiday extends Model
     }
 
     /**
-     * Determine whether this holiday is classified as a general holiday.
-     */
-    public function isGeneral(): bool
-    {
-        return $this->type === HolidayType::General;
-    }
-
-    /**
-     * Determine whether this holiday is classified as a vacation.
-     */
-    public function isVacation(): bool
-    {
-        return $this->type === HolidayType::Vacation;
-    }
-
-    /**
      * Determine whether this holiday spans multiple calendar days.
      */
     public function isMultiDay(): bool

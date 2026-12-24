@@ -26,6 +26,7 @@
                 </flux:checkbox.group>
 
                 <flux:error name="weekly_off_days" />
+                <flux:error name="school" />
             </flux:field>
 
             <div class="flex items-center justify-end gap-3">

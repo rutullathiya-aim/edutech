@@ -51,8 +51,8 @@
                             wire:model="form.capacity"
                             :label="__('Capacity (optional)')"
                             type="number"
-                            min="1"
-                            max="200"
+                            :min="\App\Models\Section::MIN_CAPACITY"
+                            :max="\App\Models\Section::MAX_CAPACITY"
                             placeholder="40"
                             data-test="section-capacity-input"
                         />
@@ -91,7 +91,7 @@
 
                 <div class="flex justify-end gap-2">
                     <flux:modal.close>
-                        <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
+                        <flux:button variant="filled" type="button" wire:loading.attr="disabled" wire:target="save">{{ __('Cancel') }}</flux:button>
                     </flux:modal.close>
 
                     <flux:button variant="primary" type="submit" :loading="true" data-test="save-section-button">

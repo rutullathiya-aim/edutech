@@ -66,15 +66,10 @@
                         <flux:table.cell variant="strong">{{ $subject->name }}</flux:table.cell>
                         <flux:table.cell>{{ filled($subject->code) ? $subject->code : '—' }}</flux:table.cell>
                         <flux:table.cell>
-                            <flux:badge :color="$subject->kind->badgeColor()" size="sm">
-                                {{ $subject->kind->label() }}
-                            </flux:badge>
+                            <flux:badge :color="$subject->kind->badgeColor()" size="sm"><span aria-hidden="true">&#9679;</span> {{ $subject->kind->label() }}</flux:badge>
                         </flux:table.cell>
                         <flux:table.cell>
-                            @php($subjectStatus = $subject->status)
-                            <flux:badge :color="$subjectStatus->badgeColor()" size="sm">
-                                {{ $subjectStatus->label() }}
-                            </flux:badge>
+                            <flux:badge :color="$subject->status->badgeColor()" size="sm"><span aria-hidden="true">&#9679;</span> {{ $subject->status->label() }}</flux:badge>
                         </flux:table.cell>
 
                         @if ($this->canActOnRows)

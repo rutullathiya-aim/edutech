@@ -40,30 +40,12 @@ trait ValidatesSubjectPayload
     protected function validateSubjectPayload(
         array $input,
         bool $allowInactive,
-        ?string $ignoreSubjectId = null,
         ?string $schoolId = null,
-        bool $checkNameUniqueness = true,
-        bool $checkCodeUniqueness = true,
-        ?string $defaultName = null,
-        ?string $defaultCode = null,
-        string $defaultKind = SubjectKind::Scholastic->value,
-        string $defaultStatus = SubjectStatus::Active->value,
     ): array {
-        $payload = $this->normalizeSubjectInput(
-            $input,
-            defaultName: $defaultName,
-            defaultCode: $defaultCode,
-            defaultKind: $defaultKind,
-            defaultStatus: $defaultStatus,
-        );
-
         return $this->validateNormalizedSubjectPayload(
-            $payload,
+            $this->normalizeSubjectInput($input),
             allowInactive: $allowInactive,
-            ignoreSubjectId: $ignoreSubjectId,
             schoolId: $schoolId,
-            checkNameUniqueness: $checkNameUniqueness,
-            checkCodeUniqueness: $checkCodeUniqueness,
         );
     }
 

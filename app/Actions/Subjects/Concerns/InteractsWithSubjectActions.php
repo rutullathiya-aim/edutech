@@ -44,10 +44,7 @@ trait InteractsWithSubjectActions
             ]);
         }
 
-        if (
-            str_contains($message, 'subjects_school_code_unique')
-            || str_contains($message, 'subjects.school_id, subjects.code')
-        ) {
+        if (str_contains($message, 'subjects_school_code_unique')) {
             return ValidationException::withMessages([
                 'code' => __('The subject code has already been taken.'),
             ]);

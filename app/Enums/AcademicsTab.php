@@ -34,14 +34,10 @@ enum AcademicsTab: string
     }
 
     /**
-     * Resolve a valid tab key, preserving enum instances and falling back to the default tab otherwise.
+     * Resolve a tab key from client input, falling back to the default tab for anything invalid.
      */
     public static function resolve(mixed $tab): self
     {
-        if ($tab instanceof self) {
-            return $tab;
-        }
-
         if (! is_string($tab)) {
             return self::default();
         }
@@ -56,15 +52,9 @@ enum AcademicsTab: string
      */
     public static function visibleTo(User $user): array
     {
-        $authorizedChecks = [];
-
         return array_values(array_filter(
             self::cases(),
-            static function (self $tab) use ($user, &$authorizedChecks): bool {
-                $cacheKey = $tab->authorizationAbility().':'.$tab->authorizationModel();
-
-                return $authorizedChecks[$cacheKey] ??= $tab->isVisibleTo($user);
-            },
+            static fn (self $tab): bool => $tab->isVisibleTo($user),
         ));
     }
 
@@ -73,20 +63,10 @@ enum AcademicsTab: string
      */
     public static function anyVisibleTo(User $user): bool
     {
-        $checkedKeys = [];
-
         foreach (self::cases() as $tab) {
-            $cacheKey = $tab->authorizationAbility().':'.$tab->authorizationModel();
-
-            if (array_key_exists($cacheKey, $checkedKeys)) {
-                continue;
-            }
-
             if ($tab->isVisibleTo($user)) {
                 return true;
             }
-
-            $checkedKeys[$cacheKey] = false;
         }
 
         return false;

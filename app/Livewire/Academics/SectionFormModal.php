@@ -131,7 +131,7 @@ class SectionFormModal extends Component
         $academicYear = $this->findSchoolAcademicYearOrFail($academicYearId);
 
         if ($academicYear->isClosed()) {
-            $this->closeAfterConflict(__('A closed academic year is read-only.'));
+            $this->closeAfterConflict(__(CreateSection::CLOSED_YEAR_MESSAGE));
 
             return;
         }
@@ -290,7 +290,7 @@ class SectionFormModal extends Component
     }
 
     /**
-     * Map candidate user IDs to their school role value for the class teacher dropdown.
+     * Map candidate user IDs to their translated school role label for the class teacher dropdown.
      *
      * @return array<string, string|null>
      */
@@ -301,7 +301,7 @@ class SectionFormModal extends Component
             $labels = [];
 
             foreach ($this->activeClassTeacherCandidates as $candidate) {
-                $labels[$candidate->user_id] = $candidate->staffRole()?->value;
+                $labels[$candidate->user_id] = $candidate->staffRole()?->label();
             }
 
             return $labels;
@@ -355,6 +355,12 @@ class SectionFormModal extends Component
 
             return false;
         } catch (ValidationException $exception) {
+            if (in_array(__(CreateSection::CLOSED_YEAR_MESSAGE), $exception->errors()['academic_year_id'] ?? [], true)) {
+                $this->closeAfterConflict(__(CreateSection::CLOSED_YEAR_MESSAGE));
+
+                return false;
+            }
+
             $this->form->applyValidationException($exception);
 
             return false;

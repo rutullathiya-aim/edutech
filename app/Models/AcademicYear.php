@@ -373,14 +373,6 @@ class AcademicYear extends Model
     }
 
     /**
-     * Determine whether this academic year's last day is before the given day.
-     */
-    public function hasEndedAsOf(CarbonInterface $today): bool
-    {
-        return $this->ends_on->toDateString() < $today->toDateString();
-    }
-
-    /**
      * Resolve the effective enrollment date within this academic year's bounds.
      *
      * Compares calendar dates rather than moments and uses the later of the admission date and starts_on, capped at ends_on.

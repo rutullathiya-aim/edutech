@@ -1551,7 +1551,7 @@ it('keeps form modal available when closed filter hides actions and gates Curren
 
     $policyWithoutMakeCurrent = new class extends AcademicYearPolicy
     {
-        public function makeCurrent(User $user, AcademicYear $academicYear): bool
+        public function makeCurrent(User $user, ?AcademicYear $academicYear = null): bool
         {
             return false;
         }

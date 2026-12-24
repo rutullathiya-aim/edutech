@@ -47,13 +47,13 @@ class UpdateWeeklyOffDays
 
             if (! is_string($expectedVersion) || $expectedVersion === '') {
                 throw ValidationException::withMessages([
-                    'weekly_off_days' => __('A valid version token is required to update weekly off days.'),
+                    'school' => __('A valid version token is required to update weekly off days.'),
                 ]);
             }
 
             if (! hash_equals($lockedSchool->weeklyOffDaysVersionToken(), $expectedVersion)) {
                 throw ValidationException::withMessages([
-                    'weekly_off_days' => __('These settings were updated in another session. Refresh and try again.'),
+                    'school' => __('These settings were updated in another session. Refresh and try again.'),
                 ]);
             }
 

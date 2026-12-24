@@ -49,10 +49,12 @@ class AcademicYearPolicy
     }
 
     /**
-     * Determine whether the user can mark an academic year as current.
+     * Determine whether the user can mark an academic year, or any year of the current school, as current.
      */
-    public function makeCurrent(User $user, AcademicYear $academicYear): bool
+    public function makeCurrent(User $user, ?AcademicYear $academicYear = null): bool
     {
-        return $this->canForSchoolRecord($user, SchoolPermission::AcademicYearsManage, $academicYear->school_id);
+        return $academicYear instanceof AcademicYear
+            ? $this->canForSchoolRecord($user, SchoolPermission::AcademicYearsManage, $academicYear->school_id)
+            : $this->canForCurrentSchool($user, SchoolPermission::AcademicYearsManage);
     }
 }

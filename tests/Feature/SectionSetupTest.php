@@ -706,3 +706,33 @@ it('normalizes invalid classFilter values, renders row actions in order, and clo
         ->assertDispatched(SectionFormModal::SECTIONS_CHANGED_EVENT)
         ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'Sections in a closed academic year cannot be edited.');
 });
+
+it('closes the add modal cleanly when the academic year is closed after it opens', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserWithSectionRole($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->current()->create(['name' => '2026-27']);
+    $schoolClass = SchoolClass::factory()->for($school)->create(['name' => 'Class 1', 'sort_order' => 1]);
+
+    actInSchoolForSections($owner, $school);
+
+    $raceComponent = Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $year->id);
+
+    $year->is_current = false;
+    $year->closed_at = now();
+    $year->save();
+
+    $raceComponent
+        ->set('form.class_id', $schoolClass->id)
+        ->set('form.name', 'A')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showFormModal', false)
+        ->assertSet('academicYearId', null)
+        ->assertDispatched(SectionFormModal::SECTIONS_CHANGED_EVENT)
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'Sections in a closed academic year cannot be added.');
+
+    expect(Section::query()->count())->toBe(0);
+});

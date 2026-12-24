@@ -143,7 +143,7 @@
 
                 <div class="flex justify-end gap-2">
                     <flux:modal.close>
-                        <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
+                        <flux:button variant="filled" type="button" wire:loading.attr="disabled" wire:target="save">{{ __('Cancel') }}</flux:button>
                     </flux:modal.close>
 
                     <flux:button x-show="! isClosing" variant="primary" type="submit" :loading="true" data-test="save-academic-year-button">

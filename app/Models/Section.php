@@ -62,6 +62,16 @@ class Section extends Model
     ];
 
     /**
+     * Minimum valid section capacity.
+     */
+    public const int MIN_CAPACITY = 1;
+
+    /**
+     * Maximum valid section capacity.
+     */
+    public const int MAX_CAPACITY = 200;
+
+    /**
      * The "booted" method of the model.
      */
     protected static function booted(): void
@@ -102,8 +112,10 @@ class Section extends Model
 
                 $capacity = $section->capacity;
 
-                if ($capacity < 1 || $capacity > 200) {
-                    throw new InvalidArgumentException('The section capacity must be between 1 and 200.');
+                if ($capacity < self::MIN_CAPACITY || $capacity > self::MAX_CAPACITY) {
+                    throw new InvalidArgumentException(
+                        'The section capacity must be between '.self::MIN_CAPACITY.' and '.self::MAX_CAPACITY.'.',
+                    );
                 }
             }
         });

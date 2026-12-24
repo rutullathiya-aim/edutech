@@ -129,7 +129,7 @@ class Sections extends Component
 
         if ($section->academicYear->isClosed()) {
             $this->clearComputedCaches();
-            Flux::toast(variant: 'danger', text: __('Sections in a closed academic year cannot be deleted.'));
+            Flux::toast(variant: 'danger', text: __(DeleteSection::CLOSED_YEAR_MESSAGE));
 
             return;
         }
@@ -227,7 +227,7 @@ class Sections extends Component
         }
 
         return Section::query()
-            ->select(['id', 'school_id', 'academic_year_id', 'class_id', 'name', 'capacity', 'room', 'class_teacher_user_id', 'updated_at'])
+            ->select(['id', 'school_id', 'academic_year_id', 'class_id', 'name', 'capacity', 'room', 'class_teacher_user_id'])
             ->where('academic_year_id', $selectedYear->id)
             ->with([
                 'schoolClass:id,name,sort_order,status',

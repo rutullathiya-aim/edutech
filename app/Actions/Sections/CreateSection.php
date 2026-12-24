@@ -22,6 +22,11 @@ class CreateSection
     use InteractsWithSectionActions, ValidatesSectionPayload;
 
     /**
+     * Message shown when attempting to add a section to a closed academic year.
+     */
+    public const string CLOSED_YEAR_MESSAGE = 'Sections in a closed academic year cannot be added.';
+
+    /**
      * Authorize, lock the school and target academic year, validate atomically, and create a new section.
      *
      * @param  SectionInput  $input
@@ -65,7 +70,7 @@ class CreateSection
 
                 if ($lockedYear instanceof AcademicYear && $lockedYear->isClosed()) {
                     throw ValidationException::withMessages([
-                        'academic_year_id' => __('The selected academic year is closed.'),
+                        'academic_year_id' => __(self::CLOSED_YEAR_MESSAGE),
                     ]);
                 }
 

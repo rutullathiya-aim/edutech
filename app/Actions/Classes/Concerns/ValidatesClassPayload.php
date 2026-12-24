@@ -40,29 +40,12 @@ trait ValidatesClassPayload
         array $input,
         bool $allowInactive,
         int $defaultSortOrder,
-        ?string $ignoreClassId = null,
-        string $defaultStatus = SchoolClassStatus::Active->value,
         ?string $schoolId = null,
-        bool $checkNameUniqueness = true,
-        ?string $defaultShortName = null,
-        bool $fallbackBlankSortOrderToDefault = true,
-        ?string $defaultName = null,
     ): array {
-        $payload = $this->normalizeClassInput(
-            $input,
-            $defaultSortOrder,
-            $defaultStatus,
-            $defaultShortName,
-            $fallbackBlankSortOrderToDefault,
-            $defaultName,
-        );
-
         return $this->validateNormalizedClassPayload(
-            $payload,
+            $this->normalizeClassInput($input, $defaultSortOrder),
             allowInactive: $allowInactive,
-            ignoreClassId: $ignoreClassId,
             schoolId: $schoolId,
-            checkNameUniqueness: $checkNameUniqueness,
         );
     }
 

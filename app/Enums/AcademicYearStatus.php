@@ -19,4 +19,16 @@ enum AcademicYearStatus: string
             self::Closed => __('Closed'),
         };
     }
+
+    /**
+     * Get the Flux badge color representing this academic year status.
+     */
+    public function badgeColor(): string
+    {
+        return match ($this) {
+            self::Open => 'sky',
+            self::Current => 'green',
+            self::Closed => 'zinc',
+        };
+    }
 }

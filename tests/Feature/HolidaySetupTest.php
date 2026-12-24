@@ -352,3 +352,23 @@ it('supports search, type filter, multi-day modal CRUD, reset, close state reset
 
     expect($largeQueryCount)->toBe($smallQueryCount)->toBeLessThanOrEqual(20);
 });
+
+it('renders the required asterisk on required date pickers like other required Flux fields', function () {
+    $school = School::factory()->active()->create();
+    $owner = setupUserForHolidayUi($school, SchoolRole::Owner);
+
+    CurrentSchool::set($school);
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+
+    actInSchoolForHolidays($owner, $school);
+
+    // Holiday name, From date, and Type are required (3 asterisks); the optional To date picker omits it.
+    $createHtml = Livewire::test(HolidayFormModal::class)
+        ->call('openCreateModal', $year->id)
+        ->html();
+
+    expect(substr_count($createHtml, 'data-required-mark'))->toBe(3);
+});

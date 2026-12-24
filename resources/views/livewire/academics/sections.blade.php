@@ -209,7 +209,7 @@
 
                     <div class="flex justify-end gap-2">
                         <flux:modal.close>
-                            <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
+                            <flux:button variant="filled" type="button" wire:loading.attr="disabled" wire:target="delete">{{ __('Cancel') }}</flux:button>
                         </flux:modal.close>
 
                         <flux:button

@@ -558,12 +558,16 @@ test('Academics Settings and Holidays tabs enforce permissions, remove the stand
 
     expect($school->fresh()->weeklyOffDays())->toBe([6, 7]);
 
-    // Selecting all 7 weekdays as off shows validation error.
+    // Selecting all 7 weekdays as off shows validation error and keeps the user's ticks for correction.
     $allOffLw = Livewire::actingAs($owner)->test(AcademicsSettings::class);
     foreach (range(1, 7) as $day) {
         $allOffLw->set("weeklyOffMap.{$day}", true);
     }
-    $allOffLw->call('save')->assertHasErrors(['weekly_off_days']);
+    $allOffLw->call('save')
+        ->assertHasErrors(['weekly_off_days'])
+        ->assertHasNoErrors(['school'])
+        ->assertSet('weeklyOffMap.1', true)
+        ->assertSet('weeklyOffMap.5', true);
 
     // Livewire Setup\Holidays modal workflow: add single/multi-day, validate bounds, edit, remove, and closed-year read-only mode.
     $holidayLw = Livewire::actingAs($owner)

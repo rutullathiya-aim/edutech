@@ -67,15 +67,7 @@
                         </flux:table.cell>
                         <flux:table.cell>
                             @php($yearStatus = $academicYear->status())
-                            <div class="flex items-center gap-2">
-                                @if ($yearStatus === \App\Enums\AcademicYearStatus::Current)
-                                    <flux:badge color="green" size="sm"><span aria-hidden="true">&#9679;</span> {{ $yearStatus->label() }}</flux:badge>
-                                @elseif ($yearStatus === \App\Enums\AcademicYearStatus::Closed)
-                                    <flux:badge color="zinc" size="sm"><span aria-hidden="true">&#9679;</span> {{ $yearStatus->label() }}</flux:badge>
-                                @else
-                                    <flux:badge color="sky" size="sm"><span aria-hidden="true">&#9679;</span> {{ $yearStatus->label() }}</flux:badge>
-                                @endif
-                            </div>
+                            <flux:badge :color="$yearStatus->badgeColor()" size="sm"><span aria-hidden="true">&#9679;</span> {{ $yearStatus->label() }}</flux:badge>
                         </flux:table.cell>
 
                         @if ($this->canActOnRows)

@@ -239,7 +239,7 @@ it('fails closed on missing or blank expected_version across Academics update, d
     $settingsLw
         ->set('weeklyOffMap.1', true)
         ->call('save')
-        ->assertHasErrors(['weekly_off_days'])
+        ->assertHasErrors(['school'])
         ->assertSet('weeklyOffMap.1', false)
         ->assertSet('weeklyOffMap.6', true)
         ->assertSet('weeklyOffMap.7', true);
@@ -288,9 +288,6 @@ it('translates unique constraint violations to the exact field without substring
         ->not->toHaveKey('code');
 
     expect($subjectTranslator->translate($makeUniqueException("Duplicate entry '01-CS101' for key 'subjects.subjects_school_code_unique'"))->errors())
-        ->toHaveKey('code');
-
-    expect($subjectTranslator->translate($makeUniqueException('UNIQUE constraint failed: subjects.school_id, subjects.code'))->errors())
         ->toHaveKey('code');
 
     expect($yearTranslator->translate($makeUniqueException("Duplicate entry '01-1' for key 'academic_years.ay_school_current_unique'"))->errors())

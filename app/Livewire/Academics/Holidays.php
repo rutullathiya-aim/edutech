@@ -192,7 +192,7 @@ class Holidays extends Component
         }
 
         return Holiday::query()
-            ->select(['id', 'school_id', 'academic_year_id', 'starts_on', 'ends_on', 'name', 'type', 'updated_at'])
+            ->select(['id', 'school_id', 'academic_year_id', 'starts_on', 'ends_on', 'name', 'type'])
             ->where('academic_year_id', $selectedYear->id)
             ->ordered()
             ->get();
