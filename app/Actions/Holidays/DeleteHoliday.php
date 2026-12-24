@@ -28,8 +28,8 @@ class DeleteHoliday
     {
         $school = CurrentSchool::getOrFail();
 
-        // Enforce class-level delete ability (403) before tenant ownership (404) to prevent ID enumeration.
-        $this->authorizeForSchool($actor, $school->id, 'delete', Holiday::class);
+        // Enforce manageAny (403) before tenant ownership (404) to prevent ID enumeration.
+        $this->authorizeForSchool($actor, $school->id, 'manageAny', Holiday::class);
 
         if ($holiday->school_id !== $school->id) {
             throw (new ModelNotFoundException)->setModel(Holiday::class, [$holiday->id]);

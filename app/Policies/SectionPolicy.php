@@ -23,11 +23,13 @@ class SectionPolicy
     }
 
     /**
-     * Determine whether the user can view a specific section.
+     * Determine whether the user may manage sections in the current school at all.
+     *
+     * Checked before resolving a record ID so unauthorized actors get 403 before any 404.
      */
-    public function view(User $user, Section $section): bool
+    public function manageAny(User $user): bool
     {
-        return $this->canForSchoolRecord($user, SchoolPermission::SectionsView, $section->school_id);
+        return $this->canForCurrentSchool($user, SchoolPermission::SectionsManage);
     }
 
     /**
@@ -57,20 +59,10 @@ class SectionPolicy
     }
 
     /**
-     * Determine whether the user can delete sections in the current school or a specific section.
+     * Determine whether the user can delete a specific section.
      */
-    public function delete(User $user, ?Section $section = null): bool
+    public function delete(User $user, Section $section): bool
     {
-        return $section instanceof Section
-            ? $this->canForSchoolRecord($user, SchoolPermission::SectionsManage, $section->school_id)
-            : $this->canForCurrentSchool($user, SchoolPermission::SectionsManage);
-    }
-
-    /**
-     * Sections cannot be permanently deleted.
-     */
-    public function forceDelete(User $user, Section $section): bool
-    {
-        return false;
+        return $this->canForSchoolRecord($user, SchoolPermission::SectionsManage, $section->school_id);
     }
 }

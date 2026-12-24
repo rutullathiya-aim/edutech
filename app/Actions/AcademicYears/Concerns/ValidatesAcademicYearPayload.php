@@ -30,35 +30,6 @@ trait ValidatesAcademicYearPayload
     use AcademicYearValidationRules;
 
     /**
-     * Normalize and validate academic year fields inside the locked transaction.
-     *
-     * @param  AcademicYearInput  $input
-     * @param  int<0, max>  $startYearTolerance
-     * @return array{name: string, starts_on: string, ends_on: string, status: AcademicYearStatus}
-     *
-     * @throws ValidationException
-     */
-    protected function validateAcademicYearPayload(
-        array $input,
-        bool $allowClosed,
-        ?string $ignoreAcademicYearId = null,
-        int $startYearTolerance = 0,
-        ?string $schoolId = null,
-        bool $checkNameUniqueness = true,
-        bool $checkDateOverlap = true,
-    ): array {
-        return $this->validateNormalizedAcademicYearPayload(
-            $this->normalizeAcademicYearInput($input),
-            $allowClosed,
-            $ignoreAcademicYearId,
-            $startYearTolerance,
-            $schoolId,
-            $checkNameUniqueness,
-            $checkDateOverlap,
-        );
-    }
-
-    /**
      * Validate a pre-normalized academic year payload inside the locked transaction.
      *
      * @param  NormalizedAcademicYearInput  $payload

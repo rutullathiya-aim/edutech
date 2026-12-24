@@ -2,85 +2,70 @@
 
 namespace App\Livewire\Academics;
 
-use App\Enums\SchoolRole;
+use App\Actions\Sections\DeleteSection;
 use App\Livewire\Academics\Concerns\InteractsWithAcademicsTableFilters;
-use App\Livewire\Academics\Concerns\InteractsWithSectionModal;
+use App\Livewire\Academics\Concerns\InteractsWithAcademicYearSelector;
 use App\Models\AcademicYear;
 use App\Models\Membership;
 use App\Models\SchoolClass;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\User;
-use App\Support\TenantPermissions;
 use App\Tenant\CurrentSchool;
+use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
- * Manage class sections grouped in a filterable table for each academic year.
+ * List, filter, and delete the sections of one academic year; adding and editing happen in the embedded SectionFormModal.
  *
- * @property-read Collection<int, AcademicYear> $academicYears
- * @property-read AcademicYear|null $selectedAcademicYear
- * @property-read bool $isSelectedYearClosed
  * @property-read Collection<int, SchoolClass> $classes
- * @property-read Collection<int, SchoolClass> $activeClasses
  * @property-read Collection<int, SchoolClass> $filterClasses
  * @property-read Collection<int, Section> $sections
  * @property-read Collection<int, Section> $filteredSections
  * @property-read bool $hasActiveFilters
  * @property-read bool $canCreate
- * @property-read bool $canDelete
  * @property-read bool $canManage
  * @property-read array<string, array{update: bool, delete: bool}> $rowActions
  * @property-read bool $canActOnRows
- * @property-read bool $canAssignClassTeacher
  * @property-read list<string> $disabledClassTeacherUserIds
- * @property-read Collection<int, Membership> $activeClassTeacherCandidates
- * @property-read list<string> $activeClassTeacherUserIds
- * @property-read array<string, string|null> $activeClassTeacherRoleLabels
  */
 class Sections extends Component
 {
-    use InteractsWithAcademicsTableFilters, InteractsWithSectionModal;
-
-    public mixed $academic_year_id = '';
+    use InteractsWithAcademicsTableFilters, InteractsWithAcademicYearSelector;
 
     public mixed $search = '';
 
     public mixed $classFilter = '';
 
-    private bool $selectedAcademicYearLoaded = false;
+    /** Server-locked ULID of the section targeted for deletion. */
+    #[Locked]
+    public ?string $deletingId = null;
 
-    private ?AcademicYear $resolvedSelectedAcademicYear = null;
+    /** Server-locked display label for the delete confirmation modal. */
+    #[Locked]
+    public ?string $deletingLabel = null;
+
+    /** Server-locked optimistic-concurrency token checked on delete. */
+    #[Locked]
+    public ?string $deletingVersion = null;
+
+    /** Whether the delete confirmation modal is visible. Not locked because it is bound with wire:model on <flux:modal>. */
+    public bool $showDeleteModal = false;
 
     /**
-     * Re-verify section-view permission on mount and every subsequent Livewire hydration request.
+     * Re-verify section-view permission on mount and every subsequent Livewire request.
      */
     public function boot(): void
     {
         $this->authorize('viewAny', Section::class);
-    }
-
-    /**
-     * Select the current or most recent academic year by default.
-     */
-    public function mount(): void
-    {
-        $defaultYear = $this->academicYears->firstWhere('is_current', true)
-            ?? $this->academicYears->first();
-
-        $this->academic_year_id = $defaultYear instanceof AcademicYear ? $defaultYear->id : '';
-    }
-
-    /**
-     * Clear cached computed state and stale errors when switching academic years.
-     */
-    public function updatedAcademicYearId(): void
-    {
-        $this->resetValidation();
-        $this->clearComputedCaches();
     }
 
     /**
@@ -113,44 +98,86 @@ class Sections extends Component
     }
 
     /**
-     * Get all academic years in the current school ordered with current year first.
-     *
-     * @return Collection<int, AcademicYear>
+     * Re-read the table after the section modal saved, or found the edited section changed elsewhere.
      */
-    #[Computed]
-    public function academicYears(): Collection
+    #[On(SectionFormModal::SECTIONS_CHANGED_EVENT)]
+    public function refreshSections(): void
     {
-        return AcademicYear::query()
-            ->select(['id', 'school_id', 'name', 'starts_on', 'is_current', 'closed_at'])
-            ->orderByDesc('is_current')
-            ->ordered()
-            ->get();
+        $this->clearComputedCaches();
     }
 
     /**
-     * Get the currently selected academic year, memoizing null safely within the request.
+     * Clear delete confirmation state when the modal closes, or block unauthorized client opens.
      */
-    #[Computed]
-    public function selectedAcademicYear(): ?AcademicYear
+    public function updatedShowDeleteModal(mixed $value): void
     {
-        if (! $this->selectedAcademicYearLoaded) {
-            $yearId = is_string($this->academic_year_id) ? trim($this->academic_year_id) : '';
-            $this->resolvedSelectedAcademicYear = $yearId !== '' && Str::isUlid($yearId)
-                ? $this->academicYears->firstWhere('id', $yearId)
-                : null;
-            $this->selectedAcademicYearLoaded = true;
+        if ($value !== true || ! $this->canManage || $this->deletingId === null || $this->isSelectedYearClosed) {
+            $this->resetDeleteModal();
+        }
+    }
+
+    /**
+     * Open the confirmation modal before deleting a section in an open academic year.
+     */
+    public function confirmDelete(mixed $sectionId): void
+    {
+        // Enforce manageAny (403) before validating ID format or running the scoped lookup (404).
+        $this->authorize('manageAny', Section::class);
+
+        $section = $this->findSchoolSectionOrFail($sectionId);
+        $this->authorize('delete', $section);
+
+        if ($section->academicYear->isClosed()) {
+            $this->clearComputedCaches();
+            Flux::toast(variant: 'danger', text: __('Sections in a closed academic year cannot be deleted.'));
+
+            return;
         }
 
-        return $this->resolvedSelectedAcademicYear;
+        $this->deletingId = $section->id;
+        $this->deletingLabel = "{$section->schoolClass->name} - {$section->name}";
+        $this->deletingVersion = $section->versionToken();
+        $this->showDeleteModal = true;
     }
 
     /**
-     * Determine whether the selected academic year is closed (read-only).
+     * Delete the section targeted by the confirmation modal.
      */
-    #[Computed]
-    public function isSelectedYearClosed(): bool
+    public function delete(DeleteSection $deleteSection): void
     {
-        return $this->selectedAcademicYear?->isClosed() ?? false;
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('manageAny', Section::class);
+
+        if ($this->deletingId === null) {
+            $this->resetDeleteModal();
+
+            return;
+        }
+
+        try {
+            $section = $this->findSchoolSectionOrFail($this->deletingId);
+            $deleteSection->handle($actor, $section, $this->deletingVersion);
+        } catch (ModelNotFoundException) {
+            $this->finishDelete();
+            Flux::toast(variant: 'danger', text: __('This section no longer exists.'));
+
+            return;
+        } catch (ValidationException $exception) {
+            $this->finishDelete();
+
+            $message = collect($exception->errors())->flatten()->first();
+            Flux::toast(variant: 'danger', text: is_string($message) ? $message : __('Unable to delete section.'));
+
+            return;
+        }
+
+        $this->finishDelete();
+        Flux::toast(variant: 'success', text: __('Section deleted.'));
     }
 
     /**
@@ -168,20 +195,7 @@ class Sections extends Component
     }
 
     /**
-     * Get active classes available when creating or editing a section.
-     *
-     * @return Collection<int, SchoolClass>
-     */
-    #[Computed]
-    public function activeClasses(): Collection
-    {
-        return $this->classes
-            ->filter(static fn (SchoolClass $schoolClass): bool => $schoolClass->isActive())
-            ->values();
-    }
-
-    /**
-     * Get classes relevant to the toolbar filter (all active classes plus any inactive class with sections in this year).
+     * Get classes for the toolbar filter: all active classes plus any inactive class with sections in this year.
      *
      * @return Collection<int, SchoolClass>
      */
@@ -268,7 +282,7 @@ class Sections extends Component
     }
 
     /**
-     * Determine whether the current user can create new sections.
+     * Determine whether the current user can add sections.
      */
     #[Computed]
     public function canCreate(): bool
@@ -277,21 +291,12 @@ class Sections extends Component
     }
 
     /**
-     * Determine whether the current user can delete sections in this school.
-     */
-    #[Computed]
-    public function canDelete(): bool
-    {
-        return auth()->user()?->can('delete', Section::class) ?? false;
-    }
-
-    /**
-     * Determine whether the current user can create or update sections in this school.
+     * Determine whether the current user may manage sections at all, which decides whether the modals are mounted.
      */
     #[Computed]
     public function canManage(): bool
     {
-        return $this->canCreate || $this->canUpdateInCollection($this->sections);
+        return auth()->user()?->can('manageAny', Section::class) ?? false;
     }
 
     /**
@@ -304,7 +309,7 @@ class Sections extends Component
     {
         $user = auth()->user();
 
-        if (! $user instanceof User) {
+        if (! $user instanceof User || ! $this->canManage) {
             return [];
         }
 
@@ -333,15 +338,6 @@ class Sections extends Component
         }
 
         return false;
-    }
-
-    /**
-     * Determine whether the current user can assign or unassign class teachers.
-     */
-    #[Computed]
-    public function canAssignClassTeacher(): bool
-    {
-        return auth()->user()?->can('assignClassTeacher', Section::class) ?? false;
     }
 
     /**
@@ -377,87 +373,7 @@ class Sections extends Component
     }
 
     /**
-     * Load active staff members eligible to serve as class teachers in the current school.
-     *
-     * @return Collection<int, Membership>
-     */
-    #[Computed]
-    public function activeClassTeacherCandidates(): Collection
-    {
-        if (! $this->canAssignClassTeacher) {
-            return new Collection;
-        }
-
-        $schoolId = CurrentSchool::idOrFail();
-        $guardName = (string) config('auth.defaults.guard', 'web');
-
-        return TenantPermissions::runForTeamId($schoolId, static fn (): Collection => Membership::query()
-            ->where('school_id', $schoolId)
-            ->effectivelyActiveStaff()
-            ->withSchoolRole(SchoolRole::staffCases(), $schoolId)
-            ->with([
-                'user:id,name',
-                'user.roles' => static function ($query) use ($schoolId, $guardName): void {
-                    $query->where('roles.guard_name', $guardName)
-                        ->wherePivot('school_id', $schoolId)
-                        ->where(static function ($roleScope) use ($schoolId): void {
-                            $roleScope->whereNull('roles.school_id')
-                                ->orWhere('roles.school_id', $schoolId);
-                        });
-                },
-                'staffProfile:id,school_id,membership_id,status',
-            ])
-            ->get()
-            ->sortBy(static function (Membership $membership): string {
-                $role = $membership->staffRole();
-                $priority = $role === SchoolRole::Teacher ? '0' : '1';
-                $name = strtolower($membership->user->name ?? '');
-
-                return "{$priority}|{$name}";
-            })
-            ->values());
-    }
-
-    /**
-     * Get the user IDs of staff members who currently hold an active membership in the current school.
-     *
-     * @return list<string>
-     */
-    #[Computed]
-    public function activeClassTeacherUserIds(): array
-    {
-        $ids = [];
-
-        foreach ($this->activeClassTeacherCandidates as $candidate) {
-            $ids[] = $candidate->user_id;
-        }
-
-        return $ids;
-    }
-
-    /**
-     * Map candidate user IDs to their resolved school role value for fast dropdown rendering.
-     *
-     * @return array<string, string|null>
-     */
-    #[Computed]
-    public function activeClassTeacherRoleLabels(): array
-    {
-        $schoolId = CurrentSchool::idOrFail();
-
-        return TenantPermissions::runForTeamId($schoolId, function (): array {
-            $labels = [];
-
-            foreach ($this->activeClassTeacherCandidates as $candidate) {
-                $labels[$candidate->user_id] = $candidate->staffRole()?->value;
-            }
-
-            return $labels;
-        });
-    }
-
-    /**
-     * Render the sections setup page.
+     * Render the sections tab panel.
      */
     public function render(): View
     {
@@ -467,7 +383,7 @@ class Sections extends Component
     /**
      * Invalidate only filter-dependent computed caches when search or class filter state changes.
      */
-    protected function clearFilterCaches(): void
+    private function clearFilterCaches(): void
     {
         unset(
             $this->filteredSections,
@@ -479,29 +395,59 @@ class Sections extends Component
     }
 
     /**
-     * Invalidate cached computed properties after year change or section mutation.
+     * Invalidate cached computed properties after a year change or section mutation.
      */
     protected function clearComputedCaches(): void
     {
-        $this->selectedAcademicYearLoaded = false;
-        $this->resolvedSelectedAcademicYear = null;
+        $this->clearAcademicYearSelectorCaches();
         $this->clearFilterCaches();
 
         unset(
-            $this->academicYears,
-            $this->selectedAcademicYear,
-            $this->isSelectedYearClosed,
             $this->classes,
-            $this->activeClasses,
             $this->filterClasses,
             $this->sections,
             $this->canCreate,
-            $this->canDelete,
             $this->canManage,
-            $this->activeClassTeacherCandidates,
-            $this->activeClassTeacherUserIds,
-            $this->activeClassTeacherRoleLabels,
         );
+    }
+
+    /**
+     * Close the delete confirmation and re-read the table.
+     */
+    private function finishDelete(): void
+    {
+        $this->resetDeleteModal();
+        $this->clearComputedCaches();
+    }
+
+    /**
+     * Clear pending delete confirmation state.
+     */
+    private function resetDeleteModal(): void
+    {
+        $this->reset(['deletingId', 'deletingLabel', 'deletingVersion']);
+        $this->showDeleteModal = false;
+    }
+
+    /**
+     * Resolve a section belonging to the current school or abort cleanly for tampered input.
+     *
+     * @throws ModelNotFoundException<Section>
+     */
+    private function findSchoolSectionOrFail(mixed $sectionId): Section
+    {
+        $trimmedId = is_string($sectionId) ? trim($sectionId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
+        }
+
+        return Section::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', CurrentSchool::idOrFail())
+            ->whereKey($trimmedId)
+            ->with(['academicYear:id,school_id,closed_at', 'schoolClass:id,school_id,name'])
+            ->firstOrFail();
     }
 
     /**

@@ -74,10 +74,10 @@ class Index extends Component
     }
 
     /**
-     * Refresh the header's current academic year after a child tab modifies academic years.
+     * Refresh the header's current academic year after the academic year modal saves.
      * Resets the manual memoization and Livewire's computed cache so the next access re-queries the database.
      */
-    #[On(AcademicYears::ACADEMIC_YEAR_UPDATED_EVENT)]
+    #[On(AcademicYearFormModal::ACADEMIC_YEARS_CHANGED_EVENT)]
     public function refreshCurrentAcademicYear(): void
     {
         $this->currentAcademicYearLoaded = false;

@@ -23,11 +23,13 @@ class AcademicYearPolicy
     }
 
     /**
-     * Determine whether the user can view a specific academic year.
+     * Determine whether the user may manage academic years in the current school at all.
+     *
+     * Checked before resolving a record ID so unauthorized actors get 403 before any 404.
      */
-    public function view(User $user, AcademicYear $academicYear): bool
+    public function manageAny(User $user): bool
     {
-        return $this->canForSchoolRecord($user, SchoolPermission::AcademicYearsView, $academicYear->school_id);
+        return $this->canForCurrentSchool($user, SchoolPermission::AcademicYearsManage);
     }
 
     /**
@@ -52,21 +54,5 @@ class AcademicYearPolicy
     public function makeCurrent(User $user, AcademicYear $academicYear): bool
     {
         return $this->canForSchoolRecord($user, SchoolPermission::AcademicYearsManage, $academicYear->school_id);
-    }
-
-    /**
-     * Academic years are closed rather than deleted to preserve historical records.
-     */
-    public function delete(User $user, AcademicYear $academicYear): bool
-    {
-        return false;
-    }
-
-    /**
-     * Academic years cannot be permanently deleted.
-     */
-    public function forceDelete(User $user, AcademicYear $academicYear): bool
-    {
-        return false;
     }
 }

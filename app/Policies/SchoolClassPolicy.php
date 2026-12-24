@@ -23,11 +23,13 @@ class SchoolClassPolicy
     }
 
     /**
-     * Determine whether the user can view a specific class.
+     * Determine whether the user may manage classes in the current school at all.
+     *
+     * Checked before resolving a record ID so unauthorized actors get 403 before any 404.
      */
-    public function view(User $user, SchoolClass $schoolClass): bool
+    public function manageAny(User $user): bool
     {
-        return $this->canForSchoolRecord($user, SchoolPermission::ClassesView, $schoolClass->school_id);
+        return $this->canForCurrentSchool($user, SchoolPermission::ClassesManage);
     }
 
     /**
@@ -44,21 +46,5 @@ class SchoolClassPolicy
     public function update(User $user, SchoolClass $schoolClass): bool
     {
         return $this->canForSchoolRecord($user, SchoolPermission::ClassesManage, $schoolClass->school_id);
-    }
-
-    /**
-     * Classes are marked inactive rather than deleted to preserve historical references.
-     */
-    public function delete(User $user, SchoolClass $schoolClass): bool
-    {
-        return false;
-    }
-
-    /**
-     * Classes cannot be permanently deleted.
-     */
-    public function forceDelete(User $user, SchoolClass $schoolClass): bool
-    {
-        return false;
     }
 }

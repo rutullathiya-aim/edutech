@@ -1862,7 +1862,7 @@ it('keeps tolerance 1 on drifted linked years when ends_on is invalid and suppor
     }
 });
 
-it('enforces AcademicYearPolicy view, delete, and forceDelete parity and customizes required and max messages', function () {
+it('enforces AcademicYearPolicy manageAny and denies delete, and customizes required and max messages', function () {
     $schoolA = School::factory()->create();
     $schoolB = School::factory()->create();
     $owner = createAcademicYearActionActor($schoolA, SchoolRole::Owner);
@@ -1878,12 +1878,12 @@ it('enforces AcademicYearPolicy view, delete, and forceDelete parity and customi
     CurrentSchool::set($schoolA);
     setPermissionsTeamId($schoolA->id);
 
-    expect($owner->can('view', $yearA))->toBeTrue()
-        ->and($teacher->can('view', $yearA))->toBeTrue()
-        ->and($parent->can('view', $yearA))->toBeFalse()
-        ->and($owner->can('view', $yearB))->toBeFalse()
-        ->and($owner->can('delete', $yearA))->toBeFalse()
-        ->and($owner->can('forceDelete', $yearA))->toBeFalse();
+    expect($owner->can('manageAny', AcademicYear::class))->toBeTrue()
+        ->and($teacher->can('manageAny', AcademicYear::class))->toBeFalse()
+        ->and($parent->can('manageAny', AcademicYear::class))->toBeFalse()
+        ->and($owner->can('update', $yearA))->toBeTrue()
+        ->and($owner->can('update', $yearB))->toBeFalse()
+        ->and($owner->can('delete', $yearA))->toBeFalse();
 
     try {
         app(CreateAcademicYear::class)->handle($owner, [

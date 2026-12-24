@@ -81,11 +81,6 @@ class SchoolClass extends Model
     ];
 
     /**
-     * Memoized result of hasLinkedData() to avoid duplicate queries per request.
-     */
-    protected ?bool $hasLinkedDataMemo = null;
-
-    /**
      * The "booted" method of the model.
      */
     protected static function booted(): void
@@ -179,17 +174,11 @@ class SchoolClass extends Model
 
     /**
      * Determine whether any school data already references this class in a single short-circuiting query.
-     * Result is memoized per model instance to avoid duplicate queries in the same request.
-     * Memo is cleared on refresh() to prevent stale results.
      */
     public function hasLinkedData(): bool
     {
         if (! $this->exists || $this->getKey() === null) {
             return false;
-        }
-
-        if (isset($this->hasLinkedDataMemo)) {
-            return $this->hasLinkedDataMemo;
         }
 
         $clauses = [];
@@ -211,7 +200,7 @@ class SchoolClass extends Model
             $bindings,
         );
 
-        return $this->hasLinkedDataMemo = (bool) ($row->has_linked_data ?? false);
+        return (bool) ($row->has_linked_data ?? false);
     }
 
     /**
@@ -243,26 +232,6 @@ class SchoolClass extends Model
     public function isInactive(): bool
     {
         return $this->status === SchoolClassStatus::Inactive;
-    }
-
-    /**
-     * Refresh the model from the database, clearing any memoized state.
-     */
-    public function refresh(): static
-    {
-        $this->hasLinkedDataMemo = null;
-
-        return parent::refresh();
-    }
-
-    /**
-     * Refresh the model for update (lock for update), clearing any memoized state.
-     */
-    public function refreshForUpdate(): static
-    {
-        $this->hasLinkedDataMemo = null;
-
-        return parent::refreshForUpdate();
     }
 
     /**

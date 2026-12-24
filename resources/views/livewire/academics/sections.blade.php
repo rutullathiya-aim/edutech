@@ -6,6 +6,7 @@
             <div class="min-w-48">
                 <flux:select
                     wire:model.live="academic_year_id"
+                    :aria-label="__('Academic year')"
                     data-test="section-year-selector"
                 >
                     @foreach ($this->academicYears as $year)
@@ -34,6 +35,7 @@
                 <flux:input
                     wire:model.live.debounce.300ms="search"
                     :placeholder="__('Search section, class, or room...')"
+                    :aria-label="__('Search sections')"
                     icon="magnifying-glass"
                     clearable
                     data-test="sections-search"
@@ -63,7 +65,7 @@
 
             @if ($this->canCreate && $this->selectedAcademicYear && ! $this->isSelectedYearClosed)
                 <div class="w-full md:w-auto md:ml-auto">
-                    <flux:button variant="primary" wire:click="openCreateModal" icon="plus" class="w-full md:w-auto" data-test="add-section-button">{{ __('Add section') }}</flux:button>
+                    <flux:button variant="primary" wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Academics\SectionFormModal::OPEN_CREATE_EVENT) }}, { academicYearId: {{ \Illuminate\Support\Js::from($this->selectedAcademicYear->id) }} })" icon="plus" class="w-full md:w-auto" data-test="add-section-button">{{ __('Add section') }}</flux:button>
                 </div>
             @endif
         </div>
@@ -146,7 +148,7 @@
                                             @if ($canUpdateSection)
                                                 <flux:menu.item
                                                     icon="pencil-square"
-                                                    wire:click="openEditModal({{ \Illuminate\Support\Js::from($section->id) }})"
+                                                    wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Academics\SectionFormModal::OPEN_EDIT_EVENT) }}, { sectionId: {{ \Illuminate\Support\Js::from($section->id) }} })"
                                                     data-test="edit-section-{{ $section->id }}"
                                                 >
                                                     {{ __('Edit') }}
@@ -184,160 +186,11 @@
         </flux:table>
     </flux:card>
 
-    @if (($this->canManage || $this->canDelete) && $this->selectedAcademicYear && ! $this->isSelectedYearClosed)
-        <flux:modal
-            name="section-form-modal"
-            wire:model="showFormModal"
-            class="w-full max-w-lg"
-        >
-            @if ($showFormModal)
-                <form
-                    wire:submit="save"
-                    x-data="{
-                        saving: false,
-                        _unsub: null,
-                        init() {
-                            this._unsub = $wire.intercept('save', ({ action, onFinish }) => {
-                                if (this.saving) {
-                                    action.cancel();
-                                    return;
-                                }
-                                this.saving = true;
-                                onFinish(() => {
-                                    this.saving = false;
-                                });
-                            });
-                        },
-                        destroy() {
-                            this._unsub?.();
-                        },
-                    }"
-                    class="space-y-6"
-                >
-                    <div>
-                        <flux:heading size="lg">
-                            {{ $editingId !== null ? __('Edit section') : __('Add section') }}
-                        </flux:heading>
-                        <flux:subheading>
-                            {{ __('Configure the section under :year.', ['year' => $this->selectedAcademicYear?->name ?? '']) }}
-                        </flux:subheading>
-                    </div>
+    @if ($this->canManage)
+        <livewire:academics.section-form-modal :key="'section-form-modal'" />
+    @endif
 
-                    <div class="flex flex-col gap-4">
-                        <div>
-                            <flux:select
-                                wire:model="form.class_id"
-                                :label="__('Class')"
-                                :placeholder="__('Select class')"
-                                :disabled="$isIdentityLocked"
-                                required
-                                data-test="section-class-select"
-                            >
-                                @if (is_string($editingOriginalClassId) && $editingOriginalClassId !== '' && ! $this->activeClasses->contains('id', $editingOriginalClassId))
-                                    <flux:select.option :value="$editingOriginalClassId" wire:key="class-option-{{ $editingOriginalClassId }}">
-                                        {{ $editingOriginalClassName }} ({{ __('Inactive') }})
-                                    </flux:select.option>
-                                @endif
-                                @foreach ($this->activeClasses as $classOption)
-                                    <flux:select.option :value="$classOption->id" wire:key="class-option-{{ $classOption->id }}">
-                                        {{ $classOption->name }}
-                                    </flux:select.option>
-                                @endforeach
-                            </flux:select>
-
-                            @if ($isIdentityLocked)
-                                <flux:text class="mt-2 text-xs" data-test="identity-locked-hint">{{ __('Class and section name are locked because student enrollments or attendance records already exist.') }}</flux:text>
-                            @endif
-                        </div>
-
-                        <flux:input
-                            wire:model="form.name"
-                            :label="__('Section name')"
-                            type="text"
-                            placeholder="A"
-                            :disabled="$isIdentityLocked"
-                            required
-                            data-test="section-name-input"
-                        />
-
-                        <div class="grid gap-4 sm:grid-cols-2">
-                            <flux:input
-                                wire:model="form.capacity"
-                                :label="__('Capacity (optional)')"
-                                type="number"
-                                min="1"
-                                max="200"
-                                placeholder="40"
-                                data-test="section-capacity-input"
-                            />
-
-                            <flux:input
-                                wire:model="form.room"
-                                :label="__('Room (optional)')"
-                                type="text"
-                                placeholder="Room 101"
-                                data-test="section-room-input"
-                            />
-                        </div>
-
-                        @if ($this->canAssignClassTeacher)
-                            <flux:select
-                                wire:model="form.class_teacher_user_id"
-                                :label="__('Class teacher (optional)')"
-                                data-test="section-class-teacher-select"
-                            >
-                                <flux:select.option value="">{{ __('Unassigned') }}</flux:select.option>
-
-                                @if (
-                                    is_string($editingOriginalClassTeacherId)
-                                    && $editingOriginalClassTeacherId !== ''
-                                    && ! in_array($editingOriginalClassTeacherId, $this->activeClassTeacherUserIds, true)
-                                )
-                                    <flux:select.option
-                                        :value="$editingOriginalClassTeacherId"
-                                        disabled
-                                        wire:key="teacher-form-opt-disabled-{{ $editingOriginalClassTeacherId }}"
-                                    >
-                                        {{ $editingOriginalClassTeacherName }} ({{ __('Disabled') }})
-                                    </flux:select.option>
-                                @endif
-
-                                @foreach ($this->activeClassTeacherCandidates as $candidate)
-                                    @php($candidateRole = $this->activeClassTeacherRoleLabels[$candidate->user_id] ?? null)
-                                    <flux:select.option
-                                        :value="$candidate->user_id"
-                                        wire:key="teacher-form-opt-{{ $candidate->user_id }}"
-                                    >
-                                        {{ $candidate->user?->name ?? '' }}@if ($candidateRole !== null) ({{ $candidateRole }})@endif
-                                    </flux:select.option>
-                                @endforeach
-                            </flux:select>
-                        @endif
-                    </div>
-
-                    <flux:error name="form.academic_year_id" />
-                    <flux:error name="form.section" />
-
-                    <div class="flex justify-end gap-2">
-                        <flux:modal.close>
-                            <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
-                        </flux:modal.close>
-
-                        <flux:button
-                            variant="primary"
-                            type="submit"
-                            wire:loading.attr="disabled"
-                            wire:target="save"
-                            x-bind:disabled="saving"
-                            data-test="save-section-button"
-                        >
-                            {{ $editingId !== null ? __('Update section') : __('Save section') }}
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
-
+    @if ($this->canManage && $this->selectedAcademicYear && ! $this->isSelectedYearClosed)
         <flux:modal
             name="delete-section-modal"
             wire:model="showDeleteModal"

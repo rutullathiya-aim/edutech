@@ -4,36 +4,28 @@ namespace App\Livewire\Academics;
 
 use App\Enums\AcademicYearStatus;
 use App\Livewire\Academics\Concerns\InteractsWithAcademicsTableFilters;
-use App\Livewire\Academics\Concerns\InteractsWithAcademicYearModal;
 use App\Models\AcademicYear;
+use App\Models\User;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
- * Manage school academic years, current-year switching, and closing confirmation.
+ * List and filter school academic years; adding, editing, and closing happen in the embedded AcademicYearFormModal.
  *
  * @property-read Collection<int, AcademicYear> $academicYears
  * @property-read Collection<int, AcademicYear> $filteredAcademicYears
  * @property-read bool $hasActiveFilters
  * @property-read bool $canCreate
  * @property-read bool $canManage
+ * @property-read array<string, array{update: bool}> $rowActions
  * @property-read bool $canActOnRows
- * @property-read list<AcademicYearStatus> $statusOptions
- * @property-read bool $isClosingSelected
- * @property-read bool $willSwitchCurrentYear
- * @property-read string|null $endedWarningDate
- * @property-read string $schoolTodayDate
  */
 class AcademicYears extends Component
 {
-    use InteractsWithAcademicsTableFilters, InteractsWithAcademicYearModal;
-
-    /**
-     * Browser event dispatched after a save that changes which academic year is current or renames the current year.
-     */
-    public const string ACADEMIC_YEAR_UPDATED_EVENT = 'academic-year-updated';
+    use InteractsWithAcademicsTableFilters;
 
     public mixed $search = '';
 
@@ -74,6 +66,15 @@ class AcademicYears extends Component
     {
         $this->reset(['search', 'statusFilter']);
         $this->clearFilterCaches();
+    }
+
+    /**
+     * Re-read the table after the academic year modal saved, or found the edited year changed elsewhere.
+     */
+    #[On(AcademicYearFormModal::ACADEMIC_YEARS_CHANGED_EVENT)]
+    public function refreshAcademicYears(): void
+    {
+        $this->clearComputedCaches();
     }
 
     /**
@@ -135,27 +136,50 @@ class AcademicYears extends Component
     }
 
     /**
-     * Determine whether the current user can create or update academic years in the current school.
+     * Determine whether the current user may manage academic years at all, which decides whether the modal is mounted.
      */
     #[Computed]
     public function canManage(): bool
     {
-        return $this->canCreate || $this->canUpdateInCollection(
-            $this->academicYears,
-            static fn (AcademicYear $academicYear): bool => ! $academicYear->isClosed(),
-        );
+        return auth()->user()?->can('manageAny', AcademicYear::class) ?? false;
     }
 
     /**
-     * Determine whether any listed row exposes the Edit button for the current user.
+     * Compute per-row action permissions once for the displayed years; closed years are read-only.
+     *
+     * @return array<string, array{update: bool}>
+     */
+    #[Computed]
+    public function rowActions(): array
+    {
+        $user = auth()->user();
+
+        if (! $user instanceof User || ! $this->canManage) {
+            return [];
+        }
+
+        $actions = [];
+
+        foreach ($this->filteredAcademicYears as $academicYear) {
+            $actions[$academicYear->id] = ['update' => ! $academicYear->isClosed() && $user->can('update', $academicYear)];
+        }
+
+        return $actions;
+    }
+
+    /**
+     * Determine whether any displayed academic year row exposes the Edit button.
      */
     #[Computed]
     public function canActOnRows(): bool
     {
-        return $this->canUpdateInCollection(
-            $this->filteredAcademicYears,
-            static fn (AcademicYear $academicYear): bool => ! $academicYear->isClosed(),
-        );
+        foreach ($this->rowActions as $flags) {
+            if ($flags['update']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -169,11 +193,12 @@ class AcademicYears extends Component
     /**
      * Invalidate only table-filter computed caches when search or status filter state changes.
      */
-    protected function clearFilterCaches(): void
+    private function clearFilterCaches(): void
     {
         unset(
             $this->filteredAcademicYears,
             $this->hasActiveFilters,
+            $this->rowActions,
             $this->canActOnRows,
         );
     }
@@ -181,10 +206,9 @@ class AcademicYears extends Component
     /**
      * Invalidate all request-cached computed properties before re-rendering.
      */
-    protected function clearComputedCaches(): void
+    private function clearComputedCaches(): void
     {
         $this->clearFilterCaches();
-        $this->clearModalComputedCaches();
 
         unset(
             $this->academicYears,

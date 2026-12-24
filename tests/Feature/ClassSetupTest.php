@@ -3,6 +3,7 @@
 use App\Enums\SchoolClassStatus;
 use App\Enums\SchoolRole;
 use App\Livewire\Academics\Classes;
+use App\Livewire\Academics\ClassFormModal;
 use App\Models\Activity;
 use App\Models\FeeStructureLine;
 use App\Models\Membership;
@@ -51,11 +52,11 @@ function actInSchoolForClasses(User $user, School $school): void
 }
 
 /**
- * Extract the decoded Livewire snapshot for the embedded Classes child component.
+ * Extract the decoded Livewire snapshot for an embedded class component.
  *
  * @return array<string, mixed>
  */
-function classSnapshotFromHtml(string $html): array
+function classSnapshotFromHtml(string $html, string $componentName = 'academics.classes'): array
 {
     preg_match_all('/wire:snapshot="([^"]+)"/', $html, $matches);
 
@@ -63,12 +64,12 @@ function classSnapshotFromHtml(string $html): array
         /** @var array<string, mixed> $decoded */
         $decoded = json_decode(html_entity_decode($encoded, ENT_QUOTES | ENT_HTML5), true);
 
-        if (($decoded['memo']['name'] ?? null) === 'academics.classes') {
+        if (($decoded['memo']['name'] ?? null) === $componentName) {
             return $decoded;
         }
     }
 
-    test()->fail('Classes Livewire snapshot not found in response.');
+    test()->fail("{$componentName} Livewire snapshot not found in response.");
 }
 
 it('redirects guests to login when visiting the classes setup page', function () {
@@ -146,15 +147,15 @@ it('forbids Teacher and Accountant from mutating classes through Livewire action
 
     $originalOrder = SchoolClass::ordered()->pluck('id')->all();
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openCreateModal')
         ->assertForbidden();
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $activeClass->id)
         ->assertForbidden();
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('form.name', 'Class 9')
         ->set('form.status', SchoolClassStatus::Inactive->value)
         ->call('save')
@@ -185,7 +186,7 @@ it('allows Owner and Admin to create, edit, and toggle active/inactive class sta
     actInSchoolForClasses($user, $school);
 
     // Create custom class with blank short_name & sort_order -> status select omitted on create, optional sort_order auto-assigned
-    $createComponent = Livewire::test(Classes::class)
+    $createComponent = Livewire::test(ClassFormModal::class)
         ->call('openCreateModal')
         ->assertSet('showFormModal', true)
         ->assertSet('form.status', SchoolClassStatus::Active->value)
@@ -203,6 +204,7 @@ it('allows Owner and Admin to create, edit, and toggle active/inactive class sta
         ->set('form.short_name', '')
         ->call('save')
         ->assertHasNoErrors()
+        ->assertDispatched(ClassFormModal::CLASSES_CHANGED_EVENT)
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
         ->assertSet('editingWasActive', false)
@@ -219,18 +221,18 @@ it('allows Owner and Admin to create, edit, and toggle active/inactive class sta
         ->and($customClass->isActive())->toBeTrue();
 
     // Edit active class -> status select and required prefilled sort_order shown, warning shown live only when switching Active -> Inactive
-    $editComponent = Livewire::test(Classes::class)
+    $editComponent = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $customClass->id)
         ->assertSet('editingId', $customClass->id)
         ->assertSet('editingWasActive', true)
         ->assertSet('form.sort_order', 1)
         ->assertSet('form.status', SchoolClassStatus::Active->value)
-        ->assertSet('willInactivateClass', false)
         ->assertSeeHtml('wire:model="form.sort_order"')
         ->assertSee('Sort order')
         ->assertSeeHtml('data-test="class-sort-order-input"')
         ->assertSeeHtml('data-test="class-status-select"')
-        ->assertDontSeeHtml('data-test="inactivate-class-warning"');
+        ->assertSeeHtml('x-show="willInactivate"')
+        ->assertSeeHtml('data-test="inactivate-class-warning"');
 
     expect($editComponent->get('statusOptions'))->toBe(SchoolClassStatus::cases());
 
@@ -238,8 +240,6 @@ it('allows Owner and Admin to create, edit, and toggle active/inactive class sta
         ->set('form.name', 'Pre-Nursery')
         ->set('form.short_name', 'Pre')
         ->set('form.status', SchoolClassStatus::Inactive->value)
-        ->assertSet('willInactivateClass', true)
-        ->assertSeeHtml('data-test="inactivate-class-warning"')
         ->call('save')
         ->assertHasNoErrors()
         ->assertSet('editingId', null);
@@ -250,11 +250,10 @@ it('allows Owner and Admin to create, edit, and toggle active/inactive class sta
         ->and($customClass->fresh()->isInactive())->toBeTrue();
 
     // Edit already-inactive class -> no inactivation warning shown and re-activation works cleanly
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $customClass->id)
         ->assertSet('editingWasActive', false)
         ->assertSet('form.status', SchoolClassStatus::Inactive->value)
-        ->assertSet('willInactivateClass', false)
         ->assertDontSeeHtml('data-test="inactivate-class-warning"')
         ->set('form.status', SchoolClassStatus::Active->value)
         ->call('save')
@@ -303,7 +302,7 @@ it('blocks IDOR attempts against another schools class in Livewire and over HTTP
 
     actInSchoolForClasses($ownerA, $schoolA);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $classB->id)
         ->assertNotFound();
 
@@ -311,7 +310,7 @@ it('blocks IDOR attempts against another schools class in Livewire and over HTTP
         ->get(route('academics.index', ['school' => $schoolA->id, 'tab' => 'classes']))
         ->assertOk();
 
-    $snapshot = classSnapshotFromHtml($pageResponse->getContent());
+    $snapshot = classSnapshotFromHtml($pageResponse->getContent(), 'academics.class-form-modal');
 
     $this->actingAs($ownerA)
         ->withHeader('X-Livewire', 'true')
@@ -348,19 +347,19 @@ it('locks server-owned modal properties on classes against client-side tampering
 
     actInSchoolForClasses($owner, $school);
 
-    expect(fn () => Livewire::test(Classes::class)->set('editingId', $schoolClass->id))
+    expect(fn () => Livewire::test(ClassFormModal::class)->set('editingId', $schoolClass->id))
         ->toThrow(CannotUpdateLockedPropertyException::class);
 
-    expect(fn () => Livewire::test(Classes::class)->set('isNameLocked', true))
+    expect(fn () => Livewire::test(ClassFormModal::class)->set('isNameLocked', true))
         ->toThrow(CannotUpdateLockedPropertyException::class);
 
-    expect(fn () => Livewire::test(Classes::class)->set('editingOriginalName', $schoolClass->name))
+    expect(fn () => Livewire::test(ClassFormModal::class)->set('editingOriginalName', $schoolClass->name))
         ->toThrow(CannotUpdateLockedPropertyException::class);
 
-    expect(fn () => Livewire::test(Classes::class)->set('editingWasActive', false))
+    expect(fn () => Livewire::test(ClassFormModal::class)->set('editingWasActive', false))
         ->toThrow(CannotUpdateLockedPropertyException::class);
 
-    expect(fn () => Livewire::test(Classes::class)->set('editingVersion', 'tampered-version'))
+    expect(fn () => Livewire::test(ClassFormModal::class)->set('editingVersion', 'tampered-version'))
         ->toThrow(CannotUpdateLockedPropertyException::class);
 });
 
@@ -383,32 +382,32 @@ it('validates class name, short name, sort order, status, and uniqueness inside 
 
     actInSchoolForClasses($owner, $schoolA);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('form.name', '')
         ->call('save')
         ->assertHasErrors(['form.name']);
 
     $class1 = SchoolClass::where('name', 'Class 1')->firstOrFail();
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $class1->id)
         ->set('form.status', 'invalid-status')
         ->call('save')
         ->assertHasErrors(['form.status']);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('form.name', 'Class 1')
         ->call('save')
         ->assertHasErrors(['form.name']);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('form.name', 'Class 10')
         ->set('form.short_name', 'TooLongShort')
         ->call('save')
         ->assertHasErrors(['form.short_name']);
 
     // Name used in School B is allowed in School A and create always enforces Active even if client tampers status
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('form.name', 'Class 2')
         ->set('form.short_name', '2')
         ->set('form.status', SchoolClassStatus::Inactive->value)
@@ -435,12 +434,12 @@ it('resets class form fields and validation errors when resetting the modal form
 
     actInSchoolForClasses($owner, $school);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.status', 'invalid-status')
         ->call('save')
         ->assertHasErrors(['form.status'])
-        ->call('resetForm')
+        ->set('showFormModal', false)
         ->assertHasNoErrors()
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
@@ -451,16 +450,21 @@ it('resets class form fields and validation errors when resetting the modal form
         ->assertSet('form.status', SchoolClassStatus::Active->value);
 
     $view = file_get_contents(resource_path('views/livewire/academics/classes.blade.php'));
+    $modalView = file_get_contents(resource_path('views/livewire/academics/class-form-modal.blade.php'));
+
+    expect($modalView)->toBeString()
+        ->and($modalView)->toContain('<flux:modal.close>')
+        ->and($modalView)->toContain('wire:model="form.status"')
+        ->and($modalView)->not->toContain('wire:model.live')
+        ->and($modalView)->toContain('willInactivate')
+        ->and($modalView)->toContain(':disabled="$isNameLocked"')
+        ->and($modalView)->toContain('data-test="class-status-select"')
+        ->and($modalView)->toContain('data-test="class-sort-order-input"')
+        ->and($modalView)->toContain('wire:model="form.sort_order"')
+        ->and($modalView)->not->toContain('wire:click="cancel"');
 
     expect($view)->toBeString()
-        ->and($view)->toContain('<flux:modal.close>')
         ->and($view)->toContain('data-test="empty-classes-row"')
-        ->and($view)->toContain('wire:model.live="form.status"')
-        ->and($view)->toContain('willInactivateClass')
-        ->and($view)->toContain(':disabled="$isNameLocked"')
-        ->and($view)->toContain('data-test="class-status-select"')
-        ->and($view)->toContain('data-test="class-sort-order-input"')
-        ->and($view)->toContain('wire:model="form.sort_order"')
         ->and($view)->not->toContain("{{ __('Order') }}")
         ->and($view)->not->toContain('wire:sort')
         ->and($view)->not->toContain('wire:sort:item')
@@ -541,7 +545,7 @@ it('auto-assigns blank sort_order on create and shifts colliding classes when so
     actInSchoolForClasses($owner, $school);
 
     // Blank sort_order auto-assigns next order (4)
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openCreateModal')
         ->set('form.name', 'Class 1')
         ->set('form.short_name', '1')
@@ -552,7 +556,7 @@ it('auto-assigns blank sort_order on create and shifts colliding classes when so
     expect($class1->sort_order)->toBe(4);
 
     // Entering an occupied sort_order inserts at 2 and shifts 2..4 to 3..5
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openCreateModal')
         ->set('form.name', 'Prep')
         ->set('form.short_name', 'PRP')
@@ -570,14 +574,14 @@ it('auto-assigns blank sort_order on create and shifts colliding classes when so
         ->and(SchoolClass::ordered()->pluck('name')->all())->toBe(['Nursery', 'Prep', 'LKG', 'UKG', 'Class 1']);
 
     // Clearing required sort_order on edit fails validation cleanly; updating to 2 shifts existing classes forward
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $class1->id)
         ->assertSet('form.sort_order', 5)
         ->set('form.sort_order', '')
         ->call('save')
         ->assertHasErrors(['form.sort_order']);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $class1->id)
         ->set('form.sort_order', '2')
         ->call('save')
@@ -597,14 +601,14 @@ it('automatically renders red required asterisks only on Flux fields with a requ
     actInSchoolForClasses($owner, $school);
 
     // On create, only Class name is required (1 asterisk); Short name and optional Sort order omit asterisks
-    $createHtml = Livewire::test(Classes::class)
+    $createHtml = Livewire::test(ClassFormModal::class)
         ->call('openCreateModal')
         ->html();
 
     expect(substr_count($createHtml, 'data-required-mark'))->toBe(1);
 
     // On edit, Class name, Sort order, and Status are required (3 asterisks)
-    $editHtml = Livewire::test(Classes::class)
+    $editHtml = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->html();
 
@@ -751,7 +755,11 @@ it('clamps oversized search queries and cleans up edit state when dismissing or 
     actInSchoolForClasses($owner, $school);
 
     $component = Livewire::test(Classes::class)
-        ->set('search', str_repeat('c', 250))
+        ->set('search', str_repeat('c', 250));
+
+    expect(mb_strlen((string) $component->get('search')))->toBe(100);
+
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.name', '')
         ->call('save')
@@ -765,14 +773,15 @@ it('clamps oversized search queries and cleans up edit state when dismissing or 
         ->assertSet('form.short_name', '')
         ->assertSet('form.status', SchoolClassStatus::Active->value);
 
-    expect(mb_strlen((string) $component->get('search')))->toBe(100);
-
     actInSchoolForClasses($teacher, $school);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('showFormModal', true)
-        ->assertSet('showFormModal', false)
-        ->assertSet('canManage', false);
+        ->assertSet('showFormModal', false);
+
+    Livewire::test(Classes::class)
+        ->assertSet('canManage', false)
+        ->assertDontSeeLivewire(ClassFormModal::class);
 });
 
 it('keeps the class form modal available when filters hide row actions and handles concurrent deletion on save', function () {
@@ -788,13 +797,21 @@ it('keeps the class form modal available when filters hide row actions and handl
 
     actInSchoolForClasses($owner, $school);
 
-    Livewire::test(Classes::class)
+    $host = Livewire::test(Classes::class)
+        ->assertSeeLivewire(ClassFormModal::class)
         ->set('statusFilter', SchoolClassStatus::Inactive->value)
         ->assertSet('canActOnRows', false)
         ->assertSet('canManage', true)
-        ->assertSeeHtml('class-form-modal');
+        ->assertDontSee('Class 1');
 
-    $deleteRaceComponent = Livewire::test(Classes::class)
+    $activeClass->forceFill(['status' => SchoolClassStatus::Inactive])->save();
+
+    $host->dispatch(ClassFormModal::CLASSES_CHANGED_EVENT)
+        ->assertSee('Class 1');
+
+    $activeClass->forceFill(['status' => SchoolClassStatus::Active])->save();
+
+    $deleteRaceComponent = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $activeClass->id);
 
     $activeClass->delete();
@@ -802,6 +819,7 @@ it('keeps the class form modal available when filters hide row actions and handl
     $deleteRaceComponent
         ->call('save')
         ->assertHasNoErrors()
+        ->assertDispatched(ClassFormModal::CLASSES_CHANGED_EVENT)
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
         ->assertSet('editingVersion', null);
@@ -820,11 +838,11 @@ it('rejects stale UI saves when another session updates the class while the edit
 
     actInSchoolForClasses($owner, $school);
 
-    $firstSession = Livewire::test(Classes::class)
+    $firstSession = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.name', 'Stale Name');
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.name', 'Fresh Name')
         ->call('save')
@@ -832,7 +850,8 @@ it('rejects stale UI saves when another session updates the class while the edit
 
     $firstSession
         ->call('save')
-        ->assertHasErrors(['form.school_class']);
+        ->assertHasErrors(['form.school_class'])
+        ->assertDispatched(ClassFormModal::CLASSES_CHANGED_EVENT);
 
     expect($schoolClass->fresh()->name)->toBe('Fresh Name');
 });
@@ -858,7 +877,7 @@ it('locks class name edits once linked records exist and recovers gracefully on 
     actInSchoolForClasses($owner, $school);
 
     foreach ([$linkedViaSection, $linkedViaFee] as $linkedClass) {
-        Livewire::test(Classes::class)
+        Livewire::test(ClassFormModal::class)
             ->call('openEditModal', $linkedClass->id)
             ->assertSet('isNameLocked', true)
             ->assertSeeHtml('data-test="name-locked-hint"')
@@ -876,7 +895,7 @@ it('locks class name edits once linked records exist and recovers gracefully on 
     }
 
     // Concurrent record creation mid-edit locks name, restores original form.name, and lets next save succeed
-    $raceComponent = Livewire::test(Classes::class)
+    $raceComponent = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $concurrentlyLinkedClass->id)
         ->assertSet('isNameLocked', false);
 
@@ -911,19 +930,19 @@ it('rejects tampered non-string Livewire payloads without TypeError 500s', funct
 
     actInSchoolForClasses($owner, $school);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->set('form.name', null)
         ->set('form.short_name', ['invalid'])
         ->call('save')
         ->assertHasErrors(['form.name', 'form.short_name']);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.status', ['invalid'])
         ->call('save')
         ->assertHasErrors(['form.status']);
 
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.sort_order', ['0'])
         ->call('save')
@@ -964,7 +983,7 @@ it('renders efficiently and avoids redundant linked-data and uniqueness queries 
     expect($classSelects)->toHaveCount(1);
 
     // Creating a class from the modal auto-assigns sort_order and runs only the name uniqueness check (1 aggregate)
-    $createComponent = Livewire::test(Classes::class)
+    $createComponent = Livewire::test(ClassFormModal::class)
         ->call('openCreateModal');
 
     DB::flushQueryLog();
@@ -985,7 +1004,7 @@ it('renders efficiently and avoids redundant linked-data and uniqueness queries 
     expect($createAggregates)->toHaveCount(1);
 
     // Status-only toggle executes zero has_linked_data or uniqueness COUNT queries
-    $statusComponent = Livewire::test(Classes::class)
+    $statusComponent = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $linkedClass->id);
 
     DB::flushQueryLog();
@@ -1006,7 +1025,7 @@ it('renders efficiently and avoids redundant linked-data and uniqueness queries 
     expect($statusUniquenessOrLinked)->toHaveCount(0);
 
     // Editing short_name skips sort_order and name uniqueness queries
-    $shortNameComponent = Livewire::test(Classes::class)
+    $shortNameComponent = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $linkedClass->id);
 
     DB::flushQueryLog();
@@ -1027,7 +1046,7 @@ it('renders efficiently and avoids redundant linked-data and uniqueness queries 
     expect($shortNameUniquenessOrLinked)->toHaveCount(0);
 
     // Concurrent linked rename fails fast on has_linked_data without running uniqueness queries
-    $raceComponent = Livewire::test(Classes::class)
+    $raceComponent = Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $unlinkedClass->id);
 
     Section::factory()->for($school)->create(['class_id' => $unlinkedClass->id]);
@@ -1053,7 +1072,7 @@ it('renders efficiently and avoids redundant linked-data and uniqueness queries 
         ))->toHaveCount(0);
 });
 
-it('evaluates per-row update authorization beyond the first class and renders the double-submit save guard', function () {
+it('evaluates per-row update authorization beyond the first class and opens the modal through browser events', function () {
     $school = School::factory()->active()->create();
     $owner = setupUserWithClassRole($school, SchoolRole::Owner);
 
@@ -1073,17 +1092,22 @@ it('evaluates per-row update authorization beyond the first class and renders th
     Gate::policy(SchoolClass::class, $policyWithFirstDenied::class);
 
     try {
-        Livewire::test(Classes::class)
+        $component = Livewire::test(Classes::class)
             ->assertSet('canActOnRows', true)
-            ->assertSeeHtml('flex flex-col gap-6 p-5')
-            ->assertDontSeeHtml('space-y-5 p-5')
             ->assertDontSeeHtml("data-test=\"edit-class-{$firstClass->id}\"")
             ->assertSeeHtml("data-test=\"edit-class-{$secondClass->id}\"")
+            ->assertSeeHtml(ClassFormModal::OPEN_CREATE_EVENT)
+            ->assertSeeHtml(ClassFormModal::OPEN_EDIT_EVENT);
+
+        expect($component->get('rowActions'))->toBe([
+            $firstClass->id => ['update' => false],
+            $secondClass->id => ['update' => true],
+        ]);
+
+        Livewire::test(ClassFormModal::class)
             ->call('openCreateModal')
             ->assertSeeHtml('wire:submit="save"')
-            ->assertSeeHtml("\$wire.intercept('save'")
-            ->assertSeeHtml('x-bind:disabled="saving"')
-            ->assertSeeHtml('class="flex flex-col gap-4"');
+            ->assertSeeHtml('data-test="save-class-button"');
     } finally {
         Gate::policy(SchoolClass::class, SchoolClassPolicy::class);
     }
@@ -1103,7 +1127,7 @@ it('shows Class marked inactive toast only on Active to Inactive transition and 
     actInSchoolForClasses($owner, $school);
 
     // Active -> Inactive transition emits "Class marked inactive."
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.status', SchoolClassStatus::Inactive->value)
         ->call('save')
@@ -1111,7 +1135,7 @@ it('shows Class marked inactive toast only on Active to Inactive transition and 
         ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'Class marked inactive.');
 
     // Editing an already-inactive class without changing status emits "Class updated."
-    Livewire::test(Classes::class)
+    Livewire::test(ClassFormModal::class)
         ->call('openEditModal', $schoolClass->id)
         ->set('form.short_name', 'I')
         ->call('save')

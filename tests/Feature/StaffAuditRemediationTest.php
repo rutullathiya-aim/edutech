@@ -9,7 +9,7 @@ use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Http\Controllers\ShowInvitationController;
-use App\Livewire\Academics\Sections as SectionsScreen;
+use App\Livewire\Academics\SectionFormModal;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Staff\Show\Index as StaffShow;
 use App\Livewire\Staff\StaffFormModal;
@@ -283,7 +283,7 @@ it('excludes dual-role staff with disabled staff_profile from class teacher cand
         ->toThrow(ValidationException::class, 'active staff membership');
 
     $this->actingAs($owner);
-    $candidateUserIds = Livewire::test(SectionsScreen::class)->get('activeClassTeacherUserIds');
+    $candidateUserIds = Livewire::test(SectionFormModal::class)->get('activeClassTeacherUserIds');
     expect($candidateUserIds)->not->toContain($dualUser->id);
 });
 

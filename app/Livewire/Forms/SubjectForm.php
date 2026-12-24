@@ -27,15 +27,16 @@ class SubjectForm extends Form
     /** Subject category (Scholastic or Co-Scholastic). Not locked because it is bound with wire:model. */
     public mixed $kind = SubjectKind::Scholastic->value;
 
-    /** Lifecycle status (Active or Inactive). Not locked because it is bound with wire:model.live. */
+    /** Lifecycle status (Active or Inactive). Not locked because it is bound with wire:model. */
     public mixed $status = SubjectStatus::Active->value;
 
     /**
      * Populate the form fields from an existing subject.
+     *
+     * Callers reset the form first.
      */
     public function fillFromSubject(Subject $subject): void
     {
-        $this->resetState();
         $this->name = $subject->name;
         $this->code = $subject->code ?? '';
         $this->kind = $subject->kind->value;

@@ -4,6 +4,7 @@ use App\Actions\Subjects\UpdateSubject;
 use App\Enums\SchoolRole;
 use App\Enums\SubjectKind;
 use App\Enums\SubjectStatus;
+use App\Livewire\Academics\SubjectFormModal;
 use App\Livewire\Academics\Subjects;
 use App\Models\Activity;
 use App\Models\School;
@@ -67,15 +68,15 @@ it('allows Teacher and Accountant to view subjects without management controls o
 
     actInSchoolForSubjects($user, $school);
 
-    Livewire::test(Subjects::class)
+    Livewire::test(SubjectFormModal::class)
         ->call('openCreateModal')
         ->assertForbidden();
 
-    Livewire::test(Subjects::class)
+    Livewire::test(SubjectFormModal::class)
         ->call('openEditModal', $activeSubject->id)
         ->assertForbidden();
 
-    Livewire::test(Subjects::class)
+    Livewire::test(SubjectFormModal::class)
         ->set('form.name', 'Chemistry')
         ->set('form.code', '043')
         ->set('form.kind', SubjectKind::Scholastic->value)
@@ -110,8 +111,10 @@ it('allows Owner and Admin to filter, create/edit/inactivate/reactivate subjects
 
     actInSchoolForSubjects($user, $school);
 
-    // Search, kind filter, status filter, tampered filter reset, and modal create with double-submit guard markup.
+    // Search, kind filter, status filter, and tampered filter reset on the tab.
     Livewire::test(Subjects::class)
+        ->assertSeeLivewire(SubjectFormModal::class)
+        ->assertSeeHtml(SubjectFormModal::OPEN_CREATE_EVENT)
         ->set('search', 'Math')
         ->assertSee('Mathematics')
         ->assertDontSee('Art Education')
@@ -127,18 +130,21 @@ it('allows Owner and Admin to filter, create/edit/inactivate/reactivate subjects
         ->call('resetFilters')
         ->assertSet('search', '')
         ->assertSet('kindFilter', '')
-        ->assertSet('statusFilter', '')
+        ->assertSet('statusFilter', '');
+
+    // Create from the modal component, which Livewire's wire:submit guards against double submits.
+    Livewire::test(SubjectFormModal::class)
         ->call('openCreateModal')
         ->assertSet('showFormModal', true)
         ->assertSeeHtml('wire:submit="save"')
-        ->assertSeeHtml("\$wire.intercept('save'")
-        ->assertSeeHtml('x-bind:disabled="saving"')
+        ->assertSeeHtml('data-test="save-subject-button"')
         ->assertDontSee('data-test="subject-status-select"', false)
         ->set('form.name', 'Robotics Lab')
         ->set('form.code', 'ROB-101')
         ->set('form.kind', SubjectKind::CoScholastic->value)
         ->call('save')
         ->assertHasNoErrors()
+        ->assertDispatched(SubjectFormModal::SUBJECTS_CHANGED_EVENT)
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
         ->assertSet('form.name', '')
@@ -149,15 +155,16 @@ it('allows Owner and Admin to filter, create/edit/inactivate/reactivate subjects
         ->and($custom->kind)->toBe(SubjectKind::CoScholastic)
         ->and($custom->isActive())->toBeTrue();
 
-    // Edit details + mark inactive with warning callout + reactivate via status selector.
-    Livewire::test(Subjects::class)
+    // Edit details + mark inactive (the warning callout toggles client-side) + reactivate via status selector.
+    Livewire::test(SubjectFormModal::class)
         ->call('openEditModal', $custom->id)
         ->assertSet('editingId', $custom->id)
         ->assertSeeHtml('data-test="subject-status-select"')
+        ->assertSeeHtml('x-show="willInactivate"')
+        ->assertSeeHtml('data-test="inactivate-subject-warning"')
         ->set('form.name', 'Applied Robotics')
         ->set('form.code', '')
         ->set('form.status', SubjectStatus::Inactive->value)
-        ->assertSeeHtml('data-test="inactivate-subject-warning"')
         ->call('save')
         ->assertHasNoErrors()
         ->assertSet('editingId', null);
@@ -166,9 +173,10 @@ it('allows Owner and Admin to filter, create/edit/inactivate/reactivate subjects
         ->and($custom->fresh()->code)->toBeNull()
         ->and($custom->fresh()->isInactive())->toBeTrue();
 
-    Livewire::test(Subjects::class)
+    Livewire::test(SubjectFormModal::class)
         ->call('openEditModal', $custom->id)
         ->assertSet('form.status', SubjectStatus::Inactive->value)
+        ->assertDontSeeHtml('data-test="inactivate-subject-warning"')
         ->set('form.status', SubjectStatus::Active->value)
         ->call('save')
         ->assertHasNoErrors();
@@ -199,7 +207,7 @@ it('blocks IDOR attempts against another schools subjects in Livewire and over H
 
     actInSchoolForSubjects($ownerA, $schoolA);
 
-    Livewire::test(Subjects::class)
+    Livewire::test(SubjectFormModal::class)
         ->call('openEditModal', $subjectB->id)
         ->assertNotFound();
 
@@ -213,7 +221,7 @@ it('blocks IDOR attempts against another schools subjects in Livewire and over H
     foreach ($matches[1] ?? [] as $rawSnapshot) {
         $decoded = json_decode(html_entity_decode($rawSnapshot, ENT_QUOTES | ENT_HTML5), true);
 
-        if (($decoded['memo']['name'] ?? null) === 'academics.subjects') {
+        if (($decoded['memo']['name'] ?? null) === 'academics.subject-form-modal') {
             $subjectSnapshot = $decoded;
             break;
         }
@@ -257,13 +265,13 @@ it('locks server properties, enforces optimistic concurrency, validates errors, 
 
     actInSchoolForSubjects($owner, $school);
 
-    expect(fn () => Livewire::test(Subjects::class)->set('editingId', $existing->id))
+    expect(fn () => Livewire::test(SubjectFormModal::class)->set('editingId', $existing->id))
         ->toThrow(CannotUpdateLockedPropertyException::class);
-    expect(fn () => Livewire::test(Subjects::class)->set('editingVersion', 'tampered'))
+    expect(fn () => Livewire::test(SubjectFormModal::class)->set('editingVersion', 'tampered'))
         ->toThrow(CannotUpdateLockedPropertyException::class);
 
-    // Duplicate name & code errors, validation reset on cancel, and HTML escaping.
-    Livewire::test(Subjects::class)
+    // Duplicate name & code errors, validation reset on close, and HTML escaping.
+    Livewire::test(SubjectFormModal::class)
         ->call('openCreateModal')
         ->set('form.name', '<script>alert(1)</script>')
         ->set('form.code', '041')
@@ -271,12 +279,12 @@ it('locks server properties, enforces optimistic concurrency, validates errors, 
         ->call('save')
         ->assertHasErrors(['form.name', 'form.code']);
 
-    Livewire::test(Subjects::class)
+    Livewire::test(SubjectFormModal::class)
         ->call('openEditModal', $existing->id)
         ->set('form.name', '')
         ->call('save')
         ->assertHasErrors(['form.name'])
-        ->call('cancel')
+        ->set('showFormModal', false)
         ->assertHasNoErrors()
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
@@ -284,7 +292,7 @@ it('locks server properties, enforces optimistic concurrency, validates errors, 
         ->assertSet('form.code', '');
 
     // Optimistic concurrency rejects stale modal saves cleanly.
-    $staleModal = Livewire::test(Subjects::class)->call('openEditModal', $existing->id);
+    $staleModal = Livewire::test(SubjectFormModal::class)->call('openEditModal', $existing->id);
 
     app(UpdateSubject::class)->handle($admin, $existing->fresh(), [
         'code' => '042',
@@ -294,7 +302,8 @@ it('locks server properties, enforces optimistic concurrency, validates errors, 
     $staleModal
         ->set('form.code', '043')
         ->call('save')
-        ->assertHasErrors(['form.subject']);
+        ->assertHasErrors(['form.subject'])
+        ->assertDispatched(SubjectFormModal::SUBJECTS_CHANGED_EVENT);
 
     CurrentSchool::forget();
 

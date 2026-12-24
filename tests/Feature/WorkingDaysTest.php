@@ -7,6 +7,7 @@ use App\Actions\Holidays\UpdateHoliday;
 use App\Enums\HolidayType;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
+use App\Livewire\Academics\HolidayFormModal;
 use App\Livewire\Academics\Holidays as SetupHolidays;
 use App\Livewire\Academics\Settings as AcademicsSettings;
 use App\Models\AcademicYear;
@@ -567,8 +568,11 @@ test('Academics Settings and Holidays tabs enforce permissions, remove the stand
     // Livewire Setup\Holidays modal workflow: add single/multi-day, validate bounds, edit, remove, and closed-year read-only mode.
     $holidayLw = Livewire::actingAs($owner)
         ->test(SetupHolidays::class)
-        ->assertSee('2026-27')
-        ->call('openCreateModal')
+        ->assertSee('2026-27');
+
+    $holidayModal = Livewire::actingAs($owner)
+        ->test(HolidayFormModal::class)
+        ->call('openCreateModal', $openYear->id)
         ->set('form.starts_on', '2026-03-15')
         ->set('form.name', 'Outside Year')
         ->call('save')
@@ -577,18 +581,22 @@ test('Academics Settings and Holidays tabs enforce permissions, remove the stand
         ->set('form.ends_on', '')
         ->set('form.name', 'Independence Day')
         ->call('save')
-        ->assertHasNoErrors()
+        ->assertHasNoErrors();
+
+    $holidayLw->dispatch(HolidayFormModal::HOLIDAYS_CHANGED_EVENT)
         ->assertSeeHtmlInOrder(['Independence Day', '15/08/2026', '1 day', 'General']);
 
     $createdHoliday = Holiday::query()->where('name', 'Independence Day')->firstOrFail();
 
     // Edit modal extends single-day holiday into multi-day break cleanly.
-    $holidayLw->call('openEditModal', $createdHoliday->id)
+    $holidayModal->call('openEditModal', $createdHoliday->id)
         ->set('form.ends_on', '2026-08-17')
         ->set('form.name', 'Independence Day Break')
         ->set('form.type', HolidayType::Vacation->value)
         ->call('save')
-        ->assertHasNoErrors()
+        ->assertHasNoErrors();
+
+    $holidayLw->dispatch(HolidayFormModal::HOLIDAYS_CHANGED_EVENT)
         ->assertSeeHtmlInOrder(['Independence Day Break', '15/08/2026 – 17/08/2026', '3 days', 'Vacation']);
 
     // Switching to closed year displays read-only notice and hides add/edit/delete controls.
@@ -607,7 +615,7 @@ test('Academics Settings and Holidays tabs enforce permissions, remove the stand
 
     // Teacher cannot invoke Livewire holiday mutations directly.
     Livewire::actingAs($teacher)
-        ->test(SetupHolidays::class)
+        ->test(HolidayFormModal::class)
         ->set('form.starts_on', '2026-10-02')
         ->set('form.name', 'Gandhi Jayanti')
         ->call('save')

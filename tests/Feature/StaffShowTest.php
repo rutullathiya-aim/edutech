@@ -14,11 +14,13 @@ use App\Models\Membership;
 use App\Models\School;
 use App\Models\StaffProfile;
 use App\Models\User;
+use App\Policies\MembershipPolicy;
 use App\Tenant\CurrentSchool;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
@@ -545,4 +547,33 @@ it('authorizes staff.show at the route level and avoids duplicate membership que
     );
 
     expect(count($membershipLookups))->toBe(1);
+});
+
+it('re-checks view access for the staff member on every follow-up request, not only on first load', function () {
+    $school = School::factory()->active()->create();
+    ['user' => $owner] = createStaffShowMember($school, SchoolRole::Owner);
+    ['membership' => $teacher] = createStaffShowMember($school, SchoolRole::Teacher);
+
+    actInSchoolForStaffShow($owner, $school);
+
+    $component = Livewire::test(StaffShow::class, ['membership' => $teacher->id])->assertOk();
+    $refreshComponent = Livewire::test(StaffShow::class, ['membership' => $teacher->id])->assertOk();
+
+    // Keep viewAny allowed so a 403 can only come from the per-member view check in boot().
+    $policyWithViewRevoked = new class extends MembershipPolicy
+    {
+        public function view(User $user, Membership $membership): bool
+        {
+            return false;
+        }
+    };
+
+    Gate::policy(Membership::class, $policyWithViewRevoked::class);
+
+    try {
+        $component->call('setTab', 'documents')->assertForbidden();
+        $refreshComponent->dispatch(StaffFormModal::STAFF_CHANGED_EVENT)->assertForbidden();
+    } finally {
+        Gate::policy(Membership::class, MembershipPolicy::class);
+    }
 });

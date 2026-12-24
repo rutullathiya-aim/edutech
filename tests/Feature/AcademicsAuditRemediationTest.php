@@ -16,12 +16,14 @@ use App\Actions\Subjects\Concerns\InteractsWithSubjectActions;
 use App\Actions\Subjects\UpdateSubject;
 use App\Enums\SchoolRole;
 use App\Enums\SubjectStatus;
-use App\Livewire\Academics\AcademicYears;
-use App\Livewire\Academics\Classes;
+use App\Livewire\Academics\AcademicYearFormModal;
+use App\Livewire\Academics\ClassFormModal;
+use App\Livewire\Academics\HolidayFormModal;
 use App\Livewire\Academics\Holidays;
+use App\Livewire\Academics\SectionFormModal;
 use App\Livewire\Academics\Sections;
 use App\Livewire\Academics\Settings;
-use App\Livewire\Academics\Subjects;
+use App\Livewire\Academics\SubjectFormModal;
 use App\Models\AcademicYear;
 use App\Models\Holiday;
 use App\Models\Membership;
@@ -114,24 +116,24 @@ it('enforces 403 before 404 across Academics modals and actions for view-only us
     $missingUlid = (string) Str::ulid();
 
     foreach ([$yearB->id, $missingUlid] as $id) {
-        Livewire::actingAs($teacherA)->test(AcademicYears::class)->call('openEditModal', $id)->assertForbidden();
+        Livewire::actingAs($teacherA)->test(AcademicYearFormModal::class)->call('openEditModal', $id)->assertForbidden();
     }
 
     foreach ([$classB->id, $missingUlid] as $id) {
-        Livewire::actingAs($teacherA)->test(Classes::class)->call('openEditModal', $id)->assertForbidden();
+        Livewire::actingAs($teacherA)->test(ClassFormModal::class)->call('openEditModal', $id)->assertForbidden();
     }
 
     foreach ([$sectionB->id, $missingUlid] as $id) {
-        Livewire::actingAs($teacherA)->test(Sections::class)->call('openEditModal', $id)->assertForbidden();
+        Livewire::actingAs($teacherA)->test(SectionFormModal::class)->call('openEditModal', $id)->assertForbidden();
         Livewire::actingAs($teacherA)->test(Sections::class)->call('confirmDelete', $id)->assertForbidden();
     }
 
     foreach ([$subjectB->id, $missingUlid] as $id) {
-        Livewire::actingAs($teacherA)->test(Subjects::class)->call('openEditModal', $id)->assertForbidden();
+        Livewire::actingAs($teacherA)->test(SubjectFormModal::class)->call('openEditModal', $id)->assertForbidden();
     }
 
     foreach ([$holidayB->id, $missingUlid] as $id) {
-        Livewire::actingAs($teacherA)->test(Holidays::class)->call('openEditModal', $id)->assertForbidden();
+        Livewire::actingAs($teacherA)->test(HolidayFormModal::class)->call('openEditModal', $id)->assertForbidden();
         Livewire::actingAs($teacherA)->test(Holidays::class)->call('confirmDelete', $id)->assertForbidden();
     }
 });
@@ -381,7 +383,7 @@ it('avoids loading class-teacher candidates for read-only viewers and reuses loc
     DB::flushQueryLog();
     DB::enableQueryLog();
     Livewire::actingAs($owner)
-        ->test(Sections::class)
+        ->test(SectionFormModal::class)
         ->call('openEditModal', $section->id)
         ->assertSet('editingOriginalClassTeacherName', 'Former Teacher');
     $editQueries = DB::getQueryLog();
@@ -393,12 +395,12 @@ it('avoids loading class-teacher candidates for read-only viewers and reuses loc
     );
     expect($lazySingleTeacherQueries)->toHaveCount(0);
 
-    $readOnlyComponent = Livewire::actingAs($teacher)
+    // Read-only viewers never mount the form modal, so its class-teacher candidates are never loaded.
+    Livewire::actingAs($teacher)
         ->test(Sections::class)
         ->assertSee('Former Teacher')
-        ->assertSee('data-test="teacher-disabled-badge-'.$section->id.'"', false);
-
-    expect($readOnlyComponent->get('activeClassTeacherCandidates'))->toHaveCount(0);
+        ->assertSee('data-test="teacher-disabled-badge-'.$section->id.'"', false)
+        ->assertDontSeeLivewire(SectionFormModal::class);
 
     // Non-string academic_year_id values do not throw TypeError on Sections or Holidays.
     Livewire::actingAs($owner)

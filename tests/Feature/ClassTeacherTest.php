@@ -2,6 +2,7 @@
 
 use App\Actions\Attendance\AssignClassTeacher;
 use App\Enums\SchoolRole;
+use App\Livewire\Academics\SectionFormModal;
 use App\Livewire\Academics\Sections as SectionsScreen;
 use App\Models\AcademicYear;
 use App\Models\Activity;
@@ -186,8 +187,11 @@ test('Sections screen displays Class teacher column, moves selection into the mo
         ->test(SectionsScreen::class)
         ->assertSee('Class teacher')
         ->assertDontSee('data-test="assign-class-teacher-'.$section->id.'"', false)
-        ->assertDontSee('data-test="section-class-teacher-select"', false)
-        ->call('openCreateModal')
+        ->assertDontSee('data-test="section-class-teacher-select"', false);
+
+    Livewire::actingAs($owner)
+        ->test(SectionFormModal::class)
+        ->call('openCreateModal', $year->id)
         ->assertSee('data-test="section-class-teacher-select"', false)
         ->assertSee('Ananya Teacher')
         ->assertDontSee('Hidden Parent')
@@ -210,7 +214,10 @@ test('Sections screen displays Class teacher column, moves selection into the mo
     Livewire::actingAs($owner)
         ->test(SectionsScreen::class)
         ->assertSee('Ananya Teacher')
-        ->assertSee('data-test="teacher-disabled-badge-'.$createdSection->id.'"', false)
+        ->assertSee('data-test="teacher-disabled-badge-'.$createdSection->id.'"', false);
+
+    Livewire::actingAs($owner)
+        ->test(SectionFormModal::class)
         ->call('openEditModal', $createdSection->id)
         ->assertSet('form.class_teacher_user_id', $teacher->id)
         ->assertSee('Ananya Teacher (Disabled)')
@@ -228,6 +235,10 @@ test('Sections screen displays Class teacher column, moves selection into the mo
         ->assertSee('Ananya Teacher')
         ->assertDontSee('data-test="assign-class-teacher-'.$createdSection->id.'"', false)
         ->assertDontSee('data-test="section-class-teacher-select"', false)
+        ->assertDontSeeLivewire(SectionFormModal::class);
+
+    Livewire::actingAs($teacher)
+        ->test(SectionFormModal::class)
         ->call('openEditModal', $createdSection->id)
         ->assertForbidden();
 
@@ -235,7 +246,7 @@ test('Sections screen displays Class teacher column, moves selection into the mo
     [$staleTeacher, $staleMembership] = createClassTeacherMember($school, SchoolRole::Teacher, true, 'Stale Teacher');
     setPermissionsTeamId($school->id);
     $staleTabLw = Livewire::actingAs($owner)
-        ->test(SectionsScreen::class)
+        ->test(SectionFormModal::class)
         ->call('openEditModal', $createdSection->id)
         ->assertOk();
 
@@ -250,7 +261,7 @@ test('Sections screen displays Class teacher column, moves selection into the mo
 
     // Owner can unassign cleanly back to null from the edit modal.
     Livewire::actingAs($owner)
-        ->test(SectionsScreen::class)
+        ->test(SectionFormModal::class)
         ->call('openEditModal', $createdSection->id)
         ->set('form.class_teacher_user_id', '')
         ->call('save')

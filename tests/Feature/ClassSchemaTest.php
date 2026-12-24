@@ -5,7 +5,6 @@ use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Tenant\CurrentSchool;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 it('lists every table that references a class as a linked relation', function () {
@@ -38,7 +37,7 @@ it('lists every table that references a class as a linked relation', function ()
     expect($listedTables)->toBe($tablesReferencingClasses);
 });
 
-it('detects linked records across all referenced tables and clears memoized state on refresh', function () {
+it('detects linked records across all referenced tables on every check', function () {
     $school = School::factory()->create();
     CurrentSchool::set($school);
 
@@ -51,14 +50,9 @@ it('detects linked records across all referenced tables and clears memoized stat
     Section::factory()->for($school)->create(['class_id' => $classForSection->id]);
     FeeStructureLine::factory()->for($school)->create(['class_id' => $classForFee->id]);
 
-    // Cached false value refreshes cleanly via refresh() and refreshForUpdate()
-    expect($classForSection->hasLinkedData())->toBeFalse()
-        ->and($classForSection->refresh()->hasLinkedData())->toBeTrue();
-
-    expect($classForFee->hasLinkedData())->toBeFalse();
-    DB::transaction(function () use ($classForFee): void {
-        expect($classForFee->refreshForUpdate()->hasLinkedData())->toBeTrue();
-    });
+    // Each check queries fresh, so links created after the model loaded are seen.
+    expect($classForSection->hasLinkedData())->toBeTrue()
+        ->and($classForFee->hasLinkedData())->toBeTrue();
 });
 
 it('computes a stable versionToken that changes when persisted class state changes', function () {

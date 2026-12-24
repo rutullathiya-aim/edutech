@@ -31,10 +31,11 @@ class HolidayForm extends Form
 
     /**
      * Populate the form fields from an existing holiday.
+     *
+     * Callers reset the form first.
      */
     public function fillFromHoliday(Holiday $holiday): void
     {
-        $this->resetState();
         $this->starts_on = $holiday->starts_on->toDateString();
         $this->ends_on = $holiday->isMultiDay() ? $holiday->ends_on->toDateString() : '';
         $this->name = $holiday->name;

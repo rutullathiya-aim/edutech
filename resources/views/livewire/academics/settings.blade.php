@@ -11,25 +11,6 @@
 
         <form
             wire:submit="save"
-            x-data="{
-                saving: false,
-                _unsub: null,
-                init() {
-                    this._unsub = $wire.intercept('save', ({ action, onFinish }) => {
-                        if (this.saving) {
-                            action.cancel();
-                            return;
-                        }
-                        this.saving = true;
-                        onFinish(() => {
-                            this.saving = false;
-                        });
-                    });
-                },
-                destroy() {
-                    this._unsub?.();
-                },
-            }"
             class="flex flex-col gap-6"
         >
             <flux:field>
@@ -51,9 +32,7 @@
                 <flux:button
                     type="submit"
                     variant="primary"
-                    wire:loading.attr="disabled"
-                    wire:target="save"
-                    x-bind:disabled="saving"
+                    :loading="true"
                     data-test="save-weekly-off-days"
                 >
                     {{ __('Save settings') }}

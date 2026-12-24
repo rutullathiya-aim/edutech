@@ -2,74 +2,67 @@
 
 namespace App\Livewire\Academics;
 
+use App\Actions\Holidays\DeleteHoliday;
 use App\Enums\HolidayType;
 use App\Livewire\Academics\Concerns\InteractsWithAcademicsTableFilters;
-use App\Livewire\Academics\Concerns\InteractsWithHolidayModal;
+use App\Livewire\Academics\Concerns\InteractsWithAcademicYearSelector;
 use App\Models\AcademicYear;
 use App\Models\Holiday;
+use App\Models\Scopes\SchoolScope;
 use App\Models\User;
 use App\Support\IndianDate;
+use App\Tenant\CurrentSchool;
+use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
- * Configure and filter declared school holidays within each academic year.
+ * List, filter, and delete the holidays of one academic year; adding and editing happen in the embedded HolidayFormModal.
  *
- * @property-read Collection<int, AcademicYear> $academicYears
- * @property-read AcademicYear|null $selectedAcademicYear
- * @property-read bool $isSelectedYearClosed
  * @property-read Collection<int, Holiday> $holidays
  * @property-read Collection<int, Holiday> $filteredHolidays
  * @property-read bool $hasActiveFilters
  * @property-read bool $canCreate
- * @property-read bool $canDelete
  * @property-read bool $canManage
  * @property-read array<string, array{update: bool, delete: bool}> $rowActions
  * @property-read bool $canActOnRows
  */
 class Holidays extends Component
 {
-    use InteractsWithAcademicsTableFilters, InteractsWithHolidayModal;
-
-    public mixed $academic_year_id = '';
+    use InteractsWithAcademicsTableFilters, InteractsWithAcademicYearSelector;
 
     public mixed $search = '';
 
     public mixed $typeFilter = '';
 
-    private bool $selectedAcademicYearLoaded = false;
+    /** Server-locked ULID of the holiday targeted for deletion. */
+    #[Locked]
+    public ?string $deletingId = null;
 
-    private ?AcademicYear $resolvedSelectedAcademicYear = null;
+    /** Server-locked display label for the delete confirmation modal. */
+    #[Locked]
+    public ?string $deletingLabel = null;
+
+    /** Server-locked optimistic-concurrency token checked on delete. */
+    #[Locked]
+    public ?string $deletingVersion = null;
+
+    /** Whether the delete confirmation modal is visible. Not locked because it is bound with wire:model on <flux:modal>. */
+    public bool $showDeleteModal = false;
 
     /**
-     * Re-verify holiday-view permission on mount and every subsequent Livewire hydration request.
+     * Re-verify holiday-view permission on mount and every subsequent Livewire request.
      */
     public function boot(): void
     {
         $this->authorize('viewAny', Holiday::class);
-    }
-
-    /**
-     * Pre-select the current or most recent academic year on initial load.
-     */
-    public function mount(): void
-    {
-        $defaultYear = $this->academicYears->firstWhere('is_current', true)
-            ?? $this->academicYears->first();
-
-        $this->academic_year_id = $defaultYear instanceof AcademicYear ? $defaultYear->id : '';
-    }
-
-    /**
-     * Clear cached computed state and validation errors when switching academic years.
-     */
-    public function updatedAcademicYearId(): void
-    {
-        $this->resetValidation();
-        $this->clearComputedCaches();
     }
 
     /**
@@ -102,48 +95,90 @@ class Holidays extends Component
     }
 
     /**
-     * Get all academic years in the current school ordered with current year first.
-     *
-     * @return Collection<int, AcademicYear>
+     * Re-read the table after the holiday modal saved, or found the edited holiday changed elsewhere.
      */
-    #[Computed]
-    public function academicYears(): Collection
+    #[On(HolidayFormModal::HOLIDAYS_CHANGED_EVENT)]
+    public function refreshHolidays(): void
     {
-        return AcademicYear::query()
-            ->select(['id', 'school_id', 'name', 'starts_on', 'ends_on', 'is_current', 'closed_at'])
-            ->orderByDesc('is_current')
-            ->ordered()
-            ->get();
+        $this->clearComputedCaches();
     }
 
     /**
-     * Get the currently selected academic year, memoizing null safely within the request.
+     * Clear delete confirmation state when the modal closes, or block unauthorized client opens.
      */
-    #[Computed]
-    public function selectedAcademicYear(): ?AcademicYear
+    public function updatedShowDeleteModal(mixed $value): void
     {
-        if (! $this->selectedAcademicYearLoaded) {
-            $yearId = is_string($this->academic_year_id) ? trim($this->academic_year_id) : '';
-            $this->resolvedSelectedAcademicYear = $yearId !== '' && Str::isUlid($yearId)
-                ? $this->academicYears->firstWhere('id', $yearId)
-                : null;
-            $this->selectedAcademicYearLoaded = true;
+        if ($value !== true || ! $this->canManage || $this->deletingId === null || $this->isSelectedYearClosed) {
+            $this->resetDeleteModal();
+        }
+    }
+
+    /**
+     * Open the confirmation modal before deleting a holiday in an open academic year.
+     */
+    public function confirmDelete(mixed $holidayId): void
+    {
+        // Enforce manageAny (403) before validating ID format or running the scoped lookup (404).
+        $this->authorize('manageAny', Holiday::class);
+
+        $holiday = $this->findSchoolHolidayOrFail($holidayId);
+        $this->authorize('delete', $holiday);
+
+        if ($holiday->academicYear->isClosed()) {
+            $this->clearComputedCaches();
+            Flux::toast(variant: 'danger', text: __(DeleteHoliday::CLOSED_YEAR_MESSAGE));
+
+            return;
         }
 
-        return $this->resolvedSelectedAcademicYear;
+        $this->deletingId = $holiday->id;
+        $this->deletingLabel = "{$holiday->name} ({$holiday->formattedDateRange()})";
+        $this->deletingVersion = $holiday->versionToken();
+        $this->showDeleteModal = true;
     }
 
     /**
-     * Determine whether the selected academic year is closed and read-only.
+     * Delete the holiday targeted by the confirmation modal.
      */
-    #[Computed]
-    public function isSelectedYearClosed(): bool
+    public function delete(DeleteHoliday $deleteHoliday): void
     {
-        return $this->selectedAcademicYear?->isClosed() ?? false;
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $this->authorize('manageAny', Holiday::class);
+
+        if ($this->deletingId === null) {
+            $this->resetDeleteModal();
+
+            return;
+        }
+
+        try {
+            $holiday = $this->findSchoolHolidayOrFail($this->deletingId);
+            $deleteHoliday->handle($actor, $holiday, $this->deletingVersion);
+        } catch (ModelNotFoundException) {
+            $this->finishDelete();
+            Flux::toast(variant: 'danger', text: __('This holiday no longer exists.'));
+
+            return;
+        } catch (ValidationException $exception) {
+            $this->finishDelete();
+
+            $message = collect($exception->errors())->flatten()->first();
+            Flux::toast(variant: 'danger', text: is_string($message) ? $message : __('Unable to remove holiday.'));
+
+            return;
+        }
+
+        $this->finishDelete();
+        Flux::toast(variant: 'success', text: __('Holiday removed.'));
     }
 
     /**
-     * Load planned holidays for the selected academic year ordered chronologically.
+     * Load the holidays of the selected academic year ordered chronologically.
      *
      * @return Collection<int, Holiday>
      */
@@ -204,7 +239,7 @@ class Holidays extends Component
     }
 
     /**
-     * Determine whether the current user can create holidays.
+     * Determine whether the current user can add holidays.
      */
     #[Computed]
     public function canCreate(): bool
@@ -213,21 +248,12 @@ class Holidays extends Component
     }
 
     /**
-     * Determine whether the current user can delete holidays in this school.
-     */
-    #[Computed]
-    public function canDelete(): bool
-    {
-        return auth()->user()?->can('delete', Holiday::class) ?? false;
-    }
-
-    /**
-     * Determine whether the current user can add or update holidays in this school.
+     * Determine whether the current user may manage holidays at all, which decides whether the modals are mounted.
      */
     #[Computed]
     public function canManage(): bool
     {
-        return $this->canCreate || $this->canUpdateInCollection($this->holidays);
+        return auth()->user()?->can('manageAny', Holiday::class) ?? false;
     }
 
     /**
@@ -240,7 +266,7 @@ class Holidays extends Component
     {
         $user = auth()->user();
 
-        if (! $user instanceof User) {
+        if (! $user instanceof User || ! $this->canManage) {
             return [];
         }
 
@@ -282,7 +308,7 @@ class Holidays extends Component
     /**
      * Invalidate only filter-dependent computed caches when search state changes.
      */
-    protected function clearFilterCaches(): void
+    private function clearFilterCaches(): void
     {
         unset(
             $this->filteredHolidays,
@@ -293,23 +319,57 @@ class Holidays extends Component
     }
 
     /**
-     * Invalidate all cached computed properties after academic year change or holiday mutation.
+     * Invalidate all cached computed properties after an academic year change or holiday mutation.
      */
     protected function clearComputedCaches(): void
     {
-        $this->selectedAcademicYearLoaded = false;
-        $this->resolvedSelectedAcademicYear = null;
+        $this->clearAcademicYearSelectorCaches();
         $this->clearFilterCaches();
 
         unset(
-            $this->academicYears,
-            $this->selectedAcademicYear,
-            $this->isSelectedYearClosed,
             $this->holidays,
             $this->canCreate,
-            $this->canDelete,
             $this->canManage,
         );
+    }
+
+    /**
+     * Close the delete confirmation and re-read the table.
+     */
+    private function finishDelete(): void
+    {
+        $this->resetDeleteModal();
+        $this->clearComputedCaches();
+    }
+
+    /**
+     * Clear pending delete confirmation state.
+     */
+    private function resetDeleteModal(): void
+    {
+        $this->reset(['deletingId', 'deletingLabel', 'deletingVersion']);
+        $this->showDeleteModal = false;
+    }
+
+    /**
+     * Resolve a holiday belonging to the current school or abort cleanly for tampered input.
+     *
+     * @throws ModelNotFoundException<Holiday>
+     */
+    private function findSchoolHolidayOrFail(mixed $holidayId): Holiday
+    {
+        $trimmedId = is_string($holidayId) ? trim($holidayId) : '';
+
+        if (! Str::isUlid($trimmedId)) {
+            abort(404);
+        }
+
+        return Holiday::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->where('school_id', CurrentSchool::idOrFail())
+            ->whereKey($trimmedId)
+            ->with('academicYear:id,school_id,closed_at')
+            ->firstOrFail();
     }
 
     /**

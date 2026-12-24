@@ -23,11 +23,13 @@ class HolidayPolicy
     }
 
     /**
-     * Determine whether the user can view a specific holiday.
+     * Determine whether the user may manage holidays in the current school at all.
+     *
+     * Checked before resolving a record ID so unauthorized actors get 403 before any 404.
      */
-    public function view(User $user, Holiday $holiday): bool
+    public function manageAny(User $user): bool
     {
-        return $this->canForSchoolRecord($user, SchoolPermission::AttendanceView, $holiday->school_id);
+        return $this->canForCurrentSchool($user, SchoolPermission::AttendanceManage);
     }
 
     /**
@@ -47,20 +49,10 @@ class HolidayPolicy
     }
 
     /**
-     * Determine whether the user can delete holidays in the current school or a specific holiday.
+     * Determine whether the user can delete a specific holiday.
      */
-    public function delete(User $user, ?Holiday $holiday = null): bool
+    public function delete(User $user, Holiday $holiday): bool
     {
-        return $holiday instanceof Holiday
-            ? $this->canForSchoolRecord($user, SchoolPermission::AttendanceManage, $holiday->school_id)
-            : $this->canForCurrentSchool($user, SchoolPermission::AttendanceManage);
-    }
-
-    /**
-     * Holidays cannot be permanently force-deleted via soft-delete pathways.
-     */
-    public function forceDelete(User $user, Holiday $holiday): bool
-    {
-        return false;
+        return $this->canForSchoolRecord($user, SchoolPermission::AttendanceManage, $holiday->school_id);
     }
 }

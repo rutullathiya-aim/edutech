@@ -20,11 +20,13 @@ class SubjectPolicy
     }
 
     /**
-     * Determine whether the user can view a specific subject.
+     * Determine whether the user may manage subjects in the current school at all.
+     *
+     * Checked before resolving a record ID so unauthorized actors get 403 before any 404.
      */
-    public function view(User $user, Subject $subject): bool
+    public function manageAny(User $user): bool
     {
-        return $this->canForSchoolRecord($user, SchoolPermission::SubjectsView, $subject->school_id);
+        return $this->canForCurrentSchool($user, SchoolPermission::SubjectsManage);
     }
 
     /**
@@ -41,21 +43,5 @@ class SubjectPolicy
     public function update(User $user, Subject $subject): bool
     {
         return $this->canForSchoolRecord($user, SchoolPermission::SubjectsManage, $subject->school_id);
-    }
-
-    /**
-     * Subjects cannot be deleted once created; mark them inactive instead.
-     */
-    public function delete(User $user, Subject $subject): bool
-    {
-        return false;
-    }
-
-    /**
-     * Subjects cannot be permanently deleted.
-     */
-    public function forceDelete(User $user, Subject $subject): bool
-    {
-        return false;
     }
 }

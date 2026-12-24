@@ -35,8 +35,8 @@ class UpdateSchoolClass
     {
         $school = CurrentSchool::getOrFail();
 
-        // Enforce class-level manage ability (403) before tenant ownership (404) to prevent ID enumeration.
-        $this->authorizeForSchool($actor, $school->id, 'create', SchoolClass::class);
+        // Enforce manageAny (403) before tenant ownership (404) to prevent ID enumeration.
+        $this->authorizeForSchool($actor, $school->id, 'manageAny', SchoolClass::class);
 
         if ($schoolClass->school_id !== $school->id) {
             throw (new ModelNotFoundException)->setModel(SchoolClass::class, [$schoolClass->id]);

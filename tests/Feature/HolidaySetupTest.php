@@ -2,6 +2,7 @@
 
 use App\Enums\HolidayType;
 use App\Enums\SchoolRole;
+use App\Livewire\Academics\HolidayFormModal;
 use App\Livewire\Academics\Holidays;
 use App\Models\AcademicYear;
 use App\Models\Holiday;
@@ -82,7 +83,7 @@ it('allows Owner and Admin to manage single-day and multi-day holidays via modal
             ->get(route('academics.index', ['school' => $school->id, 'tab' => 'holidays']))
             ->assertOk()
             ->assertSeeLivewire(Holidays::class)
-            ->assertSeeInOrder(['sm:items-center sm:justify-between', 'data-test="holiday-year-selector"', 'flex flex-col gap-6 p-5'], false)
+            ->assertSee('data-test="holiday-year-selector"', false)
             ->assertSee('data-test="add-holiday-button"', false)
             ->assertSeeInOrder(['Holiday', 'Date(s)', 'Duration', 'Type', 'Actions'])
             ->assertSeeInOrder(['Independence Day', '15/08/2026', '1 day', 'General'])
@@ -111,11 +112,11 @@ it('allows Owner and Admin to manage single-day and multi-day holidays via modal
 
     actInSchoolForHolidays($teacher, $school);
 
-    Livewire::test(Holidays::class)
-        ->call('openCreateModal')
+    Livewire::test(HolidayFormModal::class)
+        ->call('openCreateModal', $year->id)
         ->assertForbidden();
 
-    Livewire::test(Holidays::class)
+    Livewire::test(HolidayFormModal::class)
         ->call('openEditModal', $holiday->id)
         ->assertForbidden();
 
@@ -142,7 +143,13 @@ it('blocks IDOR attempts against another schools holidays in Livewire and over H
     Livewire::test(Holidays::class)
         ->set('academic_year_id', $yearB->id)
         ->assertSet('selectedAcademicYear', null)
-        ->assertDontSee('Foreign Holiday')
+        ->assertDontSee('Foreign Holiday');
+
+    Livewire::test(HolidayFormModal::class)
+        ->call('openCreateModal', $yearB->id)
+        ->assertNotFound();
+
+    Livewire::test(HolidayFormModal::class)
         ->call('openEditModal', $holidayB->id)
         ->assertNotFound();
 
@@ -155,7 +162,7 @@ it('blocks IDOR attempts against another schools holidays in Livewire and over H
         ->assertNotFound();
 });
 
-it('supports search, type filter, multi-day modal CRUD, reset, cancel state reset, optimistic concurrency, mid-session year close recovery, double-submit guard, and fixed query scaling', function () {
+it('supports search, type filter, multi-day modal CRUD, reset, close state reset, optimistic concurrency, mid-session year close recovery, and fixed query scaling', function () {
     $school = School::factory()->active()->create();
     $owner = setupUserForHolidayUi($school, SchoolRole::Owner);
 
@@ -178,8 +185,8 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
 
     actInSchoolForHolidays($owner, $school);
 
-    // Search, type filter, empty state ('No holiday found'), Reset, multi-day vacation CRUD, date-picker markup & cancel reset.
-    Livewire::test(Holidays::class)
+    // Search, type filter, empty state ('No holiday found'), and Reset on the tab.
+    $host = Livewire::test(Holidays::class)
         ->assertSee('Independence Day')
         ->assertSee('Gandhi Jayanti Break')
         ->set('search', 'Independence')
@@ -198,8 +205,12 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
         ->assertSet('search', '')
         ->assertSet('typeFilter', '')
         ->assertSee('Independence Day')
-        ->assertSee('Gandhi Jayanti Break')
-        ->call('openCreateModal')
+        ->assertSee('Gandhi Jayanti Break');
+
+    // Multi-day vacation CRUD, date-picker markup bounded by the year, and reset on close in the modal.
+    Livewire::test(HolidayFormModal::class)
+        ->call('openCreateModal', $year->id)
+        ->assertSet('academicYearId', $year->id)
         ->assertSeeHtml('data-test="holiday-type-select"')
         ->assertSeeHtml('x-data="edutechDatePicker()"')
         ->assertSeeHtml('x-modelable="value"')
@@ -207,29 +218,29 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
         ->assertSeeHtml('data-min="2026-04-01"')
         ->assertSeeHtml('data-max="2027-03-31"')
         ->assertSeeHtml('wire:submit="save"')
-        ->assertSeeHtml("\$wire.intercept('save'")
-        ->assertSeeHtml('x-bind:disabled="saving"')
-        ->assertSeeHtml('class="flex flex-col gap-4"')
         ->set('form.starts_on', 'bad')
         ->set('form.name', '')
         ->set('form.type', 'bogus')
         ->call('save')
         ->assertHasErrors(['form.starts_on', 'form.name', 'form.type'])
         ->assertSeeHtml('aria-invalid="true"')
-        ->call('cancel')
+        ->set('showFormModal', false)
         ->assertSet('showFormModal', false)
         ->assertSet('form.starts_on', '')
         ->assertSet('form.ends_on', '')
         ->assertSet('form.name', '')
         ->assertSet('form.type', HolidayType::General->value)
         ->assertHasNoErrors()
-        ->call('openCreateModal')
+        ->call('openCreateModal', $year->id)
         ->set('form.starts_on', '2026-12-25')
         ->set('form.ends_on', '2027-01-01')
         ->set('form.name', 'Christmas Vacation')
         ->set('form.type', HolidayType::Vacation->value)
         ->call('save')
         ->assertHasNoErrors()
+        ->assertDispatched(HolidayFormModal::HOLIDAYS_CHANGED_EVENT);
+
+    $host->dispatch(HolidayFormModal::HOLIDAYS_CHANGED_EVENT)
         ->assertSee('25/12/2026 – 01/01/2027')
         ->assertSee('8 days')
         ->assertSee('Christmas Vacation');
@@ -238,7 +249,7 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
     expect($vacation->type)->toBe(HolidayType::Vacation);
 
     // Edit modal pre-fills ends_on and type for multi-day and clears form.ends_on for single-day.
-    Livewire::test(Holidays::class)
+    Livewire::test(HolidayFormModal::class)
         ->call('openEditModal', $alpha->id)
         ->assertSet('form.starts_on', '2026-08-15')
         ->assertSet('form.ends_on', '')
@@ -250,14 +261,16 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
         ->set('form.ends_on', '2027-01-03')
         ->set('form.type', HolidayType::General->value)
         ->call('save')
-        ->assertHasNoErrors()
+        ->assertHasNoErrors();
+
+    $host->dispatch(HolidayFormModal::HOLIDAYS_CHANGED_EVENT)
         ->assertSee('25/12/2026 – 03/01/2027')
         ->assertSee('10 days');
 
     expect($vacation->fresh()->type)->toBe(HolidayType::General);
 
     // Optimistic concurrency rejects stale modal saves and stale delete confirmations.
-    $editModal = Livewire::test(Holidays::class)->call('openEditModal', $beta->id);
+    $editModal = Livewire::test(HolidayFormModal::class)->call('openEditModal', $beta->id);
     $deleteModal = Livewire::test(Holidays::class)->call('confirmDelete', $beta->id);
 
     DB::table('holidays')
@@ -267,7 +280,8 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
     $editModal
         ->set('form.name', 'Stale Edit Attempt')
         ->call('save')
-        ->assertHasErrors(['form.holiday']);
+        ->assertHasErrors(['form.holiday'])
+        ->assertDispatched(HolidayFormModal::HOLIDAYS_CHANGED_EVENT);
 
     $deleteModal
         ->call('delete')
@@ -277,7 +291,7 @@ it('supports search, type filter, multi-day modal CRUD, reset, cancel state rese
     expect($beta->fresh()->name)->toBe('Gandhi Jayanti Break');
 
     // Concurrent academic year close between openEditModal and save closes the modal cleanly with danger toast.
-    $raceComponent = Livewire::test(Holidays::class)
+    $raceComponent = Livewire::test(HolidayFormModal::class)
         ->call('openEditModal', $alpha->id);
 
     $year->is_current = false;

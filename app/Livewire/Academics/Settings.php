@@ -28,9 +28,9 @@ class Settings extends Component
     /**
      * Selected ISO-8601 weekday numbers (1 = Monday .. 7 = Sunday) mapped to boolean toggles.
      *
-     * @var array<int, bool>
+     * Typed mixed because it is bound with wire:model, so a tampered payload is ignored instead of failing hydration.
      */
-    public array $weeklyOffMap = [];
+    public mixed $weeklyOffMap = [];
 
     /**
      * Re-authorize attendance settings access on every Livewire request.
@@ -63,10 +63,11 @@ class Settings extends Component
             abort(403);
         }
 
+        $weeklyOffMap = is_array($this->weeklyOffMap) ? $this->weeklyOffMap : [];
         $selectedDays = [];
 
         foreach (array_keys($this->weekdayOptions) as $dayNumber) {
-            if (! empty($this->weeklyOffMap[$dayNumber])) {
+            if (($weeklyOffMap[$dayNumber] ?? false) === true) {
                 $selectedDays[] = $dayNumber;
             }
         }

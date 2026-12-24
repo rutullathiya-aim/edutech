@@ -30,8 +30,8 @@ class UpdateSubject
     {
         $school = CurrentSchool::getOrFail();
 
-        // Enforce class-level manage ability (403) before tenant ownership (404) to prevent ID enumeration.
-        $this->authorizeForSchool($actor, $school->id, 'create', Subject::class);
+        // Enforce manageAny (403) before tenant ownership (404) to prevent ID enumeration.
+        $this->authorizeForSchool($actor, $school->id, 'manageAny', Subject::class);
 
         if ($subject->school_id !== $school->id) {
             throw (new ModelNotFoundException)->setModel(Subject::class, [$subject->id]);

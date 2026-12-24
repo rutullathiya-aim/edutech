@@ -26,15 +26,16 @@ class SchoolClassForm extends Form
     /** Sort order (optional on create, required on edit). Not locked because it is bound with wire:model. */
     public mixed $sort_order = '';
 
-    /** Lifecycle status. Not locked because it is bound with wire:model.live. */
+    /** Lifecycle status. Not locked because it is bound with wire:model. */
     public mixed $status = SchoolClassStatus::Active->value;
 
     /**
      * Populate the form fields from an existing class.
+     *
+     * Callers reset the form first.
      */
     public function fillFromClass(SchoolClass $schoolClass): void
     {
-        $this->resetState();
         $this->name = $schoolClass->name;
         $this->short_name = $schoolClass->short_name ?? '';
         $this->sort_order = $schoolClass->sort_order;

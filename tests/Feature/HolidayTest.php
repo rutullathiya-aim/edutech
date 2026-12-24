@@ -77,7 +77,7 @@ it('isolates holidays by school and fails closed without an active tenant', func
     expect(Holiday::pluck('id')->all())->toBe([$holidayA->id]);
 });
 
-it('guards mass assignment of school_id and enforces saving invariants, ordered/range scopes, and forceDelete denial', function () {
+it('guards mass assignment of school_id and enforces saving invariants and ordered/range scopes', function () {
     $school = School::factory()->active()->create();
     $owner = setupUserWithHolidayRole($school, SchoolRole::Owner);
 
@@ -87,8 +87,6 @@ it('guards mass assignment of school_id and enforces saving invariants, ordered/
         'starts_on' => '2026-04-01',
         'ends_on' => '2027-03-31',
     ]);
-
-    expect($owner->can('forceDelete', Holiday::factory()->make(['school_id' => $school->id])))->toBeFalse();
 
     expect(fn () => Holiday::create([
         'school_id' => $school->id,

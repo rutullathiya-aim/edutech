@@ -460,7 +460,7 @@ it('logs section updates to the activity log with school_id and only changed all
     expect(Activity::where('subject_id', $section->id)->count())->toBe($beforeCount);
 });
 
-it('enforces saving invariants, SectionPolicy forceDelete denial, ordered scope, regex newline rejection, partial updates, and closed-year precedence', function () {
+it('enforces saving invariants, ordered scope, regex newline rejection, partial updates, and closed-year precedence', function () {
     $this->seed(PermissionSeeder::class);
 
     $school = School::factory()->active()->create();
@@ -473,8 +473,6 @@ it('enforces saving invariants, SectionPolicy forceDelete denial, ordered scope,
 
     $year = AcademicYear::factory()->for($school)->create();
     $schoolClass = SchoolClass::factory()->for($school)->create();
-
-    expect($owner->can('forceDelete', Section::factory()->make(['school_id' => $school->id])))->toBeFalse();
 
     // Model saving invariants reject blank names and invalid/out-of-range capacity
     expect(fn () => Section::create([

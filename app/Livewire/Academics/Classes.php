@@ -4,35 +4,35 @@ namespace App\Livewire\Academics;
 
 use App\Enums\SchoolClassStatus;
 use App\Livewire\Academics\Concerns\InteractsWithAcademicsTableFilters;
-use App\Livewire\Academics\Concerns\InteractsWithClassModal;
 use App\Models\SchoolClass;
+use App\Models\User;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
- * Manage school classes, sort order, and active or inactive status.
+ * List and filter school classes; adding and editing happen in the embedded ClassFormModal.
  *
  * @property-read Collection<int, SchoolClass> $classes
  * @property-read Collection<int, SchoolClass> $filteredClasses
  * @property-read bool $hasActiveFilters
  * @property-read bool $canCreate
  * @property-read bool $canManage
+ * @property-read array<string, array{update: bool}> $rowActions
  * @property-read bool $canActOnRows
- * @property-read list<SchoolClassStatus> $statusOptions
- * @property-read bool $willInactivateClass
  */
 class Classes extends Component
 {
-    use InteractsWithAcademicsTableFilters, InteractsWithClassModal;
+    use InteractsWithAcademicsTableFilters;
 
     public mixed $search = '';
 
     public mixed $statusFilter = '';
 
     /**
-     * Re-verify class-view permission on mount and every subsequent Livewire hydration request.
+     * Re-verify class-view permission on mount and every subsequent Livewire request.
      */
     public function boot(): void
     {
@@ -66,6 +66,15 @@ class Classes extends Component
     {
         $this->reset(['search', 'statusFilter']);
         $this->clearFilterCaches();
+    }
+
+    /**
+     * Re-read the table after the class modal saved, or found the edited class changed elsewhere.
+     */
+    #[On(ClassFormModal::CLASSES_CHANGED_EVENT)]
+    public function refreshClasses(): void
+    {
+        $this->clearComputedCaches();
     }
 
     /**
@@ -120,7 +129,7 @@ class Classes extends Component
     }
 
     /**
-     * Determine whether the current user can create new classes.
+     * Determine whether the current user can add classes.
      */
     #[Computed]
     public function canCreate(): bool
@@ -129,21 +138,50 @@ class Classes extends Component
     }
 
     /**
-     * Determine whether the current user can create or update classes in this school.
+     * Determine whether the current user may manage classes at all, which decides whether the modal is mounted.
      */
     #[Computed]
     public function canManage(): bool
     {
-        return $this->canCreate || $this->canUpdateInCollection($this->classes);
+        return auth()->user()?->can('manageAny', SchoolClass::class) ?? false;
     }
 
     /**
-     * Determine whether any class row edit action is available for the current user.
+     * Compute per-row action permissions once for the displayed classes.
+     *
+     * @return array<string, array{update: bool}>
+     */
+    #[Computed]
+    public function rowActions(): array
+    {
+        $user = auth()->user();
+
+        if (! $user instanceof User || ! $this->canManage) {
+            return [];
+        }
+
+        $actions = [];
+
+        foreach ($this->filteredClasses as $schoolClass) {
+            $actions[$schoolClass->id] = ['update' => $user->can('update', $schoolClass)];
+        }
+
+        return $actions;
+    }
+
+    /**
+     * Determine whether any displayed class row exposes the Edit button.
      */
     #[Computed]
     public function canActOnRows(): bool
     {
-        return $this->canUpdateInCollection($this->filteredClasses);
+        foreach ($this->rowActions as $flags) {
+            if ($flags['update']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -157,11 +195,12 @@ class Classes extends Component
     /**
      * Invalidate only filter-dependent computed caches when search or status filter state changes.
      */
-    protected function clearFilterCaches(): void
+    private function clearFilterCaches(): void
     {
         unset(
             $this->filteredClasses,
             $this->hasActiveFilters,
+            $this->rowActions,
             $this->canActOnRows,
         );
     }
@@ -169,10 +208,9 @@ class Classes extends Component
     /**
      * Invalidate all request-cached computed properties after any mutation.
      */
-    protected function clearComputedCaches(): void
+    private function clearComputedCaches(): void
     {
         $this->clearFilterCaches();
-        $this->clearModalComputedCaches();
 
         unset(
             $this->classes,

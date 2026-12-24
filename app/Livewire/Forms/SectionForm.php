@@ -33,10 +33,11 @@ class SectionForm extends Form
 
     /**
      * Populate the form fields from an existing section.
+     *
+     * Callers reset the form first.
      */
     public function fillFromSection(Section $section): void
     {
-        $this->resetState();
         $this->class_id = $section->class_id;
         $this->name = $section->name;
         $this->capacity = $section->capacity ?? '';

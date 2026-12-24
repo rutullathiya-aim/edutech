@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Livewire\Academics\Concerns;
+namespace App\Livewire\Academics;
 
 use App\Actions\Subjects\CreateSubject;
 use App\Actions\Subjects\UpdateSubject;
@@ -12,20 +12,44 @@ use App\Models\Subject;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Flux\Flux;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
+use Livewire\Component;
 
 /**
- * Create and edit modal lifecycle for school subjects.
+ * Create and edit modal for school subjects, embedded by the Subjects tab.
+ *
+ * Runs as its own component so opening the modal, failed validation, and saving render only the modal,
+ * never the subjects table. The tab opens it with OPEN_CREATE_EVENT and OPEN_EDIT_EVENT and re-reads
+ * its data on SUBJECTS_CHANGED_EVENT.
  *
  * @property-read bool $canCreate
- * @property-read bool $canManage
+ * @property-read list<SubjectKind> $subjectKinds
+ * @property-read list<SubjectStatus> $statusOptions
  */
-trait InteractsWithSubjectModal
+class SubjectFormModal extends Component
 {
+    /**
+     * Browser event that opens the modal to add a subject.
+     */
+    public const string OPEN_CREATE_EVENT = 'open-subject-create';
+
+    /**
+     * Browser event that opens the modal to edit a subject, with a `subjectId` parameter.
+     */
+    public const string OPEN_EDIT_EVENT = 'open-subject-edit';
+
+    /**
+     * Browser event dispatched when subject data changed, or a save found it changed elsewhere, so the tab re-reads it.
+     */
+    public const string SUBJECTS_CHANGED_EVENT = 'subjects-changed';
+
     /** Server-locked ULID of the subject being edited, or null when creating. */
     #[Locked]
     public ?string $editingId = null;
@@ -44,39 +68,51 @@ trait InteractsWithSubjectModal
 
     public SubjectForm $form;
 
-    /** Whether the create/edit modal is visible. Not locked because it is bound with wire:model on <flux:modal>. */
+    /** Whether the modal is visible. Not locked because it is bound with wire:model on <flux:modal>. */
     public bool $showFormModal = false;
 
     /**
-     * Clear edit state and validation errors when the modal closes, or block unauthorized client opens.
+     * Re-authorize subject access on every Livewire request, like the host tab.
+     */
+    public function boot(): void
+    {
+        $this->authorize('viewAny', Subject::class);
+    }
+
+    /**
+     * Clear the form when the modal closes, or block a tampered client open that has no authorized target.
      */
     public function updatedShowFormModal(mixed $value): void
     {
-        if ($value !== true || ! $this->canManage || ($this->editingId === null && ! $this->canCreate)) {
+        if ($value !== true || ($this->editingId === null && ! $this->canCreate)) {
             $this->resetForm();
         }
     }
 
     /**
-     * Open the modal to create a new subject.
+     * Open the modal to add a subject.
      */
+    #[On(self::OPEN_CREATE_EVENT)]
     public function openCreateModal(): void
     {
-        $this->authorize('create', Subject::class);
+        abort_unless($this->canCreate, 403);
+
         $this->resetForm();
         $this->showFormModal = true;
     }
 
     /**
-     * Open the modal to edit an existing subject in the current school.
+     * Open the modal to edit a subject in the current school, checking manageAny (403) before the ID (404).
      */
+    #[On(self::OPEN_EDIT_EVENT)]
     public function openEditModal(mixed $subjectId): void
     {
-        // Enforce class-level manage ability (403) before validating ID format or running scoped lookup (404).
-        $this->authorize('create', Subject::class);
+        $this->authorize('manageAny', Subject::class);
 
         $subject = $this->findSchoolSubjectOrFail($subjectId);
+
         $this->authorize('update', $subject);
+
         $this->resetForm();
 
         $this->editingId = $subject->id;
@@ -102,36 +138,23 @@ trait InteractsWithSubjectModal
             ? $this->createNewSubject($actor, $createSubject)
             : $this->updateExistingSubject($actor, $updateSubject);
 
-        if (! $saved) {
-            return;
+        if ($saved) {
+            $this->resetForm();
+            $this->dispatch(self::SUBJECTS_CHANGED_EVENT);
         }
-
-        $this->resetForm();
-        $this->clearComputedCaches();
     }
 
     /**
-     * Cancel and reset the subject modal form state.
+     * Determine whether the authenticated user may add subjects.
      */
-    public function cancel(): void
+    #[Computed]
+    public function canCreate(): bool
     {
-        $this->resetForm();
+        return auth()->user()?->can('create', Subject::class) ?? false;
     }
 
     /**
-     * Clear form inputs, editing target, and validation state.
-     */
-    public function resetForm(): void
-    {
-        $this->reset(['editingId', 'editingOriginalName', 'editingWasActive', 'editingVersion']);
-        $this->form->resetState();
-        $this->resetValidation();
-        $this->clearModalComputedCaches();
-        $this->showFormModal = false;
-    }
-
-    /**
-     * Get all subject category enum options.
+     * Get all subject category options.
      *
      * @return list<SubjectKind>
      */
@@ -142,27 +165,35 @@ trait InteractsWithSubjectModal
     }
 
     /**
-     * Get the lifecycle status options available in the current modal mode.
+     * Get the status choices for the current modal mode (new subjects are always active).
      *
      * @return list<SubjectStatus>
      */
     #[Computed]
     public function statusOptions(): array
     {
-        return $this->editingId === null
-            ? [SubjectStatus::Active]
-            : SubjectStatus::cases();
+        return $this->editingId === null ? [SubjectStatus::Active] : SubjectStatus::cases();
     }
 
     /**
-     * Determine whether saving with the selected status will mark an active subject inactive.
+     * Render the subject create/edit modal.
      */
-    #[Computed]
-    public function willInactivateSubject(): bool
+    public function render(): View
     {
-        return $this->editingId !== null
-            && $this->editingWasActive
-            && $this->form->status === SubjectStatus::Inactive->value;
+        return view('livewire.academics.subject-form-modal');
+    }
+
+    /**
+     * Clear form inputs, editing target, and validation state, and close the modal.
+     */
+    private function resetForm(): void
+    {
+        $this->reset(['editingId', 'editingOriginalName', 'editingWasActive', 'editingVersion']);
+        $this->resetValidation();
+        $this->form->resetState();
+        $this->showFormModal = false;
+
+        unset($this->statusOptions);
     }
 
     /**
@@ -170,13 +201,14 @@ trait InteractsWithSubjectModal
      */
     private function createNewSubject(User $actor, CreateSubject $createSubject): bool
     {
-        $this->authorize('create', Subject::class);
+        abort_unless($this->canCreate, 403);
 
         try {
-            $createSubject->handle(
-                $actor,
-                $this->form->payload(forcedStatus: SubjectStatus::Active),
-            );
+            $createSubject->handle($actor, $this->form->payload(forcedStatus: SubjectStatus::Active));
+        } catch (AuthorizationException) {
+            $this->closeAfterConflict(__('You no longer have permission to add subjects.'));
+
+            return false;
         } catch (ValidationException $exception) {
             $this->form->applyValidationException($exception);
 
@@ -189,32 +221,27 @@ trait InteractsWithSubjectModal
     }
 
     /**
-     * Persist updates for the locked school subject target.
+     * Persist updates for the locked subject target.
      */
     private function updateExistingSubject(User $actor, UpdateSubject $updateSubject): bool
     {
-        $this->authorize('create', Subject::class);
-
         try {
             $subject = $this->findSchoolSubjectOrFail($this->editingId);
-            $this->authorize('update', $subject);
-
             $wasActive = $subject->isActive();
 
-            $updatedSubject = $updateSubject->handle(
-                $actor,
-                $subject,
-                $this->form->payload($this->editingVersion),
-            );
+            $updatedSubject = $updateSubject->handle($actor, $subject, $this->form->payload($this->editingVersion));
+        } catch (AuthorizationException) {
+            $this->closeAfterConflict(__('You no longer have permission to edit this subject.'));
+
+            return false;
         } catch (ModelNotFoundException) {
-            $this->resetForm();
-            $this->clearComputedCaches();
-            Flux::toast(variant: 'danger', text: __('This subject is no longer available.'));
+            $this->closeAfterConflict(__('This subject is no longer available.'));
 
             return false;
         } catch (ValidationException $exception) {
+            // A record-level error means the subject changed elsewhere, so the tab re-reads it too.
             if (array_key_exists('subject', $exception->errors())) {
-                $this->clearComputedCaches();
+                $this->dispatch(self::SUBJECTS_CHANGED_EVENT);
             }
 
             $this->form->applyValidationException($exception);
@@ -234,18 +261,17 @@ trait InteractsWithSubjectModal
     }
 
     /**
-     * Clear modal-specific computed caches before re-rendering.
+     * Close the modal, refresh the tab, and explain why the save could not continue.
      */
-    protected function clearModalComputedCaches(): void
+    private function closeAfterConflict(string $message): void
     {
-        unset(
-            $this->statusOptions,
-            $this->willInactivateSubject,
-        );
+        $this->resetForm();
+        $this->dispatch(self::SUBJECTS_CHANGED_EVENT);
+        Flux::toast(variant: 'danger', text: $message);
     }
 
     /**
-     * Resolve a subject from the current school or abort cleanly if tampered input is not a valid ULID.
+     * Resolve a subject from the current school or abort cleanly for tampered input.
      *
      * @throws ModelNotFoundException<Subject>
      */
@@ -263,9 +289,4 @@ trait InteractsWithSubjectModal
             ->whereKey($trimmedId)
             ->firstOrFail();
     }
-
-    /**
-     * Clear all component computed property caches.
-     */
-    abstract protected function clearComputedCaches(): void;
 }

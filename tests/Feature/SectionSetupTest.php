@@ -3,6 +3,7 @@
 use App\Actions\Sections\UpdateSection;
 use App\Enums\SchoolClassStatus;
 use App\Enums\SchoolRole;
+use App\Livewire\Academics\SectionFormModal;
 use App\Livewire\Academics\Sections;
 use App\Models\AcademicYear;
 use App\Models\Activity;
@@ -144,15 +145,15 @@ it('forbids Teacher and Accountant from mutating sections through Livewire actio
 
     actInSchoolForSections($user, $school);
 
-    Livewire::test(Sections::class)
-        ->call('openCreateModal')
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $year->id)
         ->assertForbidden();
 
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $section->id)
         ->assertForbidden();
 
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->set('form.class_id', $schoolClass->id)
         ->set('form.name', 'B')
         ->call('save')
@@ -195,20 +196,24 @@ it('allows Owner and Admin to view grouped sections in sort_order and create, ed
 
     actInSchoolForSections($user, $school);
 
-    // Class dropdown contains active classes only and omits inactive classes
-    $component = Livewire::test(Sections::class)
+    Livewire::test(Sections::class)
         ->assertSet('academic_year_id', $currentYear->id)
-        ->assertSeeInOrder(['Class 1', 'Class 5'])
-        ->assertDontSee('Old Class');
+        ->assertSeeHtml(SectionFormModal::OPEN_CREATE_EVENT);
 
-    $component->call('openCreateModal')
+    // Class dropdown contains active classes only and omits inactive classes
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $currentYear->id)
         ->assertSet('showFormModal', true)
+        ->assertSet('academicYearId', $currentYear->id)
+        ->assertSeeInOrder(['Class 1', 'Class 5'])
+        ->assertDontSee('Old Class')
         ->set('form.class_id', $classFive->id)
         ->set('form.name', 'A')
         ->set('form.capacity', 40)
         ->set('form.room', 'Room 101')
         ->call('save')
         ->assertHasNoErrors()
+        ->assertDispatched(SectionFormModal::SECTIONS_CHANGED_EVENT)
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
         ->assertSet('form.class_id', '')
@@ -222,8 +227,8 @@ it('allows Owner and Admin to view grouped sections in sort_order and create, ed
         ->and($sectionFive->room)->toBe('Room 101');
 
     // Create section for lower sort_order class and verify table order follows class sort_order
-    Livewire::test(Sections::class)
-        ->call('openCreateModal')
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $currentYear->id)
         ->set('form.class_id', $classOne->id)
         ->set('form.name', 'B')
         ->set('form.capacity', '')
@@ -235,7 +240,7 @@ it('allows Owner and Admin to view grouped sections in sort_order and create, ed
         ->assertSeeInOrder(['Class 1', 'B', 'Class 5', 'A']);
 
     // Edit section
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $sectionFive->id)
         ->assertSet('editingId', $sectionFive->id)
         ->set('form.room', 'Lab 2')
@@ -296,8 +301,13 @@ it('only offers the current schools academic years in the year selector', functi
         ->set('academic_year_id', $yearB->id)
         ->assertSet('selectedAcademicYear', null)
         ->assertDontSee('ForeignSec')
-        ->call('openCreateModal')
-        ->assertSet('showFormModal', false)
+        ->assertDontSeeHtml('data-test="add-section-button"');
+
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $yearB->id)
+        ->assertNotFound();
+
+    Livewire::test(SectionFormModal::class)
         ->set('form.class_id', $classA->id)
         ->set('form.name', 'B')
         ->call('save')
@@ -319,14 +329,15 @@ it('shows a validation error rather than a database exception when submitting a 
     actInSchoolForSections($owner, $school);
 
     // Duplicate on create shows validation error
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $year->id)
         ->set('form.class_id', $classOne->id)
         ->set('form.name', 'A')
         ->call('save')
         ->assertHasErrors(['form.name']);
 
     // Moving an existing section into another class where that name already exists shows validation error, not 500
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $otherSection->id)
         ->set('form.class_id', $classOne->id)
         ->call('save')
@@ -367,16 +378,20 @@ it('keeps a closed academic year read-only on the sections screen', function () 
         ->assertDontSee('data-test="section-actions-'.$closedSection->id.'"', false)
         ->assertDontSee('data-test="edit-section-'.$closedSection->id.'"', false)
         ->assertDontSee('data-test="delete-section-'.$closedSection->id.'"', false)
-        ->call('openCreateModal')
+        ->assertDontSeeLivewire(SectionFormModal::class)
+        ->call('confirmDelete', $closedSection->id)
+        ->assertSet('showDeleteModal', false);
+
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $yearToClose->id)
         ->assertSet('showFormModal', false)
+        ->assertDispatched(SectionFormModal::SECTIONS_CHANGED_EVENT)
         ->call('openEditModal', $closedSection->id)
         ->assertSet('showFormModal', false)
         ->set('form.class_id', $schoolClass->id)
         ->set('form.name', 'NewSec')
         ->call('save')
-        ->assertHasErrors(['form.academic_year_id'])
-        ->call('confirmDelete', $closedSection->id)
-        ->assertSet('showDeleteModal', false);
+        ->assertHasErrors(['form.academic_year_id']);
 
     expect($closedSection->fresh())->not->toBeNull()
         ->and(Section::where('academic_year_id', $yearToClose->id)->count())->toBe(1);
@@ -392,7 +407,7 @@ it('blocks IDOR attempts against another schools section in Livewire and over HT
 
     actInSchoolForSections($ownerA, $schoolA);
 
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $sectionB->id)
         ->assertNotFound();
 
@@ -438,13 +453,18 @@ it('locks editing and deleting state properties against client-side tampering', 
 
     actInSchoolForSections($owner, $school);
 
-    foreach (['editingId', 'isIdentityLocked', 'editingOriginalClassId', 'editingOriginalClassName', 'editingOriginalName', 'editingVersion', 'deletingId', 'deletingLabel', 'deletingVersion'] as $lockedProperty) {
+    foreach (['editingId', 'academicYearId', 'academicYearName', 'isIdentityLocked', 'editingOriginalClassId', 'editingOriginalClassName', 'editingOriginalName', 'editingVersion'] as $lockedProperty) {
+        expect(fn () => Livewire::test(SectionFormModal::class)->set($lockedProperty, $section->id))
+            ->toThrow(CannotUpdateLockedPropertyException::class);
+    }
+
+    foreach (['deletingId', 'deletingLabel', 'deletingVersion'] as $lockedProperty) {
         expect(fn () => Livewire::test(Sections::class)->set($lockedProperty, $section->id))
             ->toThrow(CannotUpdateLockedPropertyException::class);
     }
 });
 
-it('resets section form fields and validation errors on cancel and escapes section output', function () {
+it('resets section form fields and validation errors when the modal closes and escapes section output', function () {
     $school = School::factory()->active()->create();
     $owner = setupUserWithSectionRole($school, SchoolRole::Owner);
 
@@ -458,12 +478,12 @@ it('resets section form fields and validation errors on cancel and escapes secti
 
     actInSchoolForSections($owner, $school);
 
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $section->id)
         ->set('form.name', 'A-1')
         ->call('save')
         ->assertHasErrors(['form.name'])
-        ->call('cancel')
+        ->set('showFormModal', false)
         ->assertHasNoErrors()
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
@@ -557,7 +577,7 @@ it('omits header stats, filters by search and class, enforces optimistic concurr
         ->assertSee('Beta');
 
     // Optimistic concurrency rejects stale modal saves and stale delete confirmations.
-    $editModal = Livewire::test(Sections::class)->call('openEditModal', $sectionTwo->id);
+    $editModal = Livewire::test(SectionFormModal::class)->call('openEditModal', $sectionTwo->id);
     $deleteModal = Livewire::test(Sections::class)->call('confirmDelete', $sectionTwo->id);
 
     DB::table('sections')
@@ -568,6 +588,7 @@ it('omits header stats, filters by search and class, enforces optimistic concurr
         ->set('form.room', 'Changed')
         ->call('save')
         ->assertHasErrors(['form.section'])
+        ->assertDispatched(SectionFormModal::SECTIONS_CHANGED_EVENT)
         ->assertSet('showFormModal', true);
 
     $deleteModal->call('delete');
@@ -577,7 +598,7 @@ it('omits header stats, filters by search and class, enforces optimistic concurr
     $student = Student::factory()->for($school)->create();
     Enrollment::factory()->for($school)->for($year)->for($sectionOne)->for($student)->create();
 
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $sectionOne->id)
         ->assertSet('isIdentityLocked', true)
         ->assertSeeHtml('data-test="identity-locked-hint"')
@@ -598,7 +619,7 @@ it('omits header stats, filters by search and class, enforces optimistic concurr
     $classTwo->status = SchoolClassStatus::Inactive;
     $classTwo->save();
 
-    Livewire::test(Sections::class)
+    Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $sectionTwo->id)
         ->assertSee($classTwo->name.' (Inactive)')
         ->set('form.capacity', 44)
@@ -643,7 +664,7 @@ it('omits header stats, filters by search and class, enforces optimistic concurr
     expect($largeQueryCount)->toBe($smallQueryCount)->toBeLessThanOrEqual(20);
 });
 
-it('normalizes invalid classFilter values, aligns card and double-submit modal markup, and closes cleanly on mid-session year close', function () {
+it('normalizes invalid classFilter values, renders row actions in order, and closes the modal cleanly on mid-session year close', function () {
     $school = School::factory()->active()->create();
     $owner = setupUserWithSectionRole($school, SchoolRole::Owner);
 
@@ -655,24 +676,22 @@ it('normalizes invalid classFilter values, aligns card and double-submit modal m
     actInSchoolForSections($owner, $school);
 
     Livewire::test(Sections::class)
-        ->assertSeeInOrder(['sm:items-center sm:justify-between', 'data-test="section-year-selector"', 'flex flex-col gap-6 p-5'], false)
+        ->assertSeeHtml('data-test="section-year-selector"')
         ->assertSeeInOrder([
             'data-test="section-actions-'.$section->id.'"',
             'data-test="edit-section-'.$section->id.'"',
             'data-test="delete-section-'.$section->id.'"',
         ], false)
-        ->assertSeeHtml('flex flex-col gap-6 p-5')
-        ->assertDontSeeHtml('space-y-5 p-5')
         ->set('classFilter', 'not-a-ulid')
-        ->assertSet('classFilter', '')
-        ->call('openCreateModal')
+        ->assertSet('classFilter', '');
+
+    Livewire::test(SectionFormModal::class)
+        ->call('openCreateModal', $year->id)
         ->assertSeeHtml('wire:submit="save"')
-        ->assertSeeHtml("\$wire.intercept('save'")
-        ->assertSeeHtml('x-bind:disabled="saving"')
-        ->assertSeeHtml('class="flex flex-col gap-4"');
+        ->assertSeeHtml('data-test="save-section-button"');
 
     // Concurrent academic year close between openEditModal and save closes the modal cleanly with danger toast
-    $raceComponent = Livewire::test(Sections::class)
+    $raceComponent = Livewire::test(SectionFormModal::class)
         ->call('openEditModal', $section->id);
 
     $year->is_current = false;
@@ -684,5 +703,6 @@ it('normalizes invalid classFilter values, aligns card and double-submit modal m
         ->call('save')
         ->assertSet('showFormModal', false)
         ->assertSet('editingId', null)
+        ->assertDispatched(SectionFormModal::SECTIONS_CHANGED_EVENT)
         ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'Sections in a closed academic year cannot be edited.');
 });

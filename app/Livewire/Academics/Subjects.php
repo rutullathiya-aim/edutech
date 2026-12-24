@@ -5,29 +5,28 @@ namespace App\Livewire\Academics;
 use App\Enums\SubjectKind;
 use App\Enums\SubjectStatus;
 use App\Livewire\Academics\Concerns\InteractsWithAcademicsTableFilters;
-use App\Livewire\Academics\Concerns\InteractsWithSubjectModal;
 use App\Models\Subject;
+use App\Models\User;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
- * Manage school subjects, categories, and active or inactive status.
+ * List and filter school subjects; adding and editing happen in the embedded SubjectFormModal.
  *
  * @property-read Collection<int, Subject> $subjects
  * @property-read Collection<int, Subject> $filteredSubjects
  * @property-read bool $hasActiveFilters
  * @property-read bool $canCreate
  * @property-read bool $canManage
+ * @property-read array<string, array{update: bool}> $rowActions
  * @property-read bool $canActOnRows
- * @property-read list<SubjectKind> $subjectKinds
- * @property-read list<SubjectStatus> $statusOptions
- * @property-read bool $willInactivateSubject
  */
 class Subjects extends Component
 {
-    use InteractsWithAcademicsTableFilters, InteractsWithSubjectModal;
+    use InteractsWithAcademicsTableFilters;
 
     public mixed $search = '';
 
@@ -80,6 +79,15 @@ class Subjects extends Component
     {
         $this->reset(['search', 'kindFilter', 'statusFilter']);
         $this->clearFilterCaches();
+    }
+
+    /**
+     * Re-read the table after the subject modal saved, or found the edited subject changed elsewhere.
+     */
+    #[On(SubjectFormModal::SUBJECTS_CHANGED_EVENT)]
+    public function refreshSubjects(): void
+    {
+        $this->clearComputedCaches();
     }
 
     /**
@@ -150,21 +158,50 @@ class Subjects extends Component
     }
 
     /**
-     * Determine whether the current user can create or edit subjects in this school.
+     * Determine whether the current user may manage subjects at all, which decides whether the modal is mounted.
      */
     #[Computed]
     public function canManage(): bool
     {
-        return $this->canCreate || $this->canUpdateInCollection($this->subjects);
+        return auth()->user()?->can('manageAny', Subject::class) ?? false;
     }
 
     /**
-     * Determine whether any displayed subject row exposes edit controls to the current user.
+     * Compute per-row action permissions once for the displayed subjects.
+     *
+     * @return array<string, array{update: bool}>
+     */
+    #[Computed]
+    public function rowActions(): array
+    {
+        $user = auth()->user();
+
+        if (! $user instanceof User || ! $this->canManage) {
+            return [];
+        }
+
+        $actions = [];
+
+        foreach ($this->filteredSubjects as $subject) {
+            $actions[$subject->id] = ['update' => $user->can('update', $subject)];
+        }
+
+        return $actions;
+    }
+
+    /**
+     * Determine whether any displayed subject row exposes the Edit button.
      */
     #[Computed]
     public function canActOnRows(): bool
     {
-        return $this->canUpdateInCollection($this->filteredSubjects);
+        foreach ($this->rowActions as $flags) {
+            if ($flags['update']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -178,11 +215,12 @@ class Subjects extends Component
     /**
      * Invalidate only filter-dependent computed caches when filter inputs change.
      */
-    protected function clearFilterCaches(): void
+    private function clearFilterCaches(): void
     {
         unset(
             $this->filteredSubjects,
             $this->hasActiveFilters,
+            $this->rowActions,
             $this->canActOnRows,
         );
     }
@@ -190,10 +228,9 @@ class Subjects extends Component
     /**
      * Invalidate all request-cached computed properties after any mutation.
      */
-    protected function clearComputedCaches(): void
+    private function clearComputedCaches(): void
     {
         $this->clearFilterCaches();
-        $this->clearModalComputedCaches();
 
         unset(
             $this->subjects,

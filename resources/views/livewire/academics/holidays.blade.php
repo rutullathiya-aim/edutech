@@ -6,6 +6,7 @@
             <div class="min-w-48">
                 <flux:select
                     wire:model.live="academic_year_id"
+                    :aria-label="__('Academic year')"
                     data-test="holiday-year-selector"
                 >
                     @foreach ($this->academicYears as $year)
@@ -34,6 +35,7 @@
                 <flux:input
                     wire:model.live.debounce.300ms="search"
                     :placeholder="__('Search holiday...')"
+                    :aria-label="__('Search holidays')"
                     icon="magnifying-glass"
                     clearable
                     data-test="holidays-search"
@@ -59,7 +61,7 @@
 
             @if ($this->canCreate && $this->selectedAcademicYear && ! $this->isSelectedYearClosed)
                 <div class="w-full md:w-auto md:ml-auto">
-                    <flux:button variant="primary" wire:click="openCreateModal" icon="plus" class="w-full md:w-auto" data-test="add-holiday-button">{{ __('Add holiday') }}</flux:button>
+                    <flux:button variant="primary" wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Academics\HolidayFormModal::OPEN_CREATE_EVENT) }}, { academicYearId: {{ \Illuminate\Support\Js::from($this->selectedAcademicYear->id) }} })" icon="plus" class="w-full md:w-auto" data-test="add-holiday-button">{{ __('Add holiday') }}</flux:button>
                 </div>
             @endif
         </div>
@@ -106,7 +108,7 @@
                                             @if ($canUpdateHoliday)
                                                 <flux:menu.item
                                                     icon="pencil-square"
-                                                    wire:click="openEditModal({{ \Illuminate\Support\Js::from($holiday->id) }})"
+                                                    wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Academics\HolidayFormModal::OPEN_EDIT_EVENT) }}, { holidayId: {{ \Illuminate\Support\Js::from($holiday->id) }} })"
                                                     data-test="edit-holiday-{{ $holiday->id }}"
                                                 >
                                                     {{ __('Edit') }}
@@ -144,112 +146,11 @@
         </flux:table>
     </flux:card>
 
-    @if (($this->canManage || $this->canDelete) && $this->selectedAcademicYear && ! $this->isSelectedYearClosed)
-        <flux:modal
-            name="holiday-form-modal"
-            wire:model="showFormModal"
-            class="w-full max-w-lg"
-        >
-            @if ($showFormModal)
-                <form
-                    wire:submit="save"
-                    x-data="{
-                        saving: false,
-                        _unsub: null,
-                        init() {
-                            this._unsub = $wire.intercept('save', ({ action, onFinish }) => {
-                                if (this.saving) {
-                                    action.cancel();
-                                    return;
-                                }
-                                this.saving = true;
-                                onFinish(() => {
-                                    this.saving = false;
-                                });
-                            });
-                        },
-                        destroy() {
-                            this._unsub?.();
-                        },
-                    }"
-                    class="space-y-6"
-                >
-                    <div>
-                        <flux:heading size="lg">
-                            {{ $editingId !== null ? __('Edit holiday') : __('Add holiday') }}
-                        </flux:heading>
-                        <flux:subheading>
-                            {{ __('Configure the holiday under :year.', ['year' => $this->selectedAcademicYear?->name ?? '']) }}
-                        </flux:subheading>
-                    </div>
+    @if ($this->canManage)
+        <livewire:academics.holiday-form-modal :key="'holiday-form-modal'" />
+    @endif
 
-                    <div class="flex flex-col gap-4">
-                        <flux:input
-                            wire:model="form.name"
-                            :label="__('Holiday name')"
-                            type="text"
-                            maxlength="100"
-                            :placeholder="__('For example, Independence Day or Summer Vacation')"
-                            required
-                            data-test="holiday-name-input"
-                        />
-
-                        <div class="grid gap-4 sm:grid-cols-2">
-                            <x-date-picker
-                                wire:model="form.starts_on"
-                                :label="__('From date')"
-                                :min="$this->selectedAcademicYear?->starts_on->toDateString()"
-                                :max="$this->selectedAcademicYear?->ends_on->toDateString()"
-                                required
-                                data-test="holiday-starts-on-input"
-                            />
-
-                            <x-date-picker
-                                wire:model="form.ends_on"
-                                :label="__('To date (optional)')"
-                                :min="$this->selectedAcademicYear?->starts_on->toDateString()"
-                                :max="$this->selectedAcademicYear?->ends_on->toDateString()"
-                                data-test="holiday-ends-on-input"
-                            />
-                        </div>
-
-                        <flux:select
-                            wire:model="form.type"
-                            :label="__('Type')"
-                            required
-                            data-test="holiday-type-select"
-                        >
-                            @foreach (\App\Enums\HolidayType::cases() as $typeOption)
-                                <flux:select.option :value="$typeOption->value" wire:key="holiday-form-type-{{ $typeOption->value }}">
-                                    {{ $typeOption->label() }}
-                                </flux:select.option>
-                            @endforeach
-                        </flux:select>
-                    </div>
-
-                    <flux:error name="form.academic_year_id" />
-                    <flux:error name="form.holiday" />
-
-                    <div class="flex justify-end gap-2">
-                        <flux:modal.close>
-                            <flux:button variant="filled" type="button">{{ __('Cancel') }}</flux:button>
-                        </flux:modal.close>
-
-                        <flux:button
-                            variant="primary"
-                            type="submit"
-                            wire:loading.attr="disabled"
-                            wire:target="save"
-                            x-bind:disabled="saving"
-                            data-test="save-holiday-button"
-                        >
-                            {{ $editingId !== null ? __('Update holiday') : __('Save holiday') }}
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
-
+    @if ($this->canManage && $this->selectedAcademicYear && ! $this->isSelectedYearClosed)
         <flux:modal
             name="delete-holiday-modal"
             wire:model="showDeleteModal"
