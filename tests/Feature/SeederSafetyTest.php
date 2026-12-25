@@ -2,6 +2,7 @@
 
 use App\Enums\AttendanceStatus;
 use App\Enums\EnrollmentStatus;
+use App\Enums\ExamMarkStatus;
 use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\HolidayType;
@@ -20,11 +21,15 @@ use App\Models\ConcessionType;
 use App\Models\Enrollment;
 use App\Models\EnrollmentConcession;
 use App\Models\EnrollmentOptionalHead;
+use App\Models\Exam;
+use App\Models\ExamMark;
+use App\Models\ExamPaper;
 use App\Models\FeeCharge;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
 use App\Models\FeeReceipt;
 use App\Models\FeeStructureLine;
+use App\Models\GradeScale;
 use App\Models\Guardian;
 use App\Models\Holiday;
 use App\Models\Invitation;
@@ -35,6 +40,7 @@ use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\Subject;
+use App\Models\TeachingAssignment;
 use App\Models\User;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
@@ -118,6 +124,11 @@ it('seeds rich 5-year multi-school idempotent demo data without audit noise', fu
         $firstOptionalHeadCount = EnrollmentOptionalHead::withoutGlobalScopes()->count();
         $firstFeeChargeCount = FeeCharge::withoutGlobalScopes()->count();
         $firstFeeReceiptCount = FeeReceipt::withoutGlobalScopes()->count();
+        $firstGradeScaleCount = GradeScale::withoutGlobalScopes()->count();
+        $firstTeachingAssignmentCount = TeachingAssignment::withoutGlobalScopes()->count();
+        $firstExamCount = Exam::withoutGlobalScopes()->count();
+        $firstExamPaperCount = ExamPaper::withoutGlobalScopes()->count();
+        $firstExamMarkCount = ExamMark::withoutGlobalScopes()->count();
         $firstActivityCount = Activity::query()->count();
 
         // Sunrise academic setup: 5 years (3 closed, 1 open, 1 current), 15 classes, 16 subjects (active/inactive).
@@ -178,6 +189,27 @@ it('seeds rich 5-year multi-school idempotent demo data without audit noise', fu
             ->and(FeeReceipt::withoutGlobalScopes()->where('school_id', $sunrise->id)->whereNull('cancelled_at')->distinct('payment_mode')->count('payment_mode'))->toBeGreaterThanOrEqual(4)
             ->and(FeeCharge::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('kind', FeeChargeKind::Manual)->count())->toBe(1)
             ->and(FeeCharge::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('kind', FeeChargeKind::LateFee)->count())->toBeGreaterThan(0);
+
+        // Grade scales, subject teachers, and Sunrise's three exams in their locked, part-marked, and draft states.
+        $sunriseExams = Exam::withoutGlobalScopes()->where('school_id', $sunrise->id)->get()->keyBy('name');
+        $sunriseMarks = ExamMark::withoutGlobalScopes()->where('school_id', $sunrise->id);
+        expect(GradeScale::withoutGlobalScopes()->where('school_id', $sunrise->id)->count())->toBe(2)
+            ->and(GradeScale::withoutGlobalScopes()->where('school_id', $sunrise->id)->where('is_default', true)->value('name'))->toBe(GradeScale::STANDARD_NAME)
+            ->and(GradeScale::withoutGlobalScopes()->where('school_id', $stXaviers->id)->count())->toBe(1)
+            ->and(GradeScale::withoutGlobalScopes()->where('school_id', $greenValley->id)->count())->toBe(1)
+            ->and(TeachingAssignment::withoutGlobalScopes()->where('school_id', $sunrise->id)->count())->toBe(170)
+            ->and(TeachingAssignment::withoutGlobalScopes()->where('school_id', $stXaviers->id)->count())->toBeGreaterThan(0)
+            ->and($sunriseExams->keys()->sort()->values()->all())->toBe(['Annual Exam', 'Half-Yearly Exam', 'Unit Test 1'])
+            ->and($sunriseExams['Unit Test 1']->isLocked())->toBeTrue()
+            ->and($sunriseExams['Half-Yearly Exam']->isLocked())->toBeFalse()
+            ->and(ExamPaper::withoutGlobalScopes()->where('exam_id', $sunriseExams['Unit Test 1']->id)->count())->toBe(48)
+            ->and(ExamPaper::withoutGlobalScopes()->where('exam_id', $sunriseExams['Half-Yearly Exam']->id)->count())->toBe(60)
+            ->and(ExamPaper::withoutGlobalScopes()->where('exam_id', $sunriseExams['Annual Exam']->id)->count())->toBe(60)
+            ->and((clone $sunriseMarks)->where('status', ExamMarkStatus::Present)->count())->toBeGreaterThan(0)
+            ->and((clone $sunriseMarks)->where('status', ExamMarkStatus::Absent)->count())->toBeGreaterThan(0)
+            ->and((clone $sunriseMarks)->where('status', ExamMarkStatus::Exempt)->count())->toBeGreaterThan(0)
+            ->and(Exam::withoutGlobalScopes()->where('school_id', $stXaviers->id)->count())->toBe(1)
+            ->and(Activity::query()->whereIn('log_name', ['grade_scale', 'teaching_assignment', 'exam'])->count())->toBe(0);
 
         $q1Q2InstallmentIds = FeeInstallment::withoutGlobalScopes()
             ->where('school_id', $sunrise->id)
@@ -314,6 +346,11 @@ it('seeds rich 5-year multi-school idempotent demo data without audit noise', fu
             ->and(FeeCharge::withoutGlobalScopes()->count())->toBe($firstFeeChargeCount)
             ->and(FeeReceipt::withoutGlobalScopes()->count())->toBe($firstFeeReceiptCount)
             ->and(ReceiptSequence::withoutGlobalScopes()->where('school_id', $sunrise->id)->value('last_number'))->toBe($sunriseReceiptCount)
+            ->and(GradeScale::withoutGlobalScopes()->count())->toBe($firstGradeScaleCount)
+            ->and(TeachingAssignment::withoutGlobalScopes()->count())->toBe($firstTeachingAssignmentCount)
+            ->and(Exam::withoutGlobalScopes()->count())->toBe($firstExamCount)
+            ->and(ExamPaper::withoutGlobalScopes()->count())->toBe($firstExamPaperCount)
+            ->and(ExamMark::withoutGlobalScopes()->count())->toBe($firstExamMarkCount)
             ->and(Activity::query()->count())->toBe($firstActivityCount);
     } finally {
         CarbonImmutable::setTestNow();

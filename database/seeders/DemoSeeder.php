@@ -4,6 +4,13 @@ namespace Database\Seeders;
 
 use App\Actions\Attendance\ResolveRegister;
 use App\Actions\Attendance\TakeAttendance;
+use App\Actions\Exams\CreateExam;
+use App\Actions\Exams\Data\MarksSheetRow;
+use App\Actions\Exams\LockExam;
+use App\Actions\Exams\ResolveMarksSheet;
+use App\Actions\Exams\SaveExamMarks;
+use App\Actions\Exams\SaveExamPaper;
+use App\Actions\Exams\UpdateExamClassScale;
 use App\Actions\Fees\ApplyLateFees;
 use App\Actions\Fees\AssignEnrollmentConcession;
 use App\Actions\Fees\AssignEnrollmentOptionalHead;
@@ -14,13 +21,17 @@ use App\Actions\Fees\SaveConcessionType;
 use App\Actions\Fees\SaveFeeHead;
 use App\Actions\Fees\SaveFeeInstallment;
 use App\Actions\Fees\SaveFeeStructure;
+use App\Actions\GradeScales\AddStandardGradeScale;
+use App\Actions\GradeScales\CreateGradeScale;
 use App\Actions\Holidays\CreateHoliday;
 use App\Actions\Students\AdmitStudent;
 use App\Actions\Students\AttachGuardian;
+use App\Actions\TeachingAssignments\SaveSectionTeachers;
 use App\Enums\AttendanceStatus;
 use App\Enums\BloodGroup;
 use App\Enums\ConcessionKind;
 use App\Enums\EnrollmentStatus;
+use App\Enums\ExamTerm;
 use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\Gender;
@@ -43,11 +54,14 @@ use App\Models\ConcessionType;
 use App\Models\Enrollment;
 use App\Models\EnrollmentConcession;
 use App\Models\EnrollmentOptionalHead;
+use App\Models\Exam;
+use App\Models\ExamClass;
 use App\Models\FeeCharge;
 use App\Models\FeeHead;
 use App\Models\FeeInstallment;
 use App\Models\FeeReceipt;
 use App\Models\FeeStructureLine;
+use App\Models\GradeScale;
 use App\Models\Guardian;
 use App\Models\Holiday;
 use App\Models\Invitation;
@@ -59,7 +73,9 @@ use App\Models\Section;
 use App\Models\StaffProfile;
 use App\Models\Student;
 use App\Models\Subject;
+use App\Models\TeachingAssignment;
 use App\Models\User;
+use App\Support\ExamMarkCell;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -348,6 +364,37 @@ class DemoSeeder extends Seeder
     ];
 
     /**
+     * Fixed PRNG seed so demo exam marks are the same on every run.
+     */
+    private const int DEMO_EXAM_MARKS_SEED = 20261225;
+
+    /**
+     * Subject codes taught to each band of classes, keyed by the highest class sort order in the band.
+     *
+     * @var array<int, list<string>>
+     */
+    private const array DEMO_SUBJECTS_BY_CLASS_BAND = [
+        3 => ['ENG', 'HIN', 'MATH', 'EVS', 'ART'],
+        8 => ['ENG', 'HIN', 'MATH', 'EVS', 'ART', 'PE'],
+        11 => ['ENG', 'HIN', 'MATH', 'SCI', 'SST', 'CS'],
+        13 => ['ENG', 'HIN', 'MATH', 'SCI', 'SST'],
+        15 => ['ENG', 'PHY', 'CHEM', 'MATH', 'BIO', 'CS'],
+    ];
+
+    /**
+     * Primary-years grade scale seeded in Sunrise alongside the standard CBSE scale.
+     *
+     * @var list<array{grade: string, min_percent: string}>
+     */
+    private const array DEMO_PRIMARY_GRADE_BANDS = [
+        ['grade' => 'A', 'min_percent' => '80'],
+        ['grade' => 'B', 'min_percent' => '60'],
+        ['grade' => 'C', 'min_percent' => '45'],
+        ['grade' => 'D', 'min_percent' => '33'],
+        ['grade' => 'E', 'min_percent' => '0'],
+    ];
+
+    /**
      * Run the database seeds for local visual exploration of the school picker, switcher, and student views.
      */
     public function run(): void
@@ -483,6 +530,16 @@ class DemoSeeder extends Seeder
             $this->seedSunriseAttendance($sunrise, $multiSchoolUser);
             $this->seedSunriseFees($sunrise, $multiSchoolUser);
             $this->seedSecondarySchoolFees($stXaviers, $stXaviersStaff['owner']);
+
+            $primaryScale = $this->seedGradeScales($sunrise, $multiSchoolUser, withPrimaryScale: true);
+            $this->seedGradeScales($stXaviers, $stXaviersStaff['owner']);
+            $this->seedGradeScales($greenValley, $greenValleyStaff['owner']);
+
+            $this->seedSubjectTeachers($sunrise, $multiSchoolUser, $sunriseTeachers);
+            $this->seedSubjectTeachers($stXaviers, $stXaviersStaff['owner'], $stXaviersStaff['teachers']);
+
+            $this->seedSunriseExams($sunrise, $multiSchoolUser, $primaryScale);
+            $this->seedSecondarySchoolExams($stXaviers, $stXaviersStaff['owner']);
         });
 
         setPermissionsTeamId(null);
@@ -2232,6 +2289,350 @@ class DemoSeeder extends Seeder
                 }
             }
         }, [FeePaymentReceived::class]);
+    }
+
+    /**
+     * Add the standard CBSE grade scale as the school's default and, for Sunrise, a primary-years scale.
+     */
+    private function seedGradeScales(School $school, User $actor, bool $withPrimaryScale = false): ?GradeScale
+    {
+        CurrentSchool::set($school);
+        setPermissionsTeamId($school->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        if (GradeScale::query()->where('name', GradeScale::STANDARD_NAME)->doesntExist()) {
+            app(AddStandardGradeScale::class)->handle($actor);
+        }
+
+        if (! $withPrimaryScale) {
+            return null;
+        }
+
+        return GradeScale::query()->where('name', 'Primary (A-E)')->first()
+            ?? app(CreateGradeScale::class)->handle($actor, [
+                'name' => 'Primary (A-E)',
+                'bands' => self::DEMO_PRIMARY_GRADE_BANDS,
+            ]);
+    }
+
+    /**
+     * Assign a teacher to each subject taught in every 2026-27 section, rotating through the active teachers.
+     *
+     * @param  list<User>  $teachers
+     */
+    private function seedSubjectTeachers(School $school, User $actor, array $teachers): void
+    {
+        if ($teachers === []) {
+            return;
+        }
+
+        CurrentSchool::set($school);
+        setPermissionsTeamId($school->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+
+        if ($year->isClosed()) {
+            return;
+        }
+
+        $subjectIdsByCode = Subject::query()->pluck('id', 'code')->all();
+        $saveSectionTeachers = app(SaveSectionTeachers::class);
+
+        $sections = Section::query()
+            ->join('classes', 'classes.id', '=', 'sections.class_id')
+            ->where('sections.academic_year_id', $year->id)
+            ->select('sections.*')
+            ->with('schoolClass:id,sort_order')
+            ->orderBy('classes.sort_order')
+            ->orderBy('sections.name')
+            ->get();
+
+        $rotation = 0;
+
+        foreach ($sections as $section) {
+            if (TeachingAssignment::query()->where('section_id', $section->id)->exists()) {
+                continue;
+            }
+
+            $teacherIdsBySubject = [];
+
+            foreach ($this->demoSubjectCodesFor($section->schoolClass) as $code) {
+                $subjectId = $subjectIdsByCode[$code] ?? null;
+
+                if (! is_string($subjectId)) {
+                    continue;
+                }
+
+                $teacherIdsBySubject[$subjectId] = $teachers[$rotation % count($teachers)]->id;
+                $rotation++;
+            }
+
+            if ($teacherIdsBySubject === []) {
+                continue;
+            }
+
+            $saveSectionTeachers->handle(
+                actor: $actor,
+                section: $section,
+                teacherIdsBySubject: $teacherIdsBySubject,
+                expectedVersion: TeachingAssignment::versionTokenFor([]),
+            );
+        }
+    }
+
+    /**
+     * Seed Sunrise's 2026-27 exams: a locked Unit Test 1, a part-marked Half-Yearly, and a draft Annual Exam copied from it.
+     */
+    private function seedSunriseExams(School $sunrise, User $actor, ?GradeScale $primaryScale): void
+    {
+        CurrentSchool::set($sunrise);
+        setPermissionsTeamId($sunrise->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+
+        if ($year->isClosed() || Exam::query()->where('academic_year_id', $year->id)->exists()) {
+            return;
+        }
+
+        $randomizer = new Randomizer(new Mt19937(self::DEMO_EXAM_MARKS_SEED));
+        $classes = SchoolClass::query()->active()->ordered()->get();
+
+        // Unit Test 1: Class 1-10, one 25-mark written paper per subject, fully marked, then locked.
+        $unitTest = $this->createDemoExam(
+            actor: $actor,
+            year: $year,
+            name: 'Unit Test 1',
+            term: ExamTerm::Term1,
+            classes: $classes->filter(static fn (SchoolClass $schoolClass): bool => $schoolClass->sort_order >= 4 && $schoolClass->sort_order <= 13),
+            primaryScale: $primaryScale,
+        );
+        $this->addDemoPapers($actor, $unitTest, '2026-07-20', 9, [['name' => 'Written', 'max_marks' => 25]]);
+        $this->enterDemoMarks($actor, $unitTest, $randomizer, fillRatio: 10, withGaps: false);
+        app(LockExam::class)->handle($actor, $unitTest->refresh(), $unitTest->versionToken());
+
+        // Half-Yearly: Class 1-12, theory + internal assessment, about 70% of papers marked with absences, exemptions, and gaps.
+        $halfYearly = $this->createDemoExam(
+            actor: $actor,
+            year: $year,
+            name: 'Half-Yearly Exam',
+            term: ExamTerm::Term1,
+            classes: $classes->filter(static fn (SchoolClass $schoolClass): bool => $schoolClass->sort_order >= 4),
+            primaryScale: $primaryScale,
+        );
+        $this->addDemoPapers($actor, $halfYearly, '2026-09-21', 33, [
+            ['name' => 'Theory', 'max_marks' => 80],
+            ['name' => 'Internal', 'max_marks' => 20],
+        ]);
+        $this->enterDemoMarks($actor, $halfYearly, $randomizer, fillRatio: 7, withGaps: true);
+
+        // Annual Exam: copies the Half-Yearly papers and grade scales, with no dates or marks yet.
+        app(CreateExam::class)->handle($actor, [
+            'academic_year_id' => $year->id,
+            'name' => 'Annual Exam',
+            'term' => ExamTerm::Term2->value,
+            'class_ids' => $halfYearly->examClasses()->pluck('class_id')->all(),
+            'copy_from_exam_id' => $halfYearly->id,
+        ]);
+    }
+
+    /**
+     * Seed one fully marked, unlocked Unit Test in a secondary demo school.
+     */
+    private function seedSecondarySchoolExams(School $school, User $actor): void
+    {
+        CurrentSchool::set($school);
+        setPermissionsTeamId($school->id);
+        $actor->unsetRelation('roles')->unsetRelation('permissions');
+
+        $year = AcademicYear::query()->where('name', '2026-27')->firstOrFail();
+
+        if ($year->isClosed() || Exam::query()->where('academic_year_id', $year->id)->exists()) {
+            return;
+        }
+
+        $classIdsWithSections = Section::query()->where('academic_year_id', $year->id)->pluck('class_id')->unique()->all();
+        $classes = SchoolClass::query()->whereIn('id', $classIdsWithSections)->ordered()->get();
+
+        if ($classes->isEmpty()) {
+            return;
+        }
+
+        $unitTest = $this->createDemoExam($actor, $year, 'Unit Test 1', ExamTerm::Term1, $classes, null);
+        $this->addDemoPapers($actor, $unitTest, '2026-07-27', 12, [['name' => 'Written', 'max_marks' => 30]]);
+        $this->enterDemoMarks($actor, $unitTest, new Randomizer(new Mt19937(self::DEMO_EXAM_MARKS_SEED + 1)), fillRatio: 10, withGaps: false);
+    }
+
+    /**
+     * Create an exam for the given classes, grading Class 1-5 on the primary scale when one is given.
+     *
+     * @param  Collection<int, SchoolClass>  $classes
+     */
+    private function createDemoExam(
+        User $actor,
+        AcademicYear $year,
+        string $name,
+        ExamTerm $term,
+        Collection $classes,
+        ?GradeScale $primaryScale,
+    ): Exam {
+        $exam = app(CreateExam::class)->handle($actor, [
+            'academic_year_id' => $year->id,
+            'name' => $name,
+            'term' => $term->value,
+            'class_ids' => $classes->pluck('id')->values()->all(),
+        ]);
+
+        if ($primaryScale instanceof GradeScale) {
+            $updateScale = app(UpdateExamClassScale::class);
+
+            foreach ($exam->examClasses()->with('schoolClass:id,sort_order')->get() as $examClass) {
+                if ($examClass->schoolClass->sort_order >= 4 && $examClass->schoolClass->sort_order <= 8) {
+                    $updateScale->handle($actor, $exam, $examClass, $primaryScale->id);
+                }
+            }
+        }
+
+        return $exam;
+    }
+
+    /**
+     * Add a paper for each scholastic subject taught to every class in the exam, one subject per day from the first date.
+     *
+     * @param  list<array{name: string, max_marks: int}>  $components
+     */
+    private function addDemoPapers(User $actor, Exam $exam, string $firstDate, int $passMarks, array $components): void
+    {
+        $saveExamPaper = app(SaveExamPaper::class);
+        $scholasticSubjects = Subject::query()
+            ->where('kind', SubjectKind::Scholastic)
+            ->where('status', SubjectStatus::Active)
+            ->pluck('id', 'code')
+            ->all();
+        $startDate = CarbonImmutable::parse($firstDate);
+
+        foreach ($exam->examClasses()->with('schoolClass:id,sort_order')->get() as $examClass) {
+            $dayOffset = 0;
+
+            foreach ($this->demoSubjectCodesFor($examClass->schoolClass) as $code) {
+                $subjectId = $scholasticSubjects[$code] ?? null;
+
+                if (! is_string($subjectId)) {
+                    continue;
+                }
+
+                $examDate = $startDate->addDays($dayOffset);
+
+                if ($examDate->isSunday()) {
+                    $dayOffset++;
+                    $examDate = $examDate->addDay();
+                }
+
+                $saveExamPaper->handle($actor, $exam, $examClass, null, [
+                    'subject_id' => $subjectId,
+                    'exam_date' => $examDate->toDateString(),
+                    'pass_marks' => $passMarks,
+                    'components' => $components,
+                ]);
+
+                $dayOffset++;
+            }
+        }
+    }
+
+    /**
+     * Enter marks for fillRatio-in-10 of the exam's papers in every section, with rare absences and, when asked,
+     * one fully exempt student per class and one blank cell in a few sections.
+     */
+    private function enterDemoMarks(User $actor, Exam $exam, Randomizer $randomizer, int $fillRatio, bool $withGaps): void
+    {
+        $resolveMarksSheet = app(ResolveMarksSheet::class);
+        $saveExamMarks = app(SaveExamMarks::class);
+
+        $examClasses = $exam->examClasses()
+            ->with([
+                'schoolClass:id,sort_order',
+                'papers' => static fn ($query) => $query->with(['components', 'subject:id,code'])->orderBy('id'),
+            ])
+            ->get()
+            ->sortBy(static fn (ExamClass $examClass): int => $examClass->schoolClass->sort_order)
+            ->values();
+
+        foreach ($examClasses as $classIndex => $examClass) {
+            $sections = Section::query()
+                ->where('academic_year_id', $exam->academic_year_id)
+                ->where('class_id', $examClass->class_id)
+                ->orderBy('name')
+                ->get();
+
+            foreach ($examClass->papers->values() as $paperIndex => $paper) {
+                if (($paperIndex + $classIndex) % 10 >= $fillRatio) {
+                    continue;
+                }
+
+                foreach ($sections as $sectionIndex => $section) {
+                    $sheet = $resolveMarksSheet->handle($section, $paper);
+                    $entries = [];
+                    $activeRows = $sheet->rows->reject(static fn (MarksSheetRow $row): bool => $row->hasLeft)->values();
+
+                    foreach ($activeRows as $rowIndex => $row) {
+                        $isExempt = $withGaps && $sectionIndex === 0 && $rowIndex === 0 && $paper->subject->code === 'HIN';
+                        $isAbsent = ! $isExempt && $randomizer->getInt(1, 100) <= 2;
+                        $ability = 0.40 + (crc32($row->studentName) % 56) / 100;
+
+                        foreach ($paper->components as $component) {
+                            if ($isExempt) {
+                                $entries[$row->enrollmentId][$component->id] = ExamMarkCell::EXEMPT;
+
+                                continue;
+                            }
+
+                            if ($isAbsent) {
+                                $entries[$row->enrollmentId][$component->id] = ExamMarkCell::ABSENT;
+
+                                continue;
+                            }
+
+                            $isGap = $withGaps
+                                && $sectionIndex === 1
+                                && $paperIndex === 0
+                                && $rowIndex === $activeRows->count() - 1
+                                && $component->sort_order === 1;
+
+                            if ($isGap) {
+                                continue;
+                            }
+
+                            $percent = max(0.0, min(1.0, $ability + $randomizer->getInt(-12, 12) / 100));
+                            $entries[$row->enrollmentId][$component->id] = (string) (int) round($component->max_marks * $percent);
+                        }
+                    }
+
+                    if ($entries === []) {
+                        continue;
+                    }
+
+                    $saveExamMarks->handle($actor, $exam, $section, $paper, $entries, $sheet->cells());
+                }
+            }
+        }
+    }
+
+    /**
+     * Get the subject codes taught to a class, by its place in the class order.
+     *
+     * @return list<string>
+     */
+    private function demoSubjectCodesFor(SchoolClass $schoolClass): array
+    {
+        foreach (self::DEMO_SUBJECTS_BY_CLASS_BAND as $highestSortOrder => $codes) {
+            if ($schoolClass->sort_order <= $highestSortOrder) {
+                return $codes;
+            }
+        }
+
+        return [];
     }
 
     /**
