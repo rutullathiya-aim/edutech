@@ -18,6 +18,11 @@ class AuthenticationTest extends TestCase
         $response = $this->get(route('login'));
 
         $response->assertOk();
+
+        if (! Features::canManagePasskeys()) {
+            $response->assertDontSee('Sign in with a passkey');
+            $response->assertDontSee('passkeys');
+        }
     }
 
     public function test_users_can_authenticate_using_the_login_screen(): void

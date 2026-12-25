@@ -45,8 +45,13 @@ class SecurityTest extends TestCase
 
         $response->assertOk();
 
-        $response->assertSee('Passkeys');
-        $response->assertSee('No passkeys yet');
+        if (Features::canManagePasskeys()) {
+            $response->assertSee('Passkeys');
+            $response->assertSee('No passkeys yet');
+        } else {
+            $response->assertDontSee('Manage your passkeys for passwordless sign-in');
+            $response->assertDontSee('No passkeys yet');
+        }
         $response->assertSee('Two-factor authentication');
         $response->assertSee('Enable 2FA');
         $response->assertSee('At least 12 characters.');
