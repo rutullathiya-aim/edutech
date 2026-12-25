@@ -1,18 +1,7 @@
 <div class="flex flex-col gap-6">
-    @if ($this->state === 'invalid')
-        <div class="flex flex-col gap-6 text-center" data-test="invalid-invitation">
-            <x-auth-header
-                :title="__('Invitation unavailable')"
-                :description="__('This invitation is no longer valid. Ask your school to send a new one.')"
-            />
-
-            <div class="flex justify-center">
-                <flux:button variant="outline" :href="route('home')">
-                    {{ __('Return home') }}
-                </flux:button>
-            </div>
-        </div>
-    @elseif ($this->state === 'create_account' && $this->invitation !== null)
+    @if ($this->state === \App\Enums\InvitationAcceptState::Invalid)
+        <x-invitation-unavailable />
+    @elseif ($this->state === \App\Enums\InvitationAcceptState::CreateAccount && $this->invitation !== null)
         <x-auth-header
             :title="__('Join :school as :role', ['school' => $this->invitation->school?->name, 'role' => $this->invitation->role->label()])"
             :description="$this->invitation->role === \App\Enums\SchoolRole::Parent
@@ -102,7 +91,7 @@
                 {{ __('Create account and join') }}
             </flux:button>
         </form>
-    @elseif ($this->state === 'mobile_recovery' && $this->invitation !== null)
+    @elseif ($this->state === \App\Enums\InvitationAcceptState::MobileRecovery && $this->invitation !== null)
         <x-auth-header
             :title="__('Reset your :school password', ['school' => $this->invitation->school?->name])"
             :description="__('Confirm the full mobile number linked to :mobile and choose a new password.', ['mobile' => $this->invitation->maskedMobile()])"
@@ -171,7 +160,7 @@
                 {{ __('Reset password') }}
             </flux:button>
         </form>
-    @elseif ($this->state === 'must_login' && $this->invitation !== null)
+    @elseif ($this->state === \App\Enums\InvitationAcceptState::MustLogin && $this->invitation !== null)
         <div class="flex flex-col gap-6" data-test="accept-must-login">
             <x-auth-header
                 :title="__('Join :school as :role', ['school' => $this->invitation->school?->name, 'role' => $this->invitation->role->label()])"
@@ -188,7 +177,7 @@
                 {{ __('Log in to accept') }}
             </flux:button>
         </div>
-    @elseif ($this->state === 'existing_logged_in' && $this->invitation !== null)
+    @elseif ($this->state === \App\Enums\InvitationAcceptState::ExistingLoggedIn && $this->invitation !== null)
         <div class="flex flex-col gap-6" data-test="accept-existing-user">
             <x-auth-header
                 :title="__('Join :school as :role', ['school' => $this->invitation->school?->name, 'role' => $this->invitation->role->label()])"
@@ -217,7 +206,7 @@
                 {{ __('Accept invitation') }}
             </flux:button>
         </div>
-    @elseif ($this->state === 'wrong_user' && $this->invitation !== null)
+    @elseif ($this->state === \App\Enums\InvitationAcceptState::WrongUser && $this->invitation !== null)
         <div class="flex flex-col gap-6" data-test="accept-wrong-user">
             <x-auth-header
                 :title="__('Wrong account signed in')"

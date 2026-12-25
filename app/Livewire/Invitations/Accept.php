@@ -3,6 +3,8 @@
 namespace App\Livewire\Invitations;
 
 use App\Actions\Invitations\AcceptInvitation;
+use App\Concerns\ProfileValidationRules;
+use App\Enums\InvitationAcceptState;
 use App\Enums\SchoolRole;
 use App\Exceptions\InvalidInvitationException;
 use App\Http\Controllers\ShowInvitationController;
@@ -15,6 +17,7 @@ use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Support\ClientNetwork;
 use App\Support\MobileNumber;
+use App\Support\RetryWait;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Auth;
@@ -29,13 +32,21 @@ use Livewire\Component;
 
 /**
  * @property-read Invitation|null $invitation
- * @property-read string $state
+ * @property-read InvitationAcceptState $state
  * @property-read string $maskedChannelContact
  */
-#[Layout('layouts::auth.card')]
+#[Layout('layouts::auth')]
 #[Title('Accept invitation')]
 class Accept extends Component
 {
+    use ProfileValidationRules;
+
+    private const int NETWORK_MAX_ATTEMPTS = 60;
+
+    private const int SLOT_MAX_ATTEMPTS = 10;
+
+    private const int ATTEMPT_DECAY_SECONDS = 60;
+
     public string $name = '';
 
     public string $confirm_mobile = '';
@@ -71,7 +82,7 @@ class Accept extends Component
 
         $invitation = $this->invitation;
 
-        if (! $invitation instanceof Invitation || $this->state === 'invalid') {
+        if (! $invitation instanceof Invitation || $this->state === InvitationAcceptState::Invalid) {
             $this->forgetCurrentSlot();
 
             return;
@@ -79,15 +90,18 @@ class Accept extends Component
 
         $this->expectedInvitationId = $invitation->id;
 
-        if ($this->state === 'create_account') {
+        if ($this->state === InvitationAcceptState::CreateAccount) {
             $this->name = $invitation->name;
-        } elseif ($this->state === 'must_login') {
+        } elseif ($this->state === InvitationAcceptState::MustLogin) {
             session()->put('url.intended', route('invitations.accept', ['slot' => $this->tokenSlot]));
         }
     }
 
     /**
      * Handle Case A: register a new user under the invitation's verified contact and accept the invitation.
+     *
+     * Cheap local fields are checked before a rate-limit token is used, so typos never lock anyone out.
+     * The token is used before the action runs its password breach check, which calls an outside service.
      */
     public function registerAndAccept(AcceptInvitation $acceptInvitation): void
     {
@@ -97,10 +111,10 @@ class Accept extends Component
             return;
         }
 
-        if ($this->state !== 'create_account') {
+        if ($this->state !== InvitationAcceptState::CreateAccount) {
             $this->reset('password', 'password_confirmation');
 
-            if ($this->state === 'invalid') {
+            if ($this->state === InvitationAcceptState::Invalid) {
                 $this->invalidateSessionInvitation();
 
                 return;
@@ -122,11 +136,10 @@ class Accept extends Component
 
         $this->name = trim($this->name);
 
-        // Validate cheap local fields before consuming a rate-limit token so form typos don't lock out onboarding.
         try {
             /** @var array{name: string, password: string, terms: bool} $validated */
             $validated = $this->validate([
-                'name' => ['bail', 'required', 'string', 'max:255', 'regex:'.User::SAFE_NAME_REGEX],
+                'name' => $this->nameRules(),
                 'password' => ['bail', 'required', 'string', 'confirmed'],
                 'terms' => ['accepted'],
             ]);
@@ -136,15 +149,19 @@ class Accept extends Component
             throw $e;
         }
 
-        // Consume a rate-limit token BEFORE AcceptInvitation runs HIBP uncompromised() checks once outside DB locks.
         $this->hitAttemptRateLimit();
 
         try {
-            $result = $acceptInvitation->handleByTokenHash($tokenHash, null, [
-                'name' => $validated['name'],
-                'password' => $validated['password'],
-                'terms' => (bool) $validated['terms'],
-            ]);
+            $result = $acceptInvitation->handleByTokenHash(
+                tokenHash: $tokenHash,
+                newAccountInput: [
+                    'name' => $validated['name'],
+                    'password' => $validated['password'],
+                    'terms' => (bool) $validated['terms'],
+                ],
+                ipAddress: request()->ip(),
+                userAgent: request()->userAgent(),
+            );
         } catch (InvalidInvitationException) {
             $this->invalidateSessionInvitation();
 
@@ -171,6 +188,9 @@ class Accept extends Component
 
     /**
      * Handle Case C: accept a pending invitation as the authenticated matching user.
+     *
+     * A valid signed-in accept only counts against this tab's limit, so people sharing school Wi-Fi never block each other.
+     * Accepting may sign out the account's other sessions, so this session is re-stamped to stay signed in.
      */
     public function acceptExisting(AcceptInvitation $acceptInvitation): void
     {
@@ -180,10 +200,10 @@ class Accept extends Component
 
         $currentUser = auth()->user();
 
-        if ($this->state !== 'existing_logged_in' || ! $currentUser instanceof User) {
+        if ($this->state !== InvitationAcceptState::ExistingLoggedIn || ! $currentUser instanceof User) {
             $this->hitAttemptRateLimit();
 
-            if ($this->state === 'invalid') {
+            if ($this->state === InvitationAcceptState::Invalid) {
                 $this->invalidateSessionInvitation();
 
                 return;
@@ -194,7 +214,6 @@ class Accept extends Component
             return;
         }
 
-        // Only hit the per-slot limiter for valid authenticated accepts so shared school Wi-Fi/NAT doesn't self-DoS.
         $this->hitAttemptRateLimit(includeNetwork: false);
 
         $tokenHash = $this->currentSessionTokenHash();
@@ -224,7 +243,6 @@ class Accept extends Component
             session()->regenerate();
         }
 
-        // Acceptance may bump session_version to sign out the account's other sessions; keep this one signed in.
         session()->put(EnsureSessionVersionIsCurrent::SESSION_KEY, $result['user']->session_version);
 
         $this->forgetCurrentSlot();
@@ -234,6 +252,8 @@ class Accept extends Component
 
     /**
      * Handle single-school mobile-only parent password recovery with full mobile confirmation.
+     *
+     * Like account creation, local fields are checked before a rate-limit token is used, and the token before the breach check.
      */
     public function resetPasswordWithRecovery(AcceptInvitation $acceptInvitation): void
     {
@@ -243,10 +263,10 @@ class Accept extends Component
             return;
         }
 
-        if ($this->state !== 'mobile_recovery') {
+        if ($this->state !== InvitationAcceptState::MobileRecovery) {
             $this->reset('password', 'password_confirmation');
 
-            if ($this->state === 'invalid') {
+            if ($this->state === InvitationAcceptState::Invalid) {
                 $this->invalidateSessionInvitation();
 
                 return;
@@ -268,7 +288,6 @@ class Accept extends Component
 
         $this->confirm_mobile = trim($this->confirm_mobile);
 
-        // Validate cheap local fields before consuming a rate-limit token so form typos don't burn attempts.
         try {
             /** @var array{confirm_mobile: string, password: string} $validated */
             $validated = $this->validate([
@@ -281,7 +300,6 @@ class Accept extends Component
             throw $e;
         }
 
-        // Consume a rate-limit token BEFORE AcceptInvitation runs HIBP uncompromised() checks once outside DB locks.
         $this->hitAttemptRateLimit();
 
         try {
@@ -365,12 +383,12 @@ class Accept extends Component
      * Determine which invitation flow screen applies for the pending invitation.
      */
     #[Computed]
-    public function state(): string
+    public function state(): InvitationAcceptState
     {
         $invitation = $this->invitation;
 
         if (! $invitation instanceof Invitation) {
-            return 'invalid';
+            return InvitationAcceptState::Invalid;
         }
 
         if ($invitation->role === SchoolRole::Parent) {
@@ -381,7 +399,7 @@ class Accept extends Component
             return $this->resolveEmailInvitationState($invitation->email);
         }
 
-        return 'invalid';
+        return InvitationAcceptState::Invalid;
     }
 
     /**
@@ -412,10 +430,10 @@ class Accept extends Component
     /**
      * Resolve the state for a guardian-bound parent invitation or mobile-only recovery link.
      */
-    private function resolveParentInvitationState(Invitation $invitation): string
+    private function resolveParentInvitationState(Invitation $invitation): InvitationAcceptState
     {
         if ($invitation->guardian_id === null) {
-            return 'invalid';
+            return InvitationAcceptState::Invalid;
         }
 
         $guardian = Guardian::query()
@@ -425,7 +443,7 @@ class Accept extends Component
             ->first();
 
         if (! $guardian instanceof Guardian) {
-            return 'invalid';
+            return InvitationAcceptState::Invalid;
         }
 
         $hasLinkedStudent = StudentGuardian::query()
@@ -435,12 +453,12 @@ class Accept extends Component
             ->exists();
 
         if (! $hasLinkedStudent) {
-            return 'invalid';
+            return InvitationAcceptState::Invalid;
         }
 
         if ($guardian->user_id !== null) {
             if ($invitation->email !== null) {
-                return 'invalid';
+                return InvitationAcceptState::Invalid;
             }
 
             $linkedUser = User::query()
@@ -451,14 +469,14 @@ class Accept extends Component
                 || $linkedUser->email !== null
                 || $linkedUser->mobile === null
                 || ! MobileNumber::isValid($linkedUser->mobile)) {
-                return 'invalid';
+                return InvitationAcceptState::Invalid;
             }
 
             if ($linkedUser->activeSchools()->where('schools.id', '!=', $invitation->school_id)->exists()) {
-                return 'invalid';
+                return InvitationAcceptState::Invalid;
             }
 
-            return 'mobile_recovery';
+            return InvitationAcceptState::MobileRecovery;
         }
 
         if (is_string($invitation->email) && trim($invitation->email) !== '') {
@@ -469,16 +487,16 @@ class Accept extends Component
             return $this->resolveMobileInvitationState($invitation->mobile);
         }
 
-        return 'invalid';
+        return InvitationAcceptState::Invalid;
     }
 
     /**
      * Resolve the account state for an email-verified invitation.
      */
-    private function resolveEmailInvitationState(?string $rawEmail): string
+    private function resolveEmailInvitationState(?string $rawEmail): InvitationAcceptState
     {
         if (! is_string($rawEmail) || trim($rawEmail) === '') {
-            return 'invalid';
+            return InvitationAcceptState::Invalid;
         }
 
         $invitedEmail = Str::lower(trim($rawEmail));
@@ -486,37 +504,37 @@ class Accept extends Component
 
         if ($currentUser instanceof User) {
             return Str::lower(trim((string) $currentUser->email)) === $invitedEmail
-                ? 'existing_logged_in'
-                : 'wrong_user';
+                ? InvitationAcceptState::ExistingLoggedIn
+                : InvitationAcceptState::WrongUser;
         }
 
         return User::where('email', $invitedEmail)->exists()
-            ? 'must_login'
-            : 'create_account';
+            ? InvitationAcceptState::MustLogin
+            : InvitationAcceptState::CreateAccount;
     }
 
     /**
      * Resolve the account state for a mobile-only parent invitation.
      */
-    private function resolveMobileInvitationState(?string $rawMobile): string
+    private function resolveMobileInvitationState(?string $rawMobile): InvitationAcceptState
     {
         $invitedMobile = MobileNumber::normalize($rawMobile);
 
         if ($invitedMobile === null || ! MobileNumber::isValid($invitedMobile)) {
-            return 'invalid';
+            return InvitationAcceptState::Invalid;
         }
 
         $currentUser = auth()->user();
 
         if ($currentUser instanceof User) {
             return MobileNumber::normalize($currentUser->mobile) === $invitedMobile
-                ? 'existing_logged_in'
-                : 'wrong_user';
+                ? InvitationAcceptState::ExistingLoggedIn
+                : InvitationAcceptState::WrongUser;
         }
 
         return User::where('mobile', $invitedMobile)->exists()
-            ? 'must_login'
-            : 'create_account';
+            ? InvitationAcceptState::MustLogin
+            : InvitationAcceptState::CreateAccount;
     }
 
     /**
@@ -526,18 +544,16 @@ class Accept extends Component
     {
         $networkKey = 'invitation-accept-net:'.ClientNetwork::fromIp(request()->ip());
 
-        if (RateLimiter::tooManyAttempts($networkKey, 60)) {
-            $seconds = RateLimiter::availableIn($networkKey);
-            $this->addError('invitation', __('Too many attempts. Please try again in :seconds seconds.', ['seconds' => $seconds]));
+        if (RateLimiter::tooManyAttempts($networkKey, self::NETWORK_MAX_ATTEMPTS)) {
+            $this->addThrottleError($networkKey);
 
             return false;
         }
 
         $slotKey = $this->attemptRateLimitSlotKey();
 
-        if (RateLimiter::tooManyAttempts($slotKey, 10)) {
-            $seconds = RateLimiter::availableIn($slotKey);
-            $this->addError('invitation', __('Too many attempts. Please try again in :seconds seconds.', ['seconds' => $seconds]));
+        if (RateLimiter::tooManyAttempts($slotKey, self::SLOT_MAX_ATTEMPTS)) {
+            $this->addThrottleError($slotKey);
 
             return false;
         }
@@ -551,10 +567,18 @@ class Accept extends Component
     private function hitAttemptRateLimit(bool $includeNetwork = true): void
     {
         if ($includeNetwork) {
-            RateLimiter::hit('invitation-accept-net:'.ClientNetwork::fromIp(request()->ip()), 60);
+            RateLimiter::hit('invitation-accept-net:'.ClientNetwork::fromIp(request()->ip()), self::ATTEMPT_DECAY_SECONDS);
         }
 
-        RateLimiter::hit($this->attemptRateLimitSlotKey(), 60);
+        RateLimiter::hit($this->attemptRateLimitSlotKey(), self::ATTEMPT_DECAY_SECONDS);
+    }
+
+    /**
+     * Show the "try again in :wait" error for the given limiter key, worded the same way as school registration.
+     */
+    private function addThrottleError(string $key): void
+    {
+        $this->addError('invitation', __('Too many attempts. Please try again in :wait.', ['wait' => RetryWait::describe(RateLimiter::availableIn($key))]));
     }
 
     /**

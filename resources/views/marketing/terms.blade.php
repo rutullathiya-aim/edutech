@@ -25,7 +25,7 @@
             <li>Keep the information you enter accurate and up to date.</li>
             <li>Give access only to people who work for the school, or to parents for their own children.</li>
             <li>Obtain any consent the law requires before recording personal data about students, guardians, or staff.</li>
-            <li>Keep passwords private, and turn on two-factor login or passkeys where you can.</li>
+            <li>Keep passwords private, and turn on two-factor login{{ \Laravel\Fortify\Features::canManagePasskeys() ? ' or passkeys' : '' }} where you can.</li>
         </ul>
     </x-marketing.legal-section>
 

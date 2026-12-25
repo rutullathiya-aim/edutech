@@ -49,6 +49,8 @@ class AcceptInvitation
         #[SensitiveParameter] ?array $newAccountInput = null,
         #[SensitiveParameter] ?array $recoveryInput = null,
         ?string $exceptSessionId = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null,
     ): array {
         if (trim($rawToken) === '') {
             throw new InvalidInvitationException;
@@ -60,11 +62,17 @@ class AcceptInvitation
             newAccountInput: $newAccountInput,
             recoveryInput: $recoveryInput,
             exceptSessionId: $exceptSessionId,
+            ipAddress: $ipAddress,
+            userAgent: $userAgent,
         );
     }
 
     /**
      * Accept a pending invitation looked up directly by its SHA-256 token hash.
+     *
+     * New-account passwords are validated (Password::defaults() calls HIBP outside local and testing)
+     * before any row lock is taken. The IP address and browser are kept as proof that a new account
+     * accepted the terms.
      *
      * @param  array{name: string, password: string, terms?: bool}|null  $newAccountInput
      * @param  array{mobile?: string, confirm_mobile?: string, password: string}|null  $recoveryInput
@@ -76,6 +84,8 @@ class AcceptInvitation
         #[SensitiveParameter] ?array $newAccountInput = null,
         #[SensitiveParameter] ?array $recoveryInput = null,
         ?string $exceptSessionId = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null,
     ): array {
         if (preg_match('/^[a-f0-9]{64}\z/', $tokenHash) !== 1) {
             throw new InvalidInvitationException;
@@ -97,7 +107,6 @@ class AcceptInvitation
             throw new InvalidInvitationException;
         }
 
-        // Run Password::defaults() (which hits HIBP outside local/testing) strictly before opening any DB lock.
         $validatedNewAccount = null;
         $validatedRecovery = null;
 
@@ -141,6 +150,8 @@ class AcceptInvitation
             $validatedNewAccount,
             $validatedRecovery,
             $exceptSessionId,
+            $ipAddress,
+            $userAgent,
         ): array {
             $school = School::query()
                 ->whereKey($invitationLookup->school_id)
@@ -172,6 +183,8 @@ class AcceptInvitation
                     validatedRecovery: $validatedRecovery,
                     disallowNetworkValidation: true,
                     exceptSessionId: $exceptSessionId,
+                    ipAddress: $ipAddress,
+                    userAgent: $userAgent,
                 );
             }
 
@@ -184,6 +197,8 @@ class AcceptInvitation
                     validatedNewAccount: $validatedNewAccount,
                     disallowNetworkValidation: true,
                     exceptSessionId: $exceptSessionId,
+                    ipAddress: $ipAddress,
+                    userAgent: $userAgent,
                 );
             }
 

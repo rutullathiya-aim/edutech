@@ -225,6 +225,7 @@ it('rejects invalid school registration fields', function (string $field, mixed 
     'terms not accepted' => ['terms', false],
     'email without a real domain' => ['email', 'owner@localhost'],
     'email with a look-alike Cyrillic letter' => ['email', "owner@n\u{0430}landa.edu.in"],
+    'owner name with a hidden right-to-left override' => ['name', "Priya \u{202E}Sharma"],
 ]);
 
 it('rolls back user, school, membership, and audit entries when roles are not seeded', function () {

@@ -1,14 +1,27 @@
-<div class="flex flex-col gap-6">
-    <x-auth-header :title="__('Register your school')" :description="__('Start your free :days-day school trial and set up your owner account', ['days' => config('schools.trial_days', 30)])" />
+<div class="flex flex-col gap-8">
+    <div class="flex flex-col gap-4">
+        <span class="inline-flex w-fit items-center gap-1.5 rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700 ring-1 ring-violet-200 dark:bg-violet-500/10 dark:text-violet-300 dark:ring-violet-500/20">
+            <flux:icon.sparkles variant="micro" class="size-3.5" />
+            {{ __('Free :days-day trial · No card needed', ['days' => config('schools.trial_days', 30)]) }}
+        </span>
+
+        <x-auth-header :title="__('Register your school')" :description="__('Start your free :days-day school trial and set up your owner account', ['days' => config('schools.trial_days', 30)])" />
+    </div>
 
     @error('throttle')
         <flux:callout variant="danger" icon="exclamation-triangle" :heading="$message" />
     @enderror
 
-    <form wire:submit="register" class="flex flex-col gap-6">
+    <form wire:submit="register" class="flex flex-col gap-8">
         <x-honeypot livewire-model="extraFields" />
 
-        <div class="flex flex-col gap-4">
+        <fieldset class="flex flex-col gap-4">
+            <legend class="sr-only">{{ __('Your school') }}</legend>
+            <p class="flex items-center gap-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase dark:text-zinc-400" aria-hidden="true">
+                <span class="flex size-6 items-center justify-center rounded-full bg-violet-600 text-[11px] text-white">1</span>
+                {{ __('Your school') }}
+            </p>
+
             <flux:input wire:model="form.school_name" :label="__('School name')" type="text" required label:required="true" autofocus autocomplete="organization" maxlength="255" :placeholder="__('e.g. Sunrise Public School')" />
 
             <div class="grid gap-4 sm:grid-cols-2">
@@ -27,6 +40,14 @@
                     <flux:select.option :value="$schoolBoard->value">{{ $schoolBoard->value }}</flux:select.option>
                 @endforeach
             </flux:select>
+        </fieldset>
+
+        <fieldset class="flex flex-col gap-4 border-t border-zinc-200 pt-8 dark:border-white/10">
+            <legend class="sr-only">{{ __('Your account') }}</legend>
+            <p class="flex items-center gap-3 text-xs font-semibold tracking-wide text-zinc-500 uppercase dark:text-zinc-400" aria-hidden="true">
+                <span class="flex size-6 items-center justify-center rounded-full bg-violet-600 text-[11px] text-white">2</span>
+                {{ __('Your account') }}
+            </p>
 
             <flux:input wire:model="form.name" :label="__('Full name')" type="text" required label:required="true" autocomplete="name" maxlength="255" :placeholder="__('Your full name')" />
 
@@ -37,14 +58,14 @@
             <flux:input wire:model="form.password" :label="__('Password')" :description="\App\Support\PasswordRequirements::hint()" type="password" required label:required="true" autocomplete="new-password" passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}" :placeholder="__('Password')" viewable />
 
             <flux:input wire:model="form.password_confirmation" :label="__('Confirm password')" type="password" required label:required="true" autocomplete="new-password" passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}" :placeholder="__('Confirm password')" viewable />
-        </div>
+        </fieldset>
 
         <div class="flex flex-col gap-2">
             <flux:checkbox wire:model="form.terms" :label="__('I accept the Terms of Service and Privacy Policy')" />
             <x-legal-links />
         </div>
 
-        <flux:button type="submit" variant="primary" class="w-full" data-test="register-school-button">
+        <flux:button type="submit" variant="primary" icon:trailing="arrow-right" class="w-full" wire:loading.attr="disabled" wire:target="register" data-test="register-school-button">
             {{ __('Register school') }}
         </flux:button>
     </form>

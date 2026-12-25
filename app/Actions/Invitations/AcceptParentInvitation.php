@@ -14,6 +14,7 @@ use App\Models\StudentGuardian;
 use App\Models\User;
 use App\Support\MobileMasker;
 use App\Support\MobileNumber;
+use App\Support\TermsConsent;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -51,6 +52,8 @@ class AcceptParentInvitation
         #[SensitiveParameter] ?array $validatedRecovery = null,
         bool $disallowNetworkValidation = false,
         ?string $exceptSessionId = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null,
     ): array {
         if (DB::transactionLevel() === 0) {
             throw new LogicException('AcceptParentInvitation must run inside an active database transaction.');
@@ -137,6 +140,8 @@ class AcceptParentInvitation
             $channel,
             $isNewAccount,
             $now,
+            $ipAddress,
+            $userAgent,
         ): array {
             $membership = $this->ensureActiveParentMembershipAndRole($school, $user, $now);
 
@@ -158,8 +163,7 @@ class AcceptParentInvitation
             ];
 
             if ($isNewAccount) {
-                $properties['terms_version'] = (string) config('schools.terms_version', '2026-11-01');
-                $properties['terms_accepted_at'] = $now->toIso8601String();
+                $properties = [...$properties, ...TermsConsent::properties($now, $ipAddress, $userAgent)];
             }
 
             activity('guardian')

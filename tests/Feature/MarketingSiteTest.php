@@ -1,6 +1,7 @@
 <?php
 
 use App\Support\SignedInMarker;
+use Laravel\Fortify\Features;
 
 test('the homepage presents each module, the trial length, and links to sign up, log in, contact, and the legal pages', function () {
     config([
@@ -42,6 +43,20 @@ test('the legal pages are marked as drafts and kept out of search results', func
     'terms of service' => ['marketing.terms', 'Terms of Service'],
     'privacy policy' => ['marketing.privacy', 'Privacy Policy'],
 ]);
+
+test('the public pages only mention passkeys while passkey sign-in is switched on', function (string $routeName) {
+    config(['fortify.features' => [Features::twoFactorAuthentication()]]);
+
+    $this->get(route($routeName))
+        ->assertOk()
+        ->assertDontSee('passkey', false);
+
+    config(['fortify.features' => [Features::twoFactorAuthentication(), Features::passkeys()]]);
+
+    $this->get(route($routeName))
+        ->assertOk()
+        ->assertSee('passkeys', false);
+})->with(['marketing.home' => ['home'], 'terms' => ['marketing.terms'], 'privacy' => ['marketing.privacy']]);
 
 test('school registration links to the terms and privacy pages it asks owners to accept', function () {
     $this->get(route('schools.register'))

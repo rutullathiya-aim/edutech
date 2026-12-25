@@ -165,6 +165,8 @@ it('handles Case A: creates a verified user using the invitation email only, gra
         ->and($audit->causer_id)->toBe($newUser->id)
         ->and($audit->properties->get('terms_version'))->not->toBeNull()
         ->and($audit->properties->get('terms_accepted_at'))->not->toBeNull()
+        ->and($audit->properties->get('terms_accepted_ip'))->toBe('127.0.0.1')
+        ->and($audit->properties->get('terms_accepted_user_agent'))->toBeString()->not->toBeEmpty()
         ->and($audit->properties->get('email'))->toBe('ra***@gmail.com');
 
     $allAuditsJson = json_encode(Activity::all()->toArray());

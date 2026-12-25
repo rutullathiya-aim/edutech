@@ -32,7 +32,7 @@
     <x-marketing.legal-section title="How we use personal data">
         <ul>
             <li>To provide the service the school has signed up for.</li>
-            <li>To keep accounts secure, for example with two-factor login, passkeys, and limits on repeated sign-in attempts.</li>
+            <li>To keep accounts secure, for example with two-factor login, {{ \Laravel\Fortify\Features::canManagePasskeys() ? 'passkeys, ' : '' }}and limits on repeated sign-in attempts.</li>
             <li>To answer support requests and send important notices about the service.</li>
             <li>To meet our legal obligations.</li>
         </ul>

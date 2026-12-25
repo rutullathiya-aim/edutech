@@ -12,6 +12,7 @@ use App\Models\School;
 use App\Models\Scopes\SchoolScope;
 use App\Models\StaffProfile;
 use App\Models\User;
+use App\Support\TermsConsent;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -44,6 +45,8 @@ class AcceptStaffInvitation
         #[SensitiveParameter] ?array $validatedNewAccount = null,
         bool $disallowNetworkValidation = false,
         ?string $exceptSessionId = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null,
     ): array {
         if (DB::transactionLevel() === 0) {
             throw new LogicException('AcceptStaffInvitation must run inside an active database transaction.');
@@ -117,7 +120,7 @@ class AcceptStaffInvitation
             $isNewAccount = true;
         }
 
-        return $this->runWithSchoolPermissions($school, $user, function () use ($school, $user, $lockedInvitation, $isNewAccount, $emailWasVerified, $now): array {
+        return $this->runWithSchoolPermissions($school, $user, function () use ($school, $user, $lockedInvitation, $isNewAccount, $emailWasVerified, $now, $ipAddress, $userAgent): array {
             $membership = $isNewAccount
                 ? $this->createMembership($school, $user, $now)
                 : $this->resolveOrCreateMembershipForExistingUser($school, $user, $now);
@@ -146,8 +149,7 @@ class AcceptStaffInvitation
             }
 
             if ($isNewAccount) {
-                $extraProperties['terms_version'] = (string) config('schools.terms_version', '2026-11-01');
-                $extraProperties['terms_accepted_at'] = $now->toIso8601String();
+                $extraProperties = [...$extraProperties, ...TermsConsent::properties($now, $ipAddress, $userAgent)];
             }
 
             $this->logInvitationActivity(

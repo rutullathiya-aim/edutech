@@ -38,11 +38,13 @@ trait ProfileValidationRules
     /**
      * Get the validation rules used to validate user names.
      *
+     * The regex rejects control characters and invisible direction marks that could disguise a name.
+     *
      * @return array<int, Unique|ValidationRule|array<mixed>|string>
      */
     protected function nameRules(): array
     {
-        return ['bail', 'required', 'string', 'max:255'];
+        return ['bail', 'required', 'string', 'max:255', 'regex:'.User::SAFE_NAME_REGEX];
     }
 
     /**

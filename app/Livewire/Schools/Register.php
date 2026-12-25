@@ -8,7 +8,7 @@ use App\Enums\SchoolBoard;
 use App\Livewire\Forms\RegisterSchoolForm;
 use App\Models\User;
 use App\Support\ClientNetwork;
-use Carbon\CarbonInterval;
+use App\Support\RetryWait;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Auth;
@@ -26,7 +26,7 @@ use Throwable;
  * @property-read list<IndianState> $states
  * @property-read list<SchoolBoard> $boards
  */
-#[Layout('layouts::auth.card')]
+#[Layout('layouts::auth')]
 #[Title('Register your school')]
 class Register extends Component
 {
@@ -195,10 +195,7 @@ class Register extends Component
     ): void {
         $this->form->clearPasswords();
 
-        $minutes = max(1, (int) ceil(RateLimiter::availableIn($key) / 60));
-        $wait = CarbonInterval::hours(intdiv($minutes, 60))->minutes($minutes % 60)->forHumans(['parts' => 2]);
-
-        $this->addError('throttle', __($message, ['wait' => $wait]));
+        $this->addError('throttle', __($message, ['wait' => RetryWait::describe(RateLimiter::availableIn($key))]));
     }
 
     /**

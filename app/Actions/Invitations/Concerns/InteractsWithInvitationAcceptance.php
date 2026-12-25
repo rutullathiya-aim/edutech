@@ -2,6 +2,7 @@
 
 namespace App\Actions\Invitations\Concerns;
 
+use App\Concerns\ProfileValidationRules;
 use App\Http\Middleware\EnsureSessionVersionIsCurrent;
 use App\Models\Invitation;
 use App\Models\Membership;
@@ -27,6 +28,8 @@ use SensitiveParameter;
  */
 trait InteractsWithInvitationAcceptance
 {
+    use ProfileValidationRules;
+
     /**
      * Validate guest registration payload for creating a new invited user account.
      *
@@ -43,7 +46,7 @@ trait InteractsWithInvitationAcceptance
                 'terms' => $newAccountInput['terms'] ?? false,
             ],
             [
-                'name' => ['bail', 'required', 'string', 'max:255', 'regex:'.User::SAFE_NAME_REGEX],
+                'name' => $this->nameRules(),
                 'password' => ['bail', 'required', 'string', Password::defaults()],
                 'terms' => ['bail', 'accepted'],
             ],

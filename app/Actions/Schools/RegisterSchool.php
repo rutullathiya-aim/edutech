@@ -13,6 +13,7 @@ use App\Models\StaffProfile;
 use App\Models\User;
 use App\Support\MobileNumber;
 use App\Support\TenantPermissions;
+use App\Support\TermsConsent;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -101,12 +102,7 @@ class RegisterSchool
                 ->causedBy($user)
                 ->performedOn($school)
                 ->event('school_registered')
-                ->withProperties([
-                    'terms_version' => (string) config('schools.terms_version', '2026-11-01'),
-                    'terms_accepted_at' => now()->toIso8601String(),
-                    'terms_accepted_ip' => $ipAddress,
-                    'terms_accepted_user_agent' => $userAgent === null ? null : Str::limit($userAgent, 500, ''),
-                ])
+                ->withProperties(TermsConsent::properties(now(), $ipAddress, $userAgent))
                 ->log('School registered');
 
             return [

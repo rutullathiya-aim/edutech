@@ -213,7 +213,9 @@ it('lets a new mobile-only parent claim an activation link, create a verified mo
         ->and($audit->school_id)->toBe($school->id)
         ->and($audit->causer_id)->toBe($user->id)
         ->and($audit->properties->get('contact'))->toBe('******3210')
-        ->and($audit->properties->get('terms_version'))->not->toBeNull();
+        ->and($audit->properties->get('terms_version'))->not->toBeNull()
+        ->and($audit->properties->get('terms_accepted_ip'))->toBe('127.0.0.1')
+        ->and($audit->properties->get('terms_accepted_user_agent'))->toBeString()->not->toBeEmpty();
 
     $allAuditsJson = json_encode(
         Activity::where('subject_type', '!=', Guardian::class)->get()->toArray(),

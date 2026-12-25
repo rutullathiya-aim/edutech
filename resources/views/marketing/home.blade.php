@@ -2,6 +2,7 @@
     $appName = config('app.name', 'Edutech');
     $trialDays = (int) config('schools.trial_days', 30);
     $contactEmail = (string) config('marketing.contact_email');
+    $passkeysEnabled = \Laravel\Fortify\Features::canManagePasskeys();
 
     $indiaFacts = [
         ['icon' => 'academic-cap', 'label' => __('CBSE, CISCE & State Board')],
@@ -22,7 +23,9 @@
         ['icon' => 'lock-closed', 'title' => __('Each school kept separate'), 'description' => __('Every record belongs to one school, and staff only ever see their own school’s data.')],
         ['icon' => 'key', 'title' => __('Access by role'), 'description' => __('Owners, admins, accountants, and teachers each see only what their work needs.')],
         ['icon' => 'eye-slash', 'title' => __('Sensitive details protected'), 'description' => __('Social category, religion, APAAR ID, and UDISE+ PEN are shown only to staff you allow. Only the last 4 digits of Aadhaar are stored.')],
-        ['icon' => 'finger-print', 'title' => __('Two-factor login and passkeys'), 'description' => __('Add a second step at sign-in, or sign in with a passkey on your phone or laptop.')],
+        $passkeysEnabled
+            ? ['icon' => 'finger-print', 'title' => __('Two-factor login and passkeys'), 'description' => __('Add a second step at sign-in, or sign in with a passkey on your phone or laptop.')]
+            : ['icon' => 'finger-print', 'title' => __('Two-factor login'), 'description' => __('Add a second step at sign-in with an authenticator app on your phone.')],
         ['icon' => 'clock', 'title' => __('A record of every change'), 'description' => __('Attendance edits, fee receipts, and staff role changes are logged with who made them and when.')],
         ['icon' => 'computer-desktop', 'title' => __('Safe on shared computers'), 'description' => __('Printed receipts and password reset pages are never kept in the browser’s cache.')],
     ];
@@ -311,7 +314,9 @@
                 </x-marketing.faq-item>
 
                 <x-marketing.faq-item :question="__('Is our data safe?')">
-                    {{ __('Each school’s records are kept separate, staff see only what their role allows, and everyone can turn on two-factor login or passkeys.') }}
+                    {{ $passkeysEnabled
+                        ? __('Each school’s records are kept separate, staff see only what their role allows, and everyone can turn on two-factor login or passkeys.')
+                        : __('Each school’s records are kept separate, staff see only what their role allows, and everyone can turn on two-factor login.') }}
                 </x-marketing.faq-item>
 
                 <x-marketing.faq-item :question="__('Can parents pay fees online?')">
