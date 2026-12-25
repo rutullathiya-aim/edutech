@@ -179,20 +179,27 @@ class Admin extends Component
     /**
      * Total today's registers across the school, with the holiday or weekly off that means no attendance today.
      *
-     * Null when no academic year covers today. Sections with no students and no register are left out of the expected count.
+     * Null when the school has no current year or no academic year covers today. Sections with no students and no register
+     * are left out of the expected count.
      *
      * @return array{summary: DaySummary, expected_sections: int, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string}|null
      */
     #[Computed]
     public function attendanceOverview(): ?array
     {
+        $currentAcademicYear = $this->currentAcademicYear;
+
+        if (! $this->canViewAttendanceTiles || ! $currentAcademicYear instanceof AcademicYear) {
+            return null;
+        }
+
         $school = $this->school;
         $todayStr = $school->today()->toDateString();
         $query = app(AttendanceOverviewQuery::class);
-        $dayContext = $query->dayContext($school, $todayStr);
+        $dayContext = $query->dayContext($school, $todayStr, $currentAcademicYear);
         $academicYear = $dayContext['academic_year'];
 
-        if (! $this->canViewAttendanceTiles || ! $academicYear instanceof AcademicYear) {
+        if (! $academicYear instanceof AcademicYear) {
             return null;
         }
 

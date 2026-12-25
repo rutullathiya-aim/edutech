@@ -20,8 +20,12 @@ use Illuminate\Support\Facades\Route;
 Route::domain(config('app.marketing_domain'))->group(function (): void {
     Route::get('/', fn (Request $request): View|RedirectResponse => SignedInMarker::isPresent($request)
         ? redirect()->away(route('app.home'))
-        : view('welcome'))
+        : view('marketing.home'))
         ->name('home');
+
+    Route::view('terms', 'marketing.terms')->name('marketing.terms');
+
+    Route::view('privacy', 'marketing.privacy')->name('marketing.privacy');
 
     Route::get('login', fn (): RedirectResponse => redirect()->away(route('login')))
         ->name('marketing.login');

@@ -33,9 +33,11 @@ final readonly class AttendanceOverviewQuery
     /**
      * Resolve the academic year covering a date, plus the holiday or weekly off that makes it a non-working day.
      *
+     * A caller that has already loaded the school's current year can pass it; it is used without a lookup when it covers the date.
+     *
      * @return DayContext
      */
-    public function dayContext(School $school, string $date): array
+    public function dayContext(School $school, string $date, ?AcademicYear $currentAcademicYear = null): array
     {
         $parsedDate = CarbonImmutable::createFromFormat('!Y-m-d', $date);
 
@@ -43,12 +45,18 @@ final readonly class AttendanceOverviewQuery
             return ['academic_year' => null, 'holiday_name' => null, 'non_working_label' => null];
         }
 
-        $academicYear = AcademicYear::query()
-            ->where('starts_on', '<=', $date)
-            ->where('ends_on', '>=', $date)
-            ->orderByDesc('is_current')
-            ->orderByDesc('starts_on')
-            ->first();
+        $currentYearCoversDate = $currentAcademicYear instanceof AcademicYear
+            && $currentAcademicYear->starts_on->toDateString() <= $date
+            && $currentAcademicYear->ends_on->toDateString() >= $date;
+
+        $academicYear = $currentYearCoversDate
+            ? $currentAcademicYear
+            : AcademicYear::query()
+                ->where('starts_on', '<=', $date)
+                ->where('ends_on', '>=', $date)
+                ->orderByDesc('is_current')
+                ->orderByDesc('starts_on')
+                ->first();
 
         $rawHoliday = Holiday::query()
             ->coveringDate($date)

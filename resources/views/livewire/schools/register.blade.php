@@ -39,7 +39,10 @@
             <flux:input wire:model="form.password_confirmation" :label="__('Confirm password')" type="password" required label:required="true" autocomplete="new-password" passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}" :placeholder="__('Confirm password')" viewable />
         </div>
 
-        <flux:checkbox wire:model="form.terms" :label="__('I accept the Terms of Service and Privacy Policy')" />
+        <div class="flex flex-col gap-2">
+            <flux:checkbox wire:model="form.terms" :label="__('I accept the Terms of Service and Privacy Policy')" />
+            <x-legal-links />
+        </div>
 
         <flux:button type="submit" variant="primary" class="w-full" data-test="register-school-button">
             {{ __('Register school') }}

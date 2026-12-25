@@ -83,10 +83,13 @@
                 viewable
             />
 
-            <flux:checkbox
-                wire:model="terms"
-                :label="__('I accept the Terms of Service and Privacy Policy')"
-            />
+            <div class="flex flex-col gap-2">
+                <flux:checkbox
+                    wire:model="terms"
+                    :label="__('I accept the Terms of Service and Privacy Policy')"
+                />
+                <x-legal-links />
+            </div>
 
             <flux:button
                 type="submit"
