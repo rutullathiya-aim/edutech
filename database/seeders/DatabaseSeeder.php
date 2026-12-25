@@ -2,16 +2,12 @@
 
 namespace Database\Seeders;
 
-use App\Models\User;
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
 
 class DatabaseSeeder extends Seeder
 {
-    use WithoutModelEvents;
-
     /**
-     * Seed the application's database.
+     * Seed the roles and permissions, plus the demo schools and their data when running locally.
      */
     public function run(): void
     {
@@ -20,11 +16,8 @@ class DatabaseSeeder extends Seeder
             PermissionSeeder::class,
         ]);
 
-        if (app()->isLocal() && User::where('email', 'test@example.com')->doesntExist()) {
-            User::factory()->create([
-                'name' => 'Test User',
-                'email' => 'test@example.com',
-            ]);
+        if (app()->isLocal()) {
+            $this->call(DemoSeeder::class);
         }
     }
 }
