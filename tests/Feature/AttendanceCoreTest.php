@@ -8,7 +8,6 @@ use App\Enums\AttendanceStatus;
 use App\Enums\EnrollmentStatus;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
-use App\Events\AttendanceTaken;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\AttendanceRecord;
@@ -28,7 +27,6 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\MassAssignmentException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use Spatie\Permission\PermissionRegistrar;
@@ -59,11 +57,13 @@ function createAttendanceMember(
 ): User {
     $user = User::factory()->create($name !== null ? ['name' => $name] : []);
 
-    Membership::factory()
-        ->state(['status' => $active ? MembershipStatus::Active : MembershipStatus::Disabled])
-        ->for($user)
-        ->for($school)
-        ->create();
+    $membershipFactory = Membership::factory()->for($user)->for($school);
+
+    if ($active) {
+        $membershipFactory->state(['status' => MembershipStatus::Active])->create();
+    } else {
+        $membershipFactory->disabled()->create();
+    }
 
     setPermissionsTeamId($school->id);
     $user->unsetRelation('roles')->unsetRelation('permissions');
@@ -510,13 +510,7 @@ test('TakeAttendance validates register completeness, section and school members
         $eLate->id => 'invalid_status',
     ], 0))->toThrow(ValidationException::class);
 
-    // Formula-prefixed and overlong remarks rejected.
-    expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
-        $ePresent->id => 'present',
-        $eAbsent->id => 'absent',
-        $eLate->id => 'late',
-    ], 0, [$eLate->id => '=HYPERLINK("https://evil.test")']))->toThrow(ValidationException::class);
-
+    // Overlong remarks rejected.
     expect(fn () => $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => 'present',
         $eAbsent->id => 'absent',
@@ -526,7 +520,7 @@ test('TakeAttendance validates register completeness, section and school members
     expect(AttendanceSession::query()->count())->toBe(0);
 });
 
-test('TakeAttendance stores first session, computes counts, dispatches AttendanceTaken only after commit on first save, and omits student names from logs', function () {
+test('TakeAttendance stores first session, computes counts, rolls back with an outer transaction, and omits student names from logs', function () {
     CarbonImmutable::setTestNow('2026-11-26 09:15:00 Asia/Kolkata');
 
     $school = School::factory()->active()->create();
@@ -545,9 +539,7 @@ test('TakeAttendance stores first session, computes counts, dispatches Attendanc
     $today = CarbonImmutable::parse('2026-11-26');
     $takeAttendance = app(TakeAttendance::class);
 
-    Event::fake([AttendanceTaken::class]);
-
-    // Rolled-back transaction must NOT dispatch AttendanceTaken after commit.
+    // A rolled-back outer transaction leaves no session behind.
     try {
         DB::transaction(function () use ($takeAttendance, $teacher, $structure, $today, $ePresent, $eAbsent, $eLate, $eHalf, $eLeave): void {
             $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
@@ -563,7 +555,6 @@ test('TakeAttendance stores first session, computes counts, dispatches Attendanc
     } catch (RuntimeException) {
     }
 
-    Event::assertNotDispatched(AttendanceTaken::class);
     expect(AttendanceSession::query()->count())->toBe(0);
 
     $activityBefore = Activity::query()->count();
@@ -587,13 +578,6 @@ test('TakeAttendance stores first session, computes counts, dispatches Attendanc
         ->and($session->half_day_count)->toBe(1)
         ->and($session->leave_count)->toBe(1)
         ->and(AttendanceRecord::query()->where('attendance_session_id', $session->id)->count())->toBe(5);
-
-    Event::assertDispatchedTimes(AttendanceTaken::class, 1);
-    Event::assertDispatched(AttendanceTaken::class, static function (AttendanceTaken $event) use ($school, $session, $eAbsent): bool {
-        return $event->schoolId === $school->id
-            && $event->attendanceSessionId === $session->id
-            && $event->absentEnrollmentIds === [$eAbsent->id];
-    });
 
     $firstLog = Activity::query()->latest('id')->firstOrFail();
     expect(Activity::query()->count())->toBe($activityBefore + 1)
@@ -621,8 +605,6 @@ test('TakeAttendance preserves omitted remarks, clears explicit empty remarks, s
 
     $today = CarbonImmutable::parse('2026-11-26');
     $takeAttendance = app(TakeAttendance::class);
-
-    Event::fake([AttendanceTaken::class]);
 
     $session = $takeAttendance->handle($teacher, $structure['sectionA'], $today, [
         $ePresent->id => AttendanceStatus::Present->value,
@@ -669,8 +651,6 @@ test('TakeAttendance preserves omitted remarks, clears explicit empty remarks, s
         ->and($updatedSession->late_count)->toBe(2)
         ->and(AttendanceRecord::query()->where('enrollment_id', $ePresent->id)->firstOrFail()->remark)->toBe('Left early at noon')
         ->and(AttendanceRecord::query()->where('enrollment_id', $eLate->id)->firstOrFail()->remark)->toBeNull();
-
-    Event::assertDispatchedTimes(AttendanceTaken::class, 1);
 
     $editLog = Activity::query()->latest('id')->firstOrFail();
     expect(Activity::query()->count())->toBe($activityCountAfterTake + 1)

@@ -4,10 +4,8 @@ namespace App\Actions\Attendance;
 
 use App\Actions\Attendance\Data\ResolvedRegister;
 use App\Actions\Attendance\Data\ResolvedRegisterRow;
-use App\Actions\Students\Import\StudentImportColumns;
 use App\Concerns\InteractsWithTenantActions;
 use App\Enums\AttendanceStatus;
-use App\Events\AttendanceTaken;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Section;
@@ -152,9 +150,6 @@ class TakeAttendance
                     AttendanceStatus::Leave->value => 0,
                 ];
 
-                /** @var list<string> $absentEnrollmentIds */
-                $absentEnrollmentIds = [];
-
                 /** @var array<string, array{status?: array{0: string|null, 1: string}, remark?: array{0: string|null, 1: string|null}}> $changes */
                 $changes = [];
 
@@ -168,10 +163,6 @@ class TakeAttendance
                     $newStatus = $validatedStatuses[$row->enrollmentId];
                     $newRemark = $validatedRemarks[$row->enrollmentId];
                     $counts[$newStatus->value]++;
-
-                    if ($newStatus === AttendanceStatus::Absent) {
-                        $absentEnrollmentIds[] = $row->enrollmentId;
-                    }
 
                     if (! $isFirstSave) {
                         $rowChanges = [];
@@ -275,14 +266,6 @@ class TakeAttendance
                     ->withProperties($properties)
                     ->log($isFirstSave ? 'Attendance taken' : 'Attendance updated');
 
-                if ($isFirstSave) {
-                    $schoolId = $school->id;
-
-                    DB::afterCommit(static function () use ($schoolId, $sessionId, $absentEnrollmentIds): void {
-                        AttendanceTaken::dispatch($schoolId, $sessionId, $absentEnrollmentIds);
-                    });
-                }
-
                 return $lockedSession->refresh();
             }, self::TRANSACTION_ATTEMPTS);
         } catch (QueryException $exception) {
@@ -376,12 +359,6 @@ class TakeAttendance
             if (mb_strlen($trimmed) > 100) {
                 throw ValidationException::withMessages([
                     "remarks.{$idKey}" => __('Attendance remarks may not exceed 100 characters.'),
-                ]);
-            }
-
-            if (StudentImportColumns::startsWithDisallowedFormulaCharacter($trimmed)) {
-                throw ValidationException::withMessages([
-                    "remarks.{$idKey}" => __('Attendance remarks cannot start with = or @.'),
                 ]);
             }
 

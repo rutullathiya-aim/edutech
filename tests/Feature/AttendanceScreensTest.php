@@ -8,7 +8,7 @@ use App\Enums\Gender;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Enums\SocialCategory;
-use App\Livewire\Attendance\Index as AttendanceIndex;
+use App\Livewire\Attendance\Daily as AttendanceDaily;
 use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Models\AcademicYear;
 use App\Models\AttendanceRecord;
@@ -151,7 +151,7 @@ test('attendance routes enforce tenant scope, strict Y-m-d date format, sidebar 
         ->assertSee('Priya Teacher')
         ->assertSee('Ravi Teacher');
 
-    // Teacher sees ONLY their assigned section on Today page (never sectionB), and cannot open sectionB's marking URL.
+    // Teacher sees ONLY their assigned section on the Daily tab (never sectionB); sectionB's marking URL is a 404 like a missing section.
     $this->actingAs($teacherA)->get($indexUrl)
         ->assertOk()
         ->assertSee($indexUrl, false)
@@ -161,7 +161,7 @@ test('attendance routes enforce tenant scope, strict Y-m-d date format, sidebar 
         ->assertDontSee($markSectionBUrl, false);
 
     $this->actingAs($teacherA)->get($markSectionAUrl)->assertOk();
-    $this->actingAs($teacherA)->get($markSectionBUrl)->assertForbidden();
+    $this->actingAs($teacherA)->get($markSectionBUrl)->assertNotFound();
 
     // Non-Y-m-d or impossible dates return 404.
     $this->actingAs($owner)->get("/{$school->id}/attendance/{$structure['sectionA']->id}/today")->assertNotFound();
@@ -236,7 +236,7 @@ test('Marking screen defaults new sessions to Present, enforces locked propertie
     $e2 = enrollScreenAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Diya Patel', 2);
 
     $lw = Livewire::actingAs($teacher)->test(AttendanceMark::class, [
-        'section' => $structure['sectionA'],
+        'section' => $structure['sectionA']->id,
         'date' => '2026-11-26',
     ]);
 
@@ -249,12 +249,12 @@ test('Marking screen defaults new sessions to Present, enforces locked propertie
         ->assertSet("statuses.{$e2->id}", 'present')
         ->assertSee('Aarav Sharma')
         ->assertSee('Diya Patel')
-        ->assertSee('Mark all present')
+        ->assertSee('data-test="undo-attendance-changes"', false)
         ->assertSee('data-test="save-attendance-button"', false);
 
-    // Privacy check: snapshot.data contains ONLY sectionId, date, version, statuses, remarks and zero guardian/sensitive strings.
+    // Privacy check: snapshot.data contains ONLY sectionId, date, version, statuses, remarks, the history flag, and zero guardian/sensitive strings.
     $snapshotData = $lw->snapshot['data'] ?? [];
-    expect(array_keys($snapshotData))->toBe(['sectionId', 'date', 'version', 'statuses', 'remarks']);
+    expect(array_keys($snapshotData))->toBe(['sectionId', 'date', 'version', 'statuses', 'remarks', 'showHistory']);
 
     $serializedSnapshotAndHtml = json_encode($lw->snapshot).$lw->html();
     expect($serializedSnapshotAndHtml)->not->toContain(
@@ -281,7 +281,8 @@ test('Marking screen defaults new sessions to Present, enforces locked propertie
         ->call('save')
         ->assertHasNoErrors()
         ->assertSet('version', 1)
-        ->assertSee('Saved by Priya Teacher at 9:15 AM');
+        ->assertSee('Marked 9:15 AM by Priya Teacher')
+        ->assertDispatched(AttendanceMark::REGISTER_LOADED_EVENT);
 
     expect(AttendanceRecord::query()->where('enrollment_id', $e2->id)->firstOrFail()->status)
         ->toBe(AttendanceStatus::Absent);
@@ -298,7 +299,8 @@ test('Marking screen defaults new sessions to Present, enforces locked propertie
         ->call('save')
         ->assertHasErrors(['version'])
         ->assertSee('data-test="version-conflict-banner"', false)
-        ->assertSee('Attendance for this class was updated by Ramesh Admin at 10:10 AM');
+        ->assertSee('Attendance for this class was updated by Ramesh Admin at 10:10 AM')
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => str_starts_with($params['slots']['text'] ?? '', 'Attendance for this class was updated by Ramesh Admin at 10:10 AM'));
 
     // Reload register syncs latest version 2 cleanly.
     $lw->call('reloadRegister')
@@ -306,7 +308,8 @@ test('Marking screen defaults new sessions to Present, enforces locked propertie
         ->assertSet('version', 2)
         ->assertSet("statuses.{$e1->id}", AttendanceStatus::Present->value)
         ->assertSet("statuses.{$e2->id}", AttendanceStatus::Late->value)
-        ->assertSet("remarks.{$e2->id}", 'Reached late');
+        ->assertSet("remarks.{$e2->id}", 'Reached late')
+        ->assertSee('Marked 9:15 AM by Priya Teacher · edited 10:10 AM by Ramesh Admin');
 });
 
 test('Marking screen shows read-only view for teachers on past dates and suppresses no-attendance banner when an existing session exists on a weekly off', function () {
@@ -335,7 +338,7 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
 
     // 1. Existing Saturday session: NO "no attendance" banner for Admin OR Teacher; Admin can edit, Teacher gets read-only saved view.
     Livewire::actingAs($admin)->test(AttendanceMark::class, [
-        'section' => $structure['sectionA'],
+        'section' => $structure['sectionA']->id,
         'date' => $saturdayExisting,
     ])
         ->assertDontSee('data-test="mark-non-working-banner"', false)
@@ -349,7 +352,7 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
     $lateJoiner = enrollScreenAttendanceStudent($school, $structure['year'], $structure['sectionA'], 'Bhavna Late Joiner', 2);
 
     Livewire::actingAs($admin)->test(AttendanceMark::class, [
-        'section' => $structure['sectionA'],
+        'section' => $structure['sectionA']->id,
         'date' => $saturdayExisting,
     ])
         ->assertSet("statuses.{$e1->id}", AttendanceStatus::Late->value)
@@ -359,19 +362,23 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
         ->assertSee('New');
 
     // Teacher opening that saved Saturday session sees the read-only saved status & counts footer (no Save button).
+    // A forced save is refused with a toast instead of a 403 page, and nothing changes.
     Livewire::actingAs($teacher)->test(AttendanceMark::class, [
-        'section' => $structure['sectionA'],
+        'section' => $structure['sectionA']->id,
         'date' => $saturdayExisting,
     ])
         ->assertSet("statuses.{$e1->id}", AttendanceStatus::Late->value)
         ->assertSee('data-test="attendance-sticky-footer"', false)
         ->assertDontSee('data-test="save-attendance-button"', false)
+        ->set("statuses.{$e1->id}", AttendanceStatus::Absent->value)
         ->call('save')
-        ->assertForbidden();
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'You can no longer edit this register. Your changes were not saved.')
+        ->assertSet("statuses.{$e1->id}", AttendanceStatus::Late->value)
+        ->assertSet('version', 2);
 
     // 2. Teacher on an unmarked past working date (Friday 2026-11-27) sees blank status, "Not taken", no counts footer, and cannot save.
     Livewire::actingAs($teacher)->test(AttendanceMark::class, [
-        'section' => $structure['sectionA'],
+        'section' => $structure['sectionA']->id,
         'date' => '2026-11-27',
     ])
         ->assertSet("statuses.{$e1->id}", '')
@@ -380,9 +387,10 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
         ->assertSee('data-test="mark-readonly-notice"', false)
         ->assertDontSee('data-test="attendance-sticky-footer"', false)
         ->assertDontSee('data-test="save-attendance-button"', false)
-        ->assertDontSee('data-test="mark-all-present"', false)
         ->call('save')
-        ->assertForbidden();
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'You can no longer edit this register. Your changes were not saved.');
+
+    expect(AttendanceSession::query()->where('section_id', $structure['sectionA']->id)->where('date', '2026-11-27')->exists())->toBeFalse();
 
     // 3. Unmarked Sunday (2026-11-22) or Holiday shows "no attendance" banner, "Not taken" rows without fake Present counts on Mark screen, and Today banner.
     Holiday::factory()->for($school)->for($structure['year'])->create([
@@ -392,7 +400,7 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
     ]);
 
     Livewire::actingAs($admin)->test(AttendanceMark::class, [
-        'section' => $structure['sectionA'],
+        'section' => $structure['sectionA']->id,
         'date' => '2026-11-22',
     ])
         ->assertSet("statuses.{$e1->id}", '')
@@ -402,14 +410,15 @@ test('Marking screen shows read-only view for teachers on past dates and suppres
         ->assertDontSee('data-test="attendance-sticky-footer"', false)
         ->assertDontSee('data-test="save-attendance-button"', false);
 
-    Livewire::actingAs($admin)->test(AttendanceIndex::class, ['date' => '2026-11-22'])
-        ->assertSee('Sunday: no attendance');
+    Livewire::actingAs($admin)->test(AttendanceDaily::class, ['date' => '2026-11-22'])
+        ->assertSee('Sunday: no attendance')
+        ->assertSee('data-test="status-day-off-'.$structure['sectionA']->id.'"', false);
 
-    Livewire::actingAs($admin)->test(AttendanceIndex::class, ['date' => '2026-11-25'])
+    Livewire::actingAs($admin)->test(AttendanceDaily::class, ['date' => '2026-11-25'])
         ->assertSee('Annual Day: no attendance');
 });
 
-test('Admin overview supports filtering to Not marked and uses the same query budget for 5 sections and 40 sections', function () {
+test('Daily registers filter to Not marked and use the same query budget for 5 sections and 40 sections', function () {
     CarbonImmutable::setTestNow('2026-11-26 10:00:00 Asia/Kolkata');
 
     // School with 5 sections
@@ -465,15 +474,15 @@ test('Admin overview supports filtering to Not marked and uses the same query bu
 
     DB::flushQueryLog();
     DB::enableQueryLog();
-    $smallLw = Livewire::actingAs($smallAdmin)->test(AttendanceIndex::class);
+    $smallLw = Livewire::actingAs($smallAdmin)->test(AttendanceDaily::class);
     $smallQueryCount = count(DB::getQueryLog());
     DB::disableQueryLog();
 
-    $smallLw->assertSee('1 / 5')
+    $smallLw->assertSee('1 of 5 registers marked')
         ->assertSee('100.0%')
         ->assertSee('S1')
         ->assertSee('S2')
-        ->set('onlyUnmarked', true)
+        ->set('registerFilter', 'not_marked')
         ->assertDontSee('status-marked-'.$smallSections[0]->id, false)
         ->assertSee('status-unmarked-'.$smallSections[1]->id, false);
 
@@ -483,8 +492,8 @@ test('Admin overview supports filtering to Not marked and uses the same query bu
 
     DB::flushQueryLog();
     DB::enableQueryLog();
-    Livewire::actingAs($largeAdmin)->test(AttendanceIndex::class)
-        ->assertSee('1 / 40');
+    Livewire::actingAs($largeAdmin)->test(AttendanceDaily::class)
+        ->assertSee('1 of 40 registers marked');
     $largeQueryCount = count(DB::getQueryLog());
     DB::disableQueryLog();
 

@@ -1,0 +1,337 @@
+<?php
+
+namespace App\Livewire\Attendance;
+
+use App\Enums\AttendanceRegisterFilter;
+use App\Models\AcademicYear;
+use App\Models\AttendanceSession;
+use App\Models\School;
+use App\Queries\AttendanceOverviewQuery;
+use App\Support\IndianDate;
+use App\Tenant\CurrentSchool;
+use Carbon\CarbonImmutable;
+use Illuminate\Contracts\View\View;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Url;
+use Livewire\Component;
+
+/**
+ * One day's registers for every section the user can see, with search, a register filter, and per-section actions.
+ *
+ * Class teachers see only their own sections. They can open past days read-only.
+ *
+ * @phpstan-import-type DayContext from AttendanceOverviewQuery
+ * @phpstan-import-type SectionRow from AttendanceOverviewQuery
+ * @phpstan-import-type DaySummary from AttendanceOverviewQuery
+ *
+ * @property-read School $school
+ * @property-read string $todayStr
+ * @property-read string $selectedDate
+ * @property-read CarbonImmutable $selectedDay
+ * @property-read bool $canManage
+ * @property-read DayContext $dayContext
+ * @property-read list<SectionRow> $sectionRows
+ * @property-read list<SectionRow> $filteredRows
+ * @property-read DaySummary $summary
+ * @property-read bool $canMarkOnDate
+ * @property-read bool $hasActiveFilters
+ */
+class Daily extends Component
+{
+    private const int MAX_SEARCH_LENGTH = 100;
+
+    /** Register date (Y-m-d), shared with the Absentees tab through the query string. */
+    #[Url(except: '')]
+    public mixed $date = '';
+
+    #[Url(except: '')]
+    public mixed $search = '';
+
+    #[Url(as: 'status', except: '')]
+    public mixed $registerFilter = '';
+
+    /**
+     * Re-authorize attendance access on every Livewire request.
+     */
+    public function boot(): void
+    {
+        $this->authorize('viewAny', AttendanceSession::class);
+    }
+
+    /**
+     * Normalize URL-hydrated date, search, and filter values on initial mount.
+     */
+    public function mount(): void
+    {
+        $this->date = $this->normalizeDate($this->date);
+        $this->search = $this->clampSearch($this->search);
+        $this->registerFilter = AttendanceRegisterFilter::resolve($this->registerFilter)->value ?? '';
+    }
+
+    public function updatedDate(): void
+    {
+        $this->date = $this->normalizeDate($this->date);
+        $this->clearDateCaches();
+    }
+
+    public function updatedSearch(): void
+    {
+        $this->search = $this->clampSearch($this->search);
+        $this->clearFilterCaches();
+    }
+
+    public function updatedRegisterFilter(): void
+    {
+        $this->registerFilter = AttendanceRegisterFilter::resolve($this->registerFilter)->value ?? '';
+        $this->clearFilterCaches();
+    }
+
+    /**
+     * Step one day back or forward, never past today.
+     */
+    public function shiftDate(mixed $days): void
+    {
+        if (! in_array($days, [-1, 1], true)) {
+            return;
+        }
+
+        $this->date = $this->normalizeDate($this->selectedDay->addDays($days)->toDateString());
+        $this->clearDateCaches();
+    }
+
+    /**
+     * Jump back to today's registers.
+     */
+    public function showToday(): void
+    {
+        $this->date = $this->todayStr;
+        $this->clearDateCaches();
+    }
+
+    public function resetFilters(): void
+    {
+        $this->reset(['search', 'registerFilter']);
+        $this->clearFilterCaches();
+    }
+
+    /**
+     * Resolve the active tenant school.
+     */
+    #[Computed]
+    public function school(): School
+    {
+        return CurrentSchool::getOrFail();
+    }
+
+    /**
+     * Get today's date in the school's timezone.
+     */
+    #[Computed]
+    public function todayStr(): string
+    {
+        return $this->school->today()->toDateString();
+    }
+
+    /**
+     * Get the normalized register date.
+     */
+    #[Computed]
+    public function selectedDate(): string
+    {
+        return $this->normalizeDate($this->date);
+    }
+
+    /**
+     * Get the register date as a start-of-day date.
+     */
+    #[Computed]
+    public function selectedDay(): CarbonImmutable
+    {
+        return IndianDate::parseDatabaseDate($this->selectedDate) ?? $this->school->today();
+    }
+
+    /**
+     * Determine whether the user manages attendance for every section and date.
+     */
+    #[Computed]
+    public function canManage(): bool
+    {
+        return auth()->user()?->can('manage', AttendanceSession::class) ?? false;
+    }
+
+    /**
+     * Resolve the academic year covering the date and whether the date is a holiday or weekly off.
+     *
+     * @return DayContext
+     */
+    #[Computed]
+    public function dayContext(): array
+    {
+        return app(AttendanceOverviewQuery::class)->dayContext($this->school, $this->selectedDate);
+    }
+
+    /**
+     * Load the date's register state for each visible section.
+     *
+     * @return list<SectionRow>
+     */
+    #[Computed]
+    public function sectionRows(): array
+    {
+        $academicYear = $this->dayContext['academic_year'];
+
+        if (! $academicYear instanceof AcademicYear) {
+            return [];
+        }
+
+        return app(AttendanceOverviewQuery::class)->sectionRows(
+            $this->school,
+            $academicYear,
+            $this->selectedDate,
+            $this->classTeacherScope(),
+        );
+    }
+
+    /**
+     * Apply the search and register filters to the section rows.
+     *
+     * @return list<SectionRow>
+     */
+    #[Computed]
+    public function filteredRows(): array
+    {
+        $search = $this->normalizedSearch();
+        $filter = AttendanceRegisterFilter::resolve($this->registerFilter);
+
+        return array_values(array_filter(
+            $this->sectionRows,
+            static function (array $row) use ($search, $filter): bool {
+                $hasSession = $row['session'] instanceof AttendanceSession;
+
+                $matchesFilter = match ($filter) {
+                    AttendanceRegisterFilter::NotMarked => ! $hasSession && $row['student_count'] > 0,
+                    AttendanceRegisterFilter::Marked => $hasSession,
+                    AttendanceRegisterFilter::NoStudents => ! $hasSession && $row['student_count'] === 0,
+                    null => true,
+                };
+
+                if (! $matchesFilter || $search === '') {
+                    return $matchesFilter;
+                }
+
+                $section = $row['section'];
+                $haystack = mb_strtolower(implode(' ', [
+                    $section->schoolClass->name,
+                    $section->name,
+                    $section->schoolClass->name.'-'.$section->name,
+                    $section->classTeacher->name ?? '',
+                ]));
+
+                return str_contains($haystack, $search);
+            },
+        ));
+    }
+
+    /**
+     * Total the date's registers across all visible sections.
+     *
+     * @return DaySummary
+     */
+    #[Computed]
+    public function summary(): array
+    {
+        return app(AttendanceOverviewQuery::class)->summarize($this->sectionRows);
+    }
+
+    /**
+     * Determine once whether the user may mark registers on this date, before per-section day rules.
+     *
+     * Mirrors AttendanceSessionPolicy::mark() without a policy call per row. The Take attendance page re-checks the full policy.
+     */
+    #[Computed]
+    public function canMarkOnDate(): bool
+    {
+        $academicYear = $this->dayContext['academic_year'];
+
+        return (auth()->user()?->can('markAny', AttendanceSession::class) ?? false)
+            && $academicYear instanceof AcademicYear
+            && ! $academicYear->isClosed()
+            && $this->selectedDate <= $this->todayStr
+            && ($this->canManage || $this->selectedDate === $this->todayStr);
+    }
+
+    #[Computed]
+    public function hasActiveFilters(): bool
+    {
+        return $this->normalizedSearch() !== ''
+            || AttendanceRegisterFilter::resolve($this->registerFilter) instanceof AttendanceRegisterFilter;
+    }
+
+    /**
+     * Render the daily registers tab.
+     */
+    public function render(): View
+    {
+        return view('livewire.attendance.daily');
+    }
+
+    /**
+     * Limit rows to the user's own sections unless they manage attendance.
+     */
+    private function classTeacherScope(): ?string
+    {
+        if ($this->canManage) {
+            return null;
+        }
+
+        $userId = auth()->id();
+
+        return is_string($userId) ? $userId : '';
+    }
+
+    /**
+     * Keep a valid Y-m-d date no later than today, otherwise use today.
+     */
+    private function normalizeDate(mixed $value): string
+    {
+        $today = $this->todayStr;
+        $parsed = IndianDate::parseDatabaseDate(is_string($value) ? $value : null);
+
+        return $parsed instanceof CarbonImmutable ? min($parsed->toDateString(), $today) : $today;
+    }
+
+    private function clampSearch(mixed $value): string
+    {
+        return is_string($value) ? mb_substr($value, 0, self::MAX_SEARCH_LENGTH) : '';
+    }
+
+    private function normalizedSearch(): string
+    {
+        return mb_strtolower(trim($this->clampSearch($this->search)));
+    }
+
+    /**
+     * Forget filter-dependent computed values after search or filter changes.
+     */
+    private function clearFilterCaches(): void
+    {
+        unset($this->filteredRows, $this->hasActiveFilters);
+    }
+
+    /**
+     * Forget every date-dependent computed value after the date changes.
+     */
+    private function clearDateCaches(): void
+    {
+        unset(
+            $this->selectedDate,
+            $this->selectedDay,
+            $this->dayContext,
+            $this->sectionRows,
+            $this->summary,
+            $this->canMarkOnDate,
+        );
+
+        $this->clearFilterCaches();
+    }
+}

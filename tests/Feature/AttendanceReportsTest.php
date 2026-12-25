@@ -4,7 +4,7 @@ use App\Actions\Attendance\TakeAttendance;
 use App\Enums\AttendanceStatus;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
-use App\Livewire\Attendance\Index as AttendanceIndex;
+use App\Livewire\Attendance\Reports as AttendanceReports;
 use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
 use App\Models\Enrollment;
@@ -151,9 +151,9 @@ test('Dashboard displays today school attendance percentage and unmarked link fo
         $e4->id => AttendanceStatus::Absent->value,
     ], 0);
 
-    $filteredUrl = route('attendance.index', ['school' => $school->id, 'onlyUnmarked' => 1]);
+    $filteredUrl = route('attendance.index', ['school' => $school->id, 'status' => 'not_marked']);
 
-    // Owner sees 62.5% and "1 section not marked" linking directly to ?onlyUnmarked=1.
+    // Owner sees 62.5% and "1 section not marked" linking directly to ?status=not_marked.
     $this->actingAs($owner)->get(route('dashboard', ['school' => $school->id]))
         ->assertOk()
         ->assertSee('data-test="dashboard-attendance-tiles"', false)
@@ -161,7 +161,7 @@ test('Dashboard displays today school attendance percentage and unmarked link fo
         ->assertSee('1 section not marked')
         ->assertSee($filteredUrl, false);
 
-    // Following that link opens Attendance\Index with "Not marked only" already turned on (showing sectionB, hiding sectionA).
+    // Following that link opens the Daily tab with the Not marked filter already applied (showing sectionB, hiding sectionA).
     $this->actingAs($owner)->get($filteredUrl)
         ->assertOk()
         ->assertSee('status-unmarked-'.$structure['sectionB']->id, false)
@@ -230,8 +230,7 @@ test('Section range overview calculates weighted percentages across dates and sc
     ], 0);
 
     // Admin sees Section A at 62.5% (2 sessions) and Section B at — (0 sessions, no divide-by-zero).
-    Livewire::actingAs($admin)->test(AttendanceIndex::class, [
-        'viewMode' => 'range',
+    Livewire::actingAs($admin)->test(AttendanceReports::class, [
         'rangeStart' => '2026-11-01',
         'rangeEnd' => '2026-11-26',
     ])
@@ -241,9 +240,8 @@ test('Section range overview calculates weighted percentages across dates and sc
         ->assertSee('data-test="range-row-'.$structure['sectionB']->id.'"', false)
         ->assertSee('62.5%');
 
-    // Teacher A sees only Section A in range mode (Section B hidden).
-    Livewire::actingAs($teacherA)->test(AttendanceIndex::class, [
-        'viewMode' => 'range',
+    // Teacher A sees only Section A in the report (Section B hidden).
+    Livewire::actingAs($teacherA)->test(AttendanceReports::class, [
         'rangeStart' => '2026-11-01',
         'rangeEnd' => '2026-11-26',
     ])
@@ -285,8 +283,7 @@ test('Section range overview uses a constant query budget for 5 sections vs 40 s
 
         DB::flushQueryLog();
         DB::enableQueryLog();
-        Livewire::actingAs($admin)->test(AttendanceIndex::class, [
-            'viewMode' => 'range',
+        Livewire::actingAs($admin)->test(AttendanceReports::class, [
             'rangeStart' => '2026-11-01',
             'rangeEnd' => '2026-11-26',
         ])->assertOk();
@@ -416,7 +413,7 @@ test('Dashboard shows No attendance today instead of pending count on Sundays an
         ->assertDontSee('not marked');
 });
 
-test('Section range overview clamps boundary-crossing dates to the selected academic year, displays used range, and validates viewMode', function () {
+test('Section range overview clamps boundary-crossing dates to the selected academic year, displays used range, and normalizes tampered dates', function () {
     CarbonImmutable::setTestNow('2026-04-30 10:00:00 Asia/Kolkata');
 
     $school = School::factory()->active()->create();
@@ -467,8 +464,7 @@ test('Section range overview clamps boundary-crossing dates to the selected acad
     ], 0);
 
     // Selecting 01/03/2026..30/04/2026 spans two academic years -> clamps cleanly to 01/04/2026 – 30/04/2026 (2026-27) with explicit notice.
-    $component = Livewire::actingAs($admin)->test(AttendanceIndex::class, [
-        'viewMode' => 'range',
+    $component = Livewire::actingAs($admin)->test(AttendanceReports::class, [
         'rangeStart' => '2026-03-01',
         'rangeEnd' => '2026-04-30',
     ])
@@ -480,12 +476,16 @@ test('Section range overview clamps boundary-crossing dates to the selected acad
         ->assertSee('100.0%')
         ->assertSee('Absent and Leave (including medical leave) against total marked days.');
 
-    $report = $component->get('rangeReport');
-    expect($report['effective_start'])->toBe('2026-04-01')
-        ->and($report['effective_end'])->toBe('2026-04-30')
-        ->and($report['was_clamped'])->toBeTrue();
+    $range = $component->instance()->range;
+    expect($range['start'])->toBe('2026-04-01')
+        ->and($range['end'])->toBe('2026-04-30')
+        ->and($range['was_clamped'])->toBeTrue();
 
-    // Tampered viewMode falls back safely to 'daily' via updatedViewMode hook.
-    $component->set('viewMode', 'invalid-mode')
-        ->assertSet('viewMode', 'daily');
+    // Tampered or future dates fall back safely: an invalid start becomes the first of the end's month, and the end never passes today.
+    $component->set('rangeStart', 'not-a-date')
+        ->assertSet('rangeStart', '2026-04-01')
+        ->set('rangeEnd', '2027-01-15')
+        ->assertSet('rangeEnd', '2026-04-30')
+        ->set('rangeStart', ['2026-04-02'])
+        ->assertSet('rangeStart', '2026-04-01');
 });

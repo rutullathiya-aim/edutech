@@ -8,8 +8,8 @@ use App\Enums\EnrollmentStatus;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
 use App\Enums\StudentStatus;
-use App\Livewire\Attendance\Index as AttendanceIndex;
 use App\Livewire\Attendance\Mark as AttendanceMark;
+use App\Livewire\Attendance\Register as AttendanceRegister;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Enrollment;
@@ -442,21 +442,20 @@ test('Monthly register export enforces attendance.view, teacher section scoping,
     expect(file_exists($ownerPath))->toBeTrue();
     @unlink($ownerPath);
 
-    // Teacher A can export their own section (A1) via Action and via Livewire AttendanceIndex / AttendanceMark.
+    // Teacher A can export their own section (A1) via Action and via the Monthly register tab and the Take attendance page.
     $teacherPath = $exporter->buildTempFile($teacherA, $sectionA1->load('schoolClass:id,name'), '2026-11');
     expect(file_exists($teacherPath))->toBeTrue();
     @unlink($teacherPath);
 
-    Livewire::actingAs($teacherA)->test(AttendanceIndex::class, [
-        'viewMode' => 'range',
-        'rangeStart' => '2026-11-01',
-        'rangeEnd' => '2026-11-30',
+    Livewire::actingAs($teacherA)->test(AttendanceRegister::class, [
+        'sectionId' => $sectionA1->id,
+        'month' => '2026-11',
     ])
-        ->call('exportMonthlyRegister', $sectionA1->id)
+        ->call('export')
         ->assertFileDownloaded('school-a-attendance-class-3-a-2026-11.xlsx');
 
     Livewire::actingAs($teacherA)->test(AttendanceMark::class, [
-        'section' => $sectionA1,
+        'section' => $sectionA1->id,
         'date' => '2026-11-30',
     ])
         ->call('exportMonthlyRegister')
@@ -466,9 +465,13 @@ test('Monthly register export enforces attendance.view, teacher section scoping,
     expect(fn () => $exporter->buildTempFile($teacherA, $sectionA2, '2026-11'))
         ->toThrow(AuthorizationException::class);
 
-    Livewire::actingAs($teacherA)->test(AttendanceIndex::class)
-        ->call('exportMonthlyRegister', $sectionA2->id)
-        ->assertForbidden();
+    // The Monthly register tab never offers it: a requested A2 falls back to the teacher's own section.
+    Livewire::actingAs($teacherA)->test(AttendanceRegister::class, [
+        'sectionId' => $sectionA2->id,
+        'month' => '2026-11',
+    ])
+        ->assertSet('sectionId', $sectionA1->id)
+        ->assertDontSee('Class 3 – B');
 
     // Accountant lacks attendance.view and is refused.
     expect(fn () => $exporter->buildTempFile($accountantA, $sectionA1, '2026-11'))
@@ -481,9 +484,12 @@ test('Monthly register export enforces attendance.view, teacher section scoping,
     expect(fn () => $exporter->buildTempFile($adminB, $sectionA1, '2026-11'))
         ->toThrow(ModelNotFoundException::class);
 
-    Livewire::actingAs($adminB)->test(AttendanceIndex::class, [
-        'school' => $schoolB->id,
-    ]);
+    Livewire::actingAs($adminB)->test(AttendanceRegister::class, [
+        'sectionId' => $sectionA1->id,
+        'month' => '2026-11',
+    ])
+        ->assertSet('sectionId', '')
+        ->assertSee('data-test="register-empty-state"', false);
 
     expect($adminB->can('export', [AttendanceSession::class, $sectionA1]))->toBeFalse();
 
@@ -515,7 +521,7 @@ test('Monthly register export enforces attendance.view, teacher section scoping,
     }
 });
 
-test('Teacher daily view shows month picker limited to current month and defaults to previous month during days 1 to 5', function () {
+test('Monthly register tab limits the month picker to the current month and defaults to previous month during days 1 to 5', function () {
     CarbonImmutable::setTestNow('2026-12-03 10:00:00 Asia/Kolkata');
 
     $school = School::factory()->active()->create([
@@ -537,13 +543,14 @@ test('Teacher daily view shows month picker limited to current month and default
 
     setPermissionsTeamId($school->id);
 
-    Livewire::actingAs($teacher)->test(AttendanceIndex::class)
+    Livewire::actingAs($teacher)->test(AttendanceRegister::class)
         ->assertOk()
-        ->assertSee('data-test="export-month-input"', false)
+        ->assertSee('data-test="register-month-input"', false)
         ->assertSee('max="2026-12"', false)
-        ->assertSet('exportMonth', '2026-11')
-        ->set('exportMonth', '2027-01')
-        ->assertSet('exportMonth', '2026-12')
-        ->call('exportMonthlyRegister', $section->id)
+        ->assertSet('month', '2026-11')
+        ->assertSet('sectionId', $section->id)
+        ->set('month', '2027-01')
+        ->assertSet('month', '2026-12')
+        ->call('export')
         ->assertFileDownloaded('test-school-attendance-class-2-a-2026-12.xlsx');
 });

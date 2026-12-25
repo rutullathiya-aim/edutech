@@ -13,8 +13,13 @@
     </flux:callout>
     @endif
 
-    {{-- Placeholder figures until this overview is connected to real data. --}}
+    @php
+        $canViewAttendanceTiles = $this->canViewAttendanceTiles;
+        $attendanceOverview = $canViewAttendanceTiles ? $this->attendanceOverview : null;
+    @endphp
+
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {{-- Placeholder figures until these three cards are connected to real data. --}}
         <x-dashboard.stat-card
             :label="__('Total students')"
             value="1,248"
@@ -36,81 +41,27 @@
             tone="amber"
         />
 
-        <x-dashboard.stat-card
-            :label="__('Today\'s attendance')"
-            value="95.8%"
-            icon="clipboard-check"
-            tone="emerald"
+        @if ($attendanceOverview !== null)
+            <x-dashboard.stat-card
+                :label="__('Today\'s attendance')"
+                :value="$attendanceOverview['summary']['percentage'] !== null ? number_format($attendanceOverview['summary']['percentage'], 1).'%' : '—'"
+                icon="clipboard-check"
+                tone="emerald"
+                data-test="stat-today-attendance"
+            />
+        @endif
+    </div>
+
+    @if ($attendanceOverview !== null)
+        <x-dashboard.attendance-overview
+            :summary="$attendanceOverview['summary']"
+            :expected-sections="$attendanceOverview['expected_sections']"
+            :non-working-label="$attendanceOverview['non_working_label']"
+            :is-holiday="$attendanceOverview['holiday_name'] !== null"
+            :href="$attendanceOverview['all_url']"
+            :unmarked-href="$attendanceOverview['unmarked_url']"
+            data-test="dashboard-attendance-tiles"
         />
-    </div>
-
-    <x-dashboard.attendance-overview
-        :present="1108"
-        :late="22"
-        :on-leave="12"
-        :absent="38"
-        :rate="95.8"
-        :marked-sections="34"
-        :total-sections="36"
-        :href="route('attendance.index', ['school' => $this->school->id])"
-    />
-
-    @if ($this->canViewAttendanceTiles && $this->currentAcademicYear !== null)
-    @php
-        $attendanceOverview = $this->attendanceOverview;
-        $isNonWorkingUnmarked = $attendanceOverview['non_working_label'] !== null && $attendanceOverview['marked_sections'] === 0;
-    @endphp
-    <div class="grid gap-4 sm:grid-cols-2" data-test="dashboard-attendance-tiles">
-        <a href="{{ $attendanceOverview['all_url'] }}" wire:navigate class="block" data-test="tile-today-attendance">
-            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
-                <div>
-                    <flux:text class="text-sm">{{ __("Today's attendance") }}</flux:text>
-                    <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-                        {{ $attendanceOverview['percentage'] !== null ? number_format($attendanceOverview['percentage'], 1).'%' : '—' }}
-                    </div>
-                    @if ($attendanceOverview['marked_sections'] > 0)
-                        <flux:text class="mt-0.5 text-xs text-zinc-500">
-                            {{ __(':marked of :total sections marked', [
-                                'marked' => $attendanceOverview['marked_sections'],
-                                'total' => $attendanceOverview['total_sections'],
-                            ]) }}
-                        </flux:text>
-                    @elseif ($attendanceOverview['non_working_label'] !== null)
-                        <flux:text class="mt-0.5 text-xs text-zinc-500">
-                            {{ $attendanceOverview['holiday_name'] !== null ? __('School holiday') : __('Weekly off day') }}
-                        </flux:text>
-                    @endif
-                </div>
-
-                <flux:icon name="clipboard-document-check" class="size-6 text-zinc-400" />
-            </flux:card>
-        </a>
-
-        <a href="{{ $isNonWorkingUnmarked ? $attendanceOverview['all_url'] : $attendanceOverview['unmarked_url'] }}" wire:navigate class="block" data-test="tile-unmarked-sections">
-            <flux:card class="flex items-center justify-between gap-4 p-5 transition hover:border-zinc-300 dark:hover:border-zinc-600">
-                <div>
-                    <flux:text class="text-sm">{{ __('Pending registers today') }}</flux:text>
-                    @if ($isNonWorkingUnmarked)
-                        <div class="mt-1 text-xl font-semibold text-zinc-900 dark:text-zinc-100" data-test="tile-no-attendance-today">
-                            {{ __('No attendance today · :reason', ['reason' => $attendanceOverview['non_working_label']]) }}
-                        </div>
-                        <flux:text class="mt-0.5 text-xs text-zinc-500">
-                            {{ __("View today's overview →") }}
-                        </flux:text>
-                    @else
-                        <div class="mt-1 text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
-                            {{ trans_choice('{0} All sections marked|{1} 1 section not marked|[2,*] :count sections not marked', $attendanceOverview['unmarked_sections'], ['count' => $attendanceOverview['unmarked_sections']]) }}
-                        </div>
-                        <flux:text class="mt-0.5 text-xs text-zinc-500">
-                            {{ __('Open filtered overview →') }}
-                        </flux:text>
-                    @endif
-                </div>
-
-                <flux:icon :name="$isNonWorkingUnmarked ? 'calendar' : 'exclamation-circle'" class="size-6 text-zinc-400" />
-            </flux:card>
-        </a>
-    </div>
     @endif
 
     @if ($this->canViewFeeTiles)

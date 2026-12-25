@@ -44,6 +44,44 @@ enum AttendanceStatus: string
     }
 
     /**
+     * Get the Flux colour used for this status on badges, register buttons, and charts.
+     */
+    public function badgeColor(): string
+    {
+        return match ($this) {
+            self::Present => 'emerald',
+            self::Absent => 'rose',
+            self::Late => 'amber',
+            self::HalfDay => 'sky',
+            self::Leave => 'violet',
+        };
+    }
+
+    /**
+     * Get the icon name shown beside this status in summaries.
+     */
+    public function icon(): string
+    {
+        return match ($this) {
+            self::Present => 'user-check',
+            self::Absent => 'user-x',
+            self::Late => 'alarm-clock',
+            self::HalfDay => 'chart-pie',
+            self::Leave => 'calendar-off',
+        };
+    }
+
+    /**
+     * Get the statuses that mean a student was not fully present, in register order.
+     *
+     * @return list<self>
+     */
+    public static function notPresentCases(): array
+    {
+        return [self::Absent, self::Late, self::HalfDay, self::Leave];
+    }
+
+    /**
      * Get the weight toward attended days for CBSE attendance percentage calculation.
      */
     public function presenceWeight(): float

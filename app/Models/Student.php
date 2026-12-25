@@ -361,7 +361,15 @@ class Student extends Model
      */
     public function initials(): string
     {
-        $initials = Str::initials($this->name, true);
+        return self::initialsFor($this->name);
+    }
+
+    /**
+     * Get the avatar initials for a student name, for lists built from raw query rows.
+     */
+    public static function initialsFor(string $name): string
+    {
+        $initials = Str::initials($name, true);
 
         return Str::length($initials) > 1
             ? Str::substr($initials, 0, 1).Str::substr($initials, -1)

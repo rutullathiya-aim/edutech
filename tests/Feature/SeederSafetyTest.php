@@ -11,7 +11,6 @@ use App\Enums\SchoolRole;
 use App\Enums\StudentStatus;
 use App\Enums\SubjectKind;
 use App\Enums\SubjectStatus;
-use App\Events\AttendanceTaken;
 use App\Events\FeePaymentReceived;
 use App\Models\AcademicYear;
 use App\Models\Activity;
@@ -81,7 +80,7 @@ it('seeds only roles and creates no test user when DatabaseSeeder runs in produc
 
 it('seeds rich 5-year multi-school idempotent demo data without audit noise', function () {
     CarbonImmutable::setTestNow('2026-11-30 10:00:00 Asia/Kolkata');
-    Event::fake([AttendanceTaken::class, FeePaymentReceived::class]);
+    Event::fake([FeePaymentReceived::class]);
 
     try {
         $this->artisan('db:seed', [
@@ -89,7 +88,6 @@ it('seeds rich 5-year multi-school idempotent demo data without audit noise', fu
             '--force' => true,
         ])->assertSuccessful();
 
-        Event::assertNotDispatched(AttendanceTaken::class);
         Event::assertNotDispatched(FeePaymentReceived::class);
 
         $sunrise = School::query()->where('name', 'Sunrise Public School')->firstOrFail();
@@ -294,7 +292,6 @@ it('seeds rich 5-year multi-school idempotent demo data without audit noise', fu
             '--force' => true,
         ])->assertSuccessful();
 
-        Event::assertNotDispatched(AttendanceTaken::class);
         Event::assertNotDispatched(FeePaymentReceived::class);
 
         expect(User::query()->count())->toBe($firstUserCount)
@@ -327,15 +324,13 @@ it('seeds rich 5-year multi-school idempotent demo data without audit noise', fu
 
 it('excludes the 3 Left students from attendance after left_on even when seeded across the leaving date', function () {
     CarbonImmutable::setTestNow('2026-09-25 10:00:00 Asia/Kolkata');
-    Event::fake([AttendanceTaken::class, FeePaymentReceived::class]);
+    Event::fake([FeePaymentReceived::class]);
 
     try {
         $this->artisan('db:seed', [
             '--class' => DemoSeeder::class,
             '--force' => true,
         ])->assertSuccessful();
-
-        Event::assertNotDispatched(AttendanceTaken::class);
 
         $leftEnrollments = Enrollment::withoutGlobalScopes()
             ->whereIn('student_id', Student::withoutGlobalScopes()->where('status', StudentStatus::Left)->pluck('id'))

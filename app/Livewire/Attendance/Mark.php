@@ -2,21 +2,28 @@
 
 namespace App\Livewire\Attendance;
 
+use App\Actions\Attendance\ClearAttendanceRegister;
 use App\Actions\Attendance\Data\ResolvedRegister;
 use App\Actions\Attendance\ExportMonthlyRegister;
 use App\Actions\Attendance\ResolveRegister;
 use App\Actions\Attendance\TakeAttendance;
 use App\Enums\AttendanceStatus;
+use App\Models\Activity;
 use App\Models\AttendanceSession;
 use App\Models\Holiday;
 use App\Models\School;
 use App\Models\Section;
 use App\Models\User;
+use App\Queries\AttendanceOverviewQuery;
+use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
 use Carbon\CarbonImmutable;
 use Flux\Flux;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -24,25 +31,39 @@ use Livewire\Component;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Mobile-first daily section register marking and editing screen.
+ * Daily register for one section: take, edit, clear, and export it, and review its history.
  *
- * Snapshot state holds only sectionId, date, version, statuses, and remarks — never guardian or sensitive student data.
+ * Snapshot state holds only the section ID, date, version, statuses, remarks, and the history flag, never guardian or other sensitive student data.
+ *
+ * @phpstan-type HistoryChange array{student: string, from: string|null, to: string|null, remark_from: string|null, remark_to: string|null, remark_changed: bool}
+ * @phpstan-type HistoryEntry array{id: string, event: string, label: string, color: string, causer: string, time: string, counts: array<string, int>, changes: list<HistoryChange>}
  *
  * @property-read School $school
  * @property-read Section $section
  * @property-read CarbonImmutable $targetDate
+ * @property-read string $todayStr
  * @property-read ResolvedRegister $register
  * @property-read AttendanceSession|null $existingSession
+ * @property-read bool $canManage
  * @property-read bool $canMark
+ * @property-read bool $canClear
+ * @property-read bool $canExport
  * @property-read array{holiday_name: string|null, non_working_reason: string|null} $dayBannerContext
  * @property-read string|null $nonWorkingReason
  * @property-read string|null $readOnlyNotice
- * @property-read string|null $savedBySummary
  * @property-read list<AttendanceStatus> $statusOptions
+ * @property-read list<HistoryEntry> $historyEntries
  */
 #[Title('Take attendance')]
 class Mark extends Component
 {
+    /** Browser event carrying the saved register, so the page resets its unsaved-change tracking. */
+    public const string REGISTER_LOADED_EVENT = 'attendance-register-loaded';
+
+    public const string CLEAR_MODAL = 'clear-attendance-register';
+
+    private const int HISTORY_LIMIT = 50;
+
     #[Locked]
     public string $sectionId = '';
 
@@ -53,18 +74,20 @@ class Mark extends Component
     public int $version = 0;
 
     /**
-     * Map of enrollment ULID => AttendanceStatus backing value (or empty string on unmarked read-only screens).
+     * Map of enrollment ULID => AttendanceStatus value, or an empty string on unmarked read-only screens.
      *
-     * @var array<string, string>
+     * Typed mixed because the client can send any shape. Read it through normalizedStatuses().
      */
-    public array $statuses = [];
+    public mixed $statuses = [];
 
     /**
-     * Map of enrollment ULID => optional remark string (max 100 chars).
+     * Map of enrollment ULID => optional remark (max 100 characters).
      *
-     * @var array<string, string>
+     * Typed mixed because the client can send any shape. Read it through normalizedRemarks().
      */
-    public array $remarks = [];
+    public mixed $remarks = [];
+
+    public bool $showHistory = false;
 
     private bool $existingSessionLoaded = false;
 
@@ -77,10 +100,6 @@ class Mark extends Component
     private bool $readOnlyNoticeLoaded = false;
 
     private ?string $resolvedReadOnlyNotice = null;
-
-    private bool $savedBySummaryLoaded = false;
-
-    private ?string $resolvedSavedBySummary = null;
 
     /**
      * Re-verify attendance viewing and section teacher assignment on every Livewire request.
@@ -103,118 +122,173 @@ class Mark extends Component
     }
 
     /**
-     * Validate route parameters, enforce register viewing access, and hydrate initial form state.
+     * Validate the route parameters and hydrate the register.
+     *
+     * The section is looked up within what the user may open, so another teacher's section is a 404 like a missing one.
      */
-    public function mount(Section $section, string $date): void
+    public function mount(string $section, string $date): void
     {
         $school = CurrentSchool::getOrFail();
-
-        if ($section->school_id !== $school->id) {
-            abort(404);
-        }
-
-        $parsedDate = CarbonImmutable::createFromFormat('!Y-m-d', $date);
-
-        if (! $parsedDate instanceof CarbonImmutable || $parsedDate->format('Y-m-d') !== $date) {
-            abort(404);
-        }
-
         $actor = auth()->user();
 
-        if (! $actor instanceof User || ! $actor->can('viewAny', AttendanceSession::class)) {
+        if (! $actor instanceof User) {
             abort(403);
         }
 
-        if (! $actor->can('manage', AttendanceSession::class) && $section->class_teacher_user_id !== $actor->id) {
-            abort(403);
+        if (! Str::isUlid($section) || ! IndianDate::parseDatabaseDate($date) instanceof CarbonImmutable) {
+            abort(404);
         }
 
-        $this->sectionId = $section->id;
+        $visibleSection = Section::query()
+            ->whereKey($section)
+            ->where('school_id', $school->id)
+            ->when(
+                ! $actor->can('manage', AttendanceSession::class),
+                static fn ($query) => $query->where('class_teacher_user_id', $actor->id),
+            )
+            ->first(['id', 'school_id']);
+
+        if (! $visibleSection instanceof Section) {
+            abort(404);
+        }
+
+        $this->sectionId = $visibleSection->id;
         $this->date = $date;
 
         $this->hydrateFromRegister($this->register);
     }
 
     /**
-     * Save or update the section's attendance register using TakeAttendance.
+     * Normalize client-sent statuses so a tampered payload cannot break rendering.
      */
-    public function save(TakeAttendance $takeAttendance): void
+    public function updatedStatuses(): void
     {
-        $actor = auth()->user();
+        $this->statuses = $this->normalizedStatuses();
+    }
 
-        if (! $actor instanceof User) {
-            abort(403);
-        }
+    /**
+     * Normalize client-sent remarks so a tampered payload cannot break rendering.
+     */
+    public function updatedRemarks(): void
+    {
+        $this->remarks = $this->normalizedRemarks();
+    }
 
-        $section = $this->section;
-        $targetDate = $this->targetDate;
-
-        // Pass null session so Gate evaluates existence directly; TakeAttendance re-authorizes against the locked row.
-        $this->authorize('mark', [AttendanceSession::class, $section, $targetDate]);
+    /**
+     * Save or update the register, optionally opening the next section that still needs its register.
+     */
+    public function save(TakeAttendance $takeAttendance, mixed $openNext = false): void
+    {
+        $actor = $this->actor();
 
         try {
+            // Pass no session so the Gate checks existence itself; TakeAttendance re-authorizes against the locked row.
+            $this->authorize('mark', [AttendanceSession::class, $this->section, $this->targetDate]);
+
             $takeAttendance->handle(
                 actor: $actor,
-                section: $section,
-                date: $targetDate,
-                statuses: $this->statuses,
+                section: $this->section,
+                date: $this->targetDate,
+                statuses: $this->normalizedStatuses(),
                 expectedVersion: $this->version,
-                remarks: $this->remarks,
+                remarks: $this->normalizedRemarks(),
             );
+        } catch (AuthorizationException) {
+            $this->showSavedRegister();
+            Flux::toast(variant: 'danger', text: __('You can no longer edit this register. Your changes were not saved.'));
+
+            return;
         } catch (ModelNotFoundException) {
             $this->clearComputedCaches();
             Flux::toast(variant: 'danger', text: __('This section or academic year no longer exists.'));
 
             return;
+        } catch (ValidationException $exception) {
+            $this->showValidationErrors($exception);
+
+            return;
         }
 
-        $this->resetValidation();
-        $this->clearComputedCaches();
+        $nextUrl = $openNext === true && $this->canManage ? $this->nextUnmarkedSectionUrl() : null;
 
-        // Hydrate via computed $this->register so the re-render reuses the same result without extra queries.
-        $this->hydrateFromRegister($this->register);
+        $this->showSavedRegister($nextUrl);
 
-        Flux::toast(
-            variant: 'success',
-            text: __('Attendance saved.'),
-        );
+        if ($openNext === true && $this->canManage && $nextUrl === null) {
+            Flux::toast(variant: 'success', text: __('Attendance saved. Every section with students is marked for this date.'));
+
+            return;
+        }
+
+        Flux::toast(variant: 'success', text: __('Attendance saved.'));
     }
 
     /**
-     * Reload the latest server register state (used after optimistic-lock version conflicts).
+     * Reload the latest saved register, discarding unsaved changes (used after version conflicts).
      */
     public function reloadRegister(): void
     {
-        $actor = auth()->user();
+        $this->showSavedRegister();
+    }
 
-        if (! $actor instanceof User || ! $actor->can('viewAny', AttendanceSession::class)) {
-            abort(403);
+    /**
+     * Delete the saved register for this date, for example one taken on the wrong day.
+     */
+    public function clearRegister(ClearAttendanceRegister $clearAttendanceRegister): void
+    {
+        $actor = $this->actor();
+
+        try {
+            $clearAttendanceRegister->handle($actor, $this->section, $this->targetDate, $this->version);
+        } catch (AuthorizationException) {
+            Flux::modal(self::CLEAR_MODAL)->close();
+            $this->showSavedRegister();
+            Flux::toast(variant: 'danger', text: __('You can no longer clear this register.'));
+
+            return;
+        } catch (ModelNotFoundException) {
+            Flux::modal(self::CLEAR_MODAL)->close();
+            $this->clearComputedCaches();
+            Flux::toast(variant: 'danger', text: __('This section or academic year no longer exists.'));
+
+            return;
+        } catch (ValidationException $exception) {
+            Flux::modal(self::CLEAR_MODAL)->close();
+            $this->showValidationErrors($exception);
+
+            return;
         }
 
-        if (! $actor->can('manage', AttendanceSession::class) && $this->section->class_teacher_user_id !== $actor->id) {
-            abort(403);
-        }
+        Flux::modal(self::CLEAR_MODAL)->close();
+        $this->showSavedRegister();
+        Flux::toast(variant: 'success', text: __('Register cleared.'));
+    }
 
-        $this->resetValidation();
-        $this->clearComputedCaches();
-
-        $this->hydrateFromRegister($this->register);
+    /**
+     * Open the register's change history.
+     */
+    public function openHistory(): void
+    {
+        $this->showHistory = true;
+        unset($this->historyEntries);
     }
 
     /**
      * Export the viewed month's register for this section as an XLSX spreadsheet.
      */
-    public function exportMonthlyRegister(ExportMonthlyRegister $exporter): StreamedResponse
+    public function exportMonthlyRegister(ExportMonthlyRegister $exporter): ?StreamedResponse
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
+        $actor = $this->actor();
 
         $this->authorize('export', [AttendanceSession::class, $this->section]);
 
-        return $exporter->toDownloadResponse($actor, $this->section, substr($this->date, 0, 7));
+        try {
+            return $exporter->toDownloadResponse($actor, $this->section, substr($this->date, 0, 7));
+        } catch (ValidationException $exception) {
+            $message = $exception->validator->errors()->first();
+            Flux::toast(variant: 'danger', text: $message !== '' ? $message : __('Unable to export the register.'));
+
+            return null;
+        }
     }
 
     /**
@@ -239,18 +313,27 @@ class Mark extends Component
     }
 
     /**
-     * Get the parsed start-of-day CarbonImmutable for the locked calendar date.
+     * Get the parsed start-of-day date for the locked calendar date.
      */
     #[Computed]
     public function targetDate(): CarbonImmutable
     {
-        $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $this->date);
+        $parsed = IndianDate::parseDatabaseDate($this->date);
 
         if (! $parsed instanceof CarbonImmutable) {
             abort(404);
         }
 
-        return $parsed->startOfDay();
+        return $parsed;
+    }
+
+    /**
+     * Get today's date in the school's timezone.
+     */
+    #[Computed]
+    public function todayStr(): string
+    {
+        return $this->school->today()->toDateString();
     }
 
     /**
@@ -263,13 +346,13 @@ class Mark extends Component
     }
 
     /**
-     * Get the already-saved attendance session, memoizing null safely across row loops.
+     * Get the saved session with who took and last edited it, memoizing null safely across row loops.
      */
     #[Computed]
     public function existingSession(): ?AttendanceSession
     {
         if (! $this->existingSessionLoaded) {
-            $this->resolvedExistingSession = $this->register->session?->loadMissing('updatedBy:id,name');
+            $this->resolvedExistingSession = $this->register->session?->loadMissing(['takenBy:id,name', 'updatedBy:id,name']);
             $this->existingSessionLoaded = true;
         }
 
@@ -277,7 +360,16 @@ class Mark extends Component
     }
 
     /**
-     * Determine whether the current user can create or update attendance on this section/date.
+     * Determine whether the user manages attendance for every section and date.
+     */
+    #[Computed]
+    public function canManage(): bool
+    {
+        return auth()->user()?->can('manage', AttendanceSession::class) ?? false;
+    }
+
+    /**
+     * Determine whether the current user can create or update attendance on this section and date.
      */
     #[Computed]
     public function canMark(): bool
@@ -288,6 +380,27 @@ class Mark extends Component
             $this->targetDate,
             $this->existingSession,
         ]) ?? false;
+    }
+
+    /**
+     * Determine whether the current user can delete the saved register.
+     */
+    #[Computed]
+    public function canClear(): bool
+    {
+        $session = $this->existingSession;
+
+        return $session instanceof AttendanceSession
+            && (auth()->user()?->can('clear', [AttendanceSession::class, $this->section, $session]) ?? false);
+    }
+
+    /**
+     * Determine whether the current user can export this section's monthly register.
+     */
+    #[Computed]
+    public function canExport(): bool
+    {
+        return auth()->user()?->can('export', [AttendanceSession::class, $this->section]) ?? false;
     }
 
     /**
@@ -358,34 +471,7 @@ class Mark extends Component
     }
 
     /**
-     * Format the "Saved by {name} at {time}" indicator when a session exists.
-     */
-    #[Computed]
-    public function savedBySummary(): ?string
-    {
-        if (! $this->savedBySummaryLoaded) {
-            $session = $this->existingSession;
-
-            if ($session instanceof AttendanceSession) {
-                $name = $session->updatedBy->name;
-                $time = ($session->updated_at ?? $session->taken_at)->format('g:i A');
-
-                $this->resolvedSavedBySummary = __('Saved by :name at :time', [
-                    'name' => $name,
-                    'time' => $time,
-                ]);
-            } else {
-                $this->resolvedSavedBySummary = null;
-            }
-
-            $this->savedBySummaryLoaded = true;
-        }
-
-        return $this->resolvedSavedBySummary;
-    }
-
-    /**
-     * Expose ordered status options for rendering large mobile toggle buttons.
+     * Expose ordered status options for the status controls.
      *
      * @return list<AttendanceStatus>
      */
@@ -396,11 +482,193 @@ class Mark extends Component
     }
 
     /**
+     * Load who took, edited, or cleared this register, newest first, once the history is opened.
+     *
+     * @return list<HistoryEntry>
+     */
+    #[Computed]
+    public function historyEntries(): array
+    {
+        if (! $this->showHistory) {
+            return [];
+        }
+
+        $activities = Activity::query()
+            ->where('school_id', $this->school->id)
+            ->where('log_name', 'attendance')
+            ->where('subject_type', (new AttendanceSession)->getMorphClass())
+            ->where('properties->section_id', $this->sectionId)
+            ->where('properties->date', $this->date)
+            ->latest()
+            ->orderByDesc('id')
+            ->limit(self::HISTORY_LIMIT)
+            ->get();
+
+        $causerNames = User::query()
+            ->whereIn('id', $activities->pluck('causer_id')->filter()->unique()->values())
+            ->pluck('name', 'id');
+
+        $studentNames = $this->register->rows->mapWithKeys(
+            static fn ($row): array => [$row->enrollmentId => $row->studentName],
+        );
+
+        $entries = [];
+
+        foreach ($activities as $activity) {
+            $properties = $activity->properties ?? collect();
+            $rawCounts = $properties->get('counts');
+            $rawChanges = $properties->get('changes');
+
+            $counts = [];
+
+            foreach (AttendanceStatus::cases() as $status) {
+                $value = is_array($rawCounts) ? ($rawCounts[$status->value] ?? 0) : 0;
+                $counts[$status->value] = is_numeric($value) ? (int) $value : 0;
+            }
+
+            $changes = [];
+
+            foreach (is_array($rawChanges) ? $rawChanges : [] as $enrollmentId => $change) {
+                if (! is_array($change)) {
+                    continue;
+                }
+
+                $statusChange = is_array($change['status'] ?? null) ? $change['status'] : null;
+                $remarkChange = is_array($change['remark'] ?? null) ? $change['remark'] : null;
+                $studentName = $studentNames->get((string) $enrollmentId);
+
+                $changes[] = [
+                    'student' => is_string($studentName) ? $studentName : __('A student no longer on this register'),
+                    'from' => AttendanceStatus::tryFrom(self::stringOrEmpty($statusChange[0] ?? null))?->label(),
+                    'to' => AttendanceStatus::tryFrom(self::stringOrEmpty($statusChange[1] ?? null))?->label(),
+                    'remark_from' => self::stringOrNull($remarkChange[0] ?? null),
+                    'remark_to' => self::stringOrNull($remarkChange[1] ?? null),
+                    'remark_changed' => $remarkChange !== null,
+                ];
+            }
+
+            [$label, $color] = match ($activity->event) {
+                'attendance_taken' => [__('Register taken'), 'emerald'],
+                'attendance_updated' => [__('Register edited'), 'sky'],
+                'attendance_cleared' => [__('Register cleared'), 'rose'],
+                default => [$activity->description, 'zinc'],
+            };
+
+            $causerName = $causerNames->get((string) $activity->causer_id);
+
+            $entries[] = [
+                'id' => $activity->id,
+                'event' => (string) $activity->event,
+                'label' => $label,
+                'color' => $color,
+                'causer' => is_string($causerName) ? $causerName : __('Former staff member'),
+                'time' => $activity->created_at?->format('d/m/Y, g:i A') ?? '',
+                'counts' => $counts,
+                'changes' => $changes,
+            ];
+        }
+
+        return $entries;
+    }
+
+    /**
      * Render the daily attendance marking screen.
      */
     public function render(): View
     {
         return view('livewire.attendance.mark');
+    }
+
+    /**
+     * Get the signed-in user or stop the request.
+     */
+    private function actor(): User
+    {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        return $actor;
+    }
+
+    /**
+     * Re-read the saved register and tell the page it is the new baseline for unsaved changes.
+     */
+    private function showSavedRegister(?string $nextUrl = null): void
+    {
+        $this->resetValidation();
+        $this->clearComputedCaches();
+        $this->hydrateFromRegister($this->register);
+
+        $this->dispatch(
+            self::REGISTER_LOADED_EVENT,
+            statuses: $this->statuses,
+            remarks: $this->remarks,
+            nextUrl: $nextUrl,
+        );
+    }
+
+    /**
+     * Show a save or clear validation failure. A version conflict also raises a toast, since the banner may be out of view.
+     */
+    private function showValidationErrors(ValidationException $exception): void
+    {
+        $this->setErrorBag($exception->validator->errors());
+        $this->clearComputedCaches();
+
+        $versionMessage = $exception->validator->errors()->first('version');
+
+        if ($versionMessage !== '') {
+            Flux::toast(variant: 'danger', text: $versionMessage);
+        }
+    }
+
+    /**
+     * Find the next section, in class order, that has students but no register on this date.
+     */
+    private function nextUnmarkedSectionUrl(): ?string
+    {
+        $academicYear = $this->section->academicYear;
+        $rows = app(AttendanceOverviewQuery::class)->sectionRows($this->school, $academicYear, $this->date);
+
+        $currentIndex = null;
+        $candidates = [];
+
+        foreach ($rows as $index => $row) {
+            if ($row['section']->id === $this->sectionId) {
+                $currentIndex = $index;
+
+                continue;
+            }
+
+            if (! $row['session'] instanceof AttendanceSession && $row['student_count'] > 0) {
+                $candidates[$index] = $row['section']->id;
+            }
+        }
+
+        if ($candidates === []) {
+            return null;
+        }
+
+        $nextSectionId = null;
+
+        foreach ($candidates as $index => $sectionId) {
+            if ($currentIndex === null || $index > $currentIndex) {
+                $nextSectionId = $sectionId;
+
+                break;
+            }
+        }
+
+        $nextSectionId ??= reset($candidates);
+
+        return route('attendance.mark', [
+            'school' => $this->school->id,
+            'section' => $nextSectionId,
+            'date' => $this->date,
+        ]);
     }
 
     /**
@@ -418,7 +686,7 @@ class Mark extends Component
             return __('This academic year is closed. Attendance records are read-only.');
         }
 
-        if ($this->date > $this->school->today()->toDateString()) {
+        if ($this->date > $this->todayStr) {
             return __('Attendance cannot be marked for a future date.');
         }
 
@@ -429,11 +697,15 @@ class Mark extends Component
             return __('This date falls outside the selected academic year.');
         }
 
-        return __('Read-only view. Only School Admins or Owners can edit past attendance.');
+        if (! $this->canManage && $this->date < $this->todayStr) {
+            return __('Read-only view. Only School Admins or Owners can edit past attendance.');
+        }
+
+        return __('Read-only view. You cannot edit this register.');
     }
 
     /**
-     * Hydrate statuses, remarks, and locked version from a resolved register.
+     * Hydrate statuses, remarks, and the locked version from a resolved register.
      */
     private function hydrateFromRegister(ResolvedRegister $register): void
     {
@@ -460,6 +732,56 @@ class Mark extends Component
     }
 
     /**
+     * Keep only string enrollment keys with string values.
+     *
+     * @return array<string, string>
+     */
+    private function normalizedStatuses(): array
+    {
+        return self::stringMap($this->statuses);
+    }
+
+    /**
+     * Keep only string enrollment keys with string values.
+     *
+     * @return array<string, string>
+     */
+    private function normalizedRemarks(): array
+    {
+        return self::stringMap($this->remarks);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function stringMap(mixed $value): array
+    {
+        if (! is_array($value)) {
+            return [];
+        }
+
+        $map = [];
+
+        foreach ($value as $key => $item) {
+            if (is_string($key) && is_string($item)) {
+                $map[$key] = $item;
+            }
+        }
+
+        return $map;
+    }
+
+    private static function stringOrEmpty(mixed $value): string
+    {
+        return is_string($value) ? $value : '';
+    }
+
+    private static function stringOrNull(mixed $value): ?string
+    {
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
      * Forget cached computed state before hydrating fresh register data.
      */
     private function clearComputedCaches(): void
@@ -470,17 +792,16 @@ class Mark extends Component
         $this->resolvedNonWorkingReason = null;
         $this->readOnlyNoticeLoaded = false;
         $this->resolvedReadOnlyNotice = null;
-        $this->savedBySummaryLoaded = false;
-        $this->resolvedSavedBySummary = null;
 
         unset(
             $this->register,
             $this->existingSession,
             $this->canMark,
+            $this->canClear,
             $this->dayBannerContext,
             $this->nonWorkingReason,
             $this->readOnlyNotice,
-            $this->savedBySummary,
+            $this->historyEntries,
         );
     }
 }

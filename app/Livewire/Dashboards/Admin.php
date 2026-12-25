@@ -2,7 +2,7 @@
 
 namespace App\Livewire\Dashboards;
 
-use App\Enums\AttendanceStatus;
+use App\Enums\AttendanceRegisterFilter;
 use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Livewire\Dashboards\Concerns\AuthorizesDashboardRole;
@@ -10,13 +10,13 @@ use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Enrollment;
 use App\Models\FeeCharge;
-use App\Models\Holiday;
 use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Models\Student;
 use App\Models\Subject;
 use App\Models\User;
+use App\Queries\AttendanceOverviewQuery;
 use App\Support\IndianDate;
 use App\Tenant\CurrentSchool;
 use Illuminate\Contracts\View\View;
@@ -31,6 +31,8 @@ use Livewire\Component;
  * Only an Owner or Admin gets past boot(), so nothing below checks the role again. The tiles
  * still check their own permissions, so a tile hides itself if a role ever loses one.
  *
+ * @phpstan-import-type DaySummary from AttendanceOverviewQuery
+ *
  * @property-read School $school
  * @property-read AcademicYear|null $currentAcademicYear
  * @property-read int|null $trialDaysRemaining
@@ -38,7 +40,7 @@ use Livewire\Component;
  * @property-read array{active_classes: int, current_year_sections: int, active_subjects: int, current_year_students: int} $setupStats
  * @property-read bool $canViewAttendanceTiles
  * @property-read bool $canViewFeeTiles
- * @property-read array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string} $attendanceOverview
+ * @property-read array{summary: DaySummary, expected_sections: int, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string}|null $attendanceOverview
  * @property-read array{today_paise: int, today_count: int, month_paise: int, month_count: int, outstanding_paise: int, overdue_installments_count: int, day_book_url: string, month_book_url: string, defaulters_url: string} $feeOverview
  */
 class Admin extends Component
@@ -128,8 +130,6 @@ class Admin extends Component
     /**
      * Load the school's setup summary counts in O(1) scoped queries.
      *
-     * Not limited by canViewSetupCounts, because the attendance tiles also use the section count.
-     *
      * @return array{active_classes: int, current_year_sections: int, active_subjects: int, current_year_students: int}
      */
     #[Computed]
@@ -177,70 +177,34 @@ class Admin extends Component
     }
 
     /**
-     * Load school-wide attendance summary and holiday/weekly-off status for today.
+     * Total today's registers across the school, with the holiday or weekly off that means no attendance today.
      *
-     * @return array{today_str: string, total_sections: int, marked_sections: int, unmarked_sections: int, percentage: float|null, is_weekly_off: bool, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string}
+     * Null when no academic year covers today. Sections with no students and no register are left out of the expected count.
+     *
+     * @return array{summary: DaySummary, expected_sections: int, holiday_name: string|null, non_working_label: string|null, all_url: string, unmarked_url: string}|null
      */
     #[Computed]
-    public function attendanceOverview(): array
+    public function attendanceOverview(): ?array
     {
         $school = $this->school;
-        $today = $school->today();
-        $todayStr = $today->toDateString();
-        $isWeeklyOff = $school->isWeeklyOff($today);
-        $totalSections = $this->setupStats['current_year_sections'];
-        $currentAcademicYear = $this->currentAcademicYear;
+        $todayStr = $school->today()->toDateString();
+        $query = app(AttendanceOverviewQuery::class);
+        $dayContext = $query->dayContext($school, $todayStr);
+        $academicYear = $dayContext['academic_year'];
 
-        $allUrl = route('attendance.index', ['school' => $school->id]);
-        $unmarkedUrl = route('attendance.index', ['school' => $school->id, 'onlyUnmarked' => 1]);
-
-        if (! $this->canViewAttendanceTiles || ! $currentAcademicYear instanceof AcademicYear) {
-            return [
-                'today_str' => $todayStr,
-                'total_sections' => $totalSections,
-                'marked_sections' => 0,
-                'unmarked_sections' => $totalSections,
-                'percentage' => null,
-                'is_weekly_off' => $isWeeklyOff,
-                'holiday_name' => null,
-                'non_working_label' => $isWeeklyOff ? $today->format('l') : null,
-                'all_url' => $allUrl,
-                'unmarked_url' => $unmarkedUrl,
-            ];
+        if (! $this->canViewAttendanceTiles || ! $academicYear instanceof AcademicYear) {
+            return null;
         }
 
-        $rawHoliday = Holiday::query()
-            ->coveringDate($todayStr)
-            ->value('name');
-
-        $holidayName = is_string($rawHoliday) && $rawHoliday !== '' ? $rawHoliday : null;
-        $nonWorkingLabel = $holidayName ?? ($isWeeklyOff ? $today->format('l') : null);
-
-        $aggregate = DB::table('attendance_sessions')
-            ->where('school_id', $school->id)
-            ->where('academic_year_id', $currentAcademicYear->id)
-            ->where('date', $todayStr)
-            ->selectRaw('COUNT(*) as marked_sections, COALESCE(SUM(present_count), 0) as present_sum, COALESCE(SUM(absent_count), 0) as absent_sum, COALESCE(SUM(late_count), 0) as late_sum, COALESCE(SUM(half_day_count), 0) as half_day_sum, COALESCE(SUM(leave_count), 0) as leave_sum')
-            ->first();
-
-        $markedSections = $aggregate !== null && is_numeric($aggregate->marked_sections) ? (int) $aggregate->marked_sections : 0;
-        $present = $aggregate !== null && is_numeric($aggregate->present_sum) ? (int) $aggregate->present_sum : 0;
-        $absent = $aggregate !== null && is_numeric($aggregate->absent_sum) ? (int) $aggregate->absent_sum : 0;
-        $late = $aggregate !== null && is_numeric($aggregate->late_sum) ? (int) $aggregate->late_sum : 0;
-        $halfDay = $aggregate !== null && is_numeric($aggregate->half_day_sum) ? (int) $aggregate->half_day_sum : 0;
-        $leave = $aggregate !== null && is_numeric($aggregate->leave_sum) ? (int) $aggregate->leave_sum : 0;
+        $summary = $query->summarize($query->sectionRows($school, $academicYear, $todayStr));
 
         return [
-            'today_str' => $todayStr,
-            'total_sections' => $totalSections,
-            'marked_sections' => $markedSections,
-            'unmarked_sections' => max(0, $totalSections - $markedSections),
-            'percentage' => AttendanceStatus::weightedPercentage($present, $absent, $late, $halfDay, $leave),
-            'is_weekly_off' => $isWeeklyOff,
-            'holiday_name' => $holidayName,
-            'non_working_label' => $nonWorkingLabel,
-            'all_url' => $allUrl,
-            'unmarked_url' => $unmarkedUrl,
+            'summary' => $summary,
+            'expected_sections' => $summary['total_sections'] - $summary['empty_sections'],
+            'holiday_name' => $dayContext['holiday_name'],
+            'non_working_label' => $dayContext['non_working_label'],
+            'all_url' => route('attendance.index', ['school' => $school->id]),
+            'unmarked_url' => route('attendance.index', ['school' => $school->id, 'status' => AttendanceRegisterFilter::NotMarked->value]),
         ];
     }
 

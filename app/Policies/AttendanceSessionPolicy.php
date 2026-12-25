@@ -43,6 +43,15 @@ class AttendanceSessionPolicy
     }
 
     /**
+     * Determine whether the user may mark attendance for at least their own sections.
+     */
+    public function markAny(User $user): bool
+    {
+        return $this->canForCurrentSchool($user, SchoolPermission::AttendanceManage)
+            || $this->canForCurrentSchool($user, SchoolPermission::AttendanceMark);
+    }
+
+    /**
      * Determine whether the user can mark or edit attendance for a section on the given date.
      *
      * Weekly off days and holidays block creating new sessions; existing sessions remain editable by Owner/Admin.
@@ -130,6 +139,42 @@ class AttendanceSessionPolicy
 
         return $section->class_teacher_user_id === $user->id
             && $targetDateStr === $todayStr;
+    }
+
+    /**
+     * Determine whether the user can delete a section's saved register, for example one taken on the wrong date.
+     */
+    public function clear(User $user, Section $section, AttendanceSession $session): bool
+    {
+        $school = CurrentSchool::get();
+
+        if (
+            ! $school instanceof School
+            || $section->school_id !== $school->id
+            || $session->school_id !== $school->id
+            || $session->section_id !== $section->id
+        ) {
+            return false;
+        }
+
+        if (! $this->canForSchoolRecord($user, SchoolPermission::AttendanceManage, $section->school_id)) {
+            return false;
+        }
+
+        $hasActiveMembership = $user->memberships()
+            ->where('school_id', $section->school_id)
+            ->active()
+            ->exists();
+
+        if (! $hasActiveMembership) {
+            return false;
+        }
+
+        $academicYear = $section->relationLoaded('academicYear')
+            ? $section->academicYear
+            : $section->academicYear()->first();
+
+        return $academicYear instanceof AcademicYear && ! $academicYear->isClosed();
     }
 
     /**

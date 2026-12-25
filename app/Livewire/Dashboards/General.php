@@ -2,7 +2,6 @@
 
 namespace App\Livewire\Dashboards;
 
-use App\Enums\AttendanceStatus;
 use App\Models\AcademicYear;
 use App\Models\AttendanceSession;
 use App\Models\Enrollment;
@@ -13,6 +12,7 @@ use App\Models\Section;
 use App\Models\Student;
 use App\Models\Subject;
 use App\Models\User;
+use App\Queries\AttendanceOverviewQuery;
 use App\Tenant\CurrentSchool;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Collection;
@@ -241,44 +241,26 @@ class General extends Component
 
         $school = $this->school;
         $todayStr = $school->today()->toDateString();
+        $teacherId = auth()->id();
 
-        $sections = Section::query()
-            ->join('classes', 'classes.id', '=', 'sections.class_id')
-            ->where('sections.academic_year_id', $currentAcademicYear->id)
-            ->where('sections.class_teacher_user_id', auth()->id())
-            ->select('sections.*')
-            ->with([
-                'schoolClass:id,name,sort_order',
-                'attendanceSessions' => static function ($query) use ($todayStr): void {
-                    $query->where('date', $todayStr);
-                },
-            ])
-            ->orderBy('classes.sort_order')
-            ->orderBy('classes.name')
-            ->orderBy('sections.name')
-            ->get();
+        $sectionRows = app(AttendanceOverviewQuery::class)->sectionRows(
+            $school,
+            $currentAcademicYear,
+            $todayStr,
+            is_string($teacherId) ? $teacherId : '',
+        );
 
         /** @var list<array{section: Section, label: string, session: AttendanceSession|null, percentage: float|null, mark_url: string}> $rows */
         $rows = [];
 
-        foreach ($sections as $section) {
-            /** @var AttendanceSession|null $session */
-            $session = $section->attendanceSessions->first();
-            $percentage = $session instanceof AttendanceSession
-                ? AttendanceStatus::weightedPercentage(
-                    $session->present_count,
-                    $session->absent_count,
-                    $session->late_count,
-                    $session->half_day_count,
-                    $session->leave_count,
-                )
-                : null;
+        foreach ($sectionRows as $sectionRow) {
+            $section = $sectionRow['section'];
 
             $rows[] = [
                 'section' => $section,
                 'label' => $section->schoolClass->name.' – '.$section->name,
-                'session' => $session,
-                'percentage' => $percentage,
+                'session' => $sectionRow['session'],
+                'percentage' => $sectionRow['percentage'],
                 'mark_url' => route('attendance.mark', [
                     'school' => $school->id,
                     'section' => $section->id,
