@@ -26,6 +26,9 @@ enum SchoolPermission: string
     case FeesCollect = 'fees.collect';
     case FeesManage = 'fees.manage';
     case FeesCancel = 'fees.cancel';
+    case ExamsView = 'exams.view';
+    case ExamsManage = 'exams.manage';
+    case ExamsEnterMarks = 'exams.enter_marks';
 
     /**
      * Get the human-readable module label that owns this permission.
@@ -55,6 +58,9 @@ enum SchoolPermission: string
             self::FeesCollect,
             self::FeesManage,
             self::FeesCancel => __('Fees'),
+            self::ExamsView,
+            self::ExamsManage,
+            self::ExamsEnterMarks => __('Exams'),
         };
     }
 }

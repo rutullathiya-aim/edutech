@@ -1598,6 +1598,7 @@ it('isolates visible AcademicsTabs per school for the same user and avoids dupli
         AcademicsTab::Classes,
         AcademicsTab::Sections,
         AcademicsTab::Subjects,
+        AcademicsTab::SubjectTeachers,
         AcademicsTab::Holidays,
         AcademicsTab::Settings,
     ]);

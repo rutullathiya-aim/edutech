@@ -52,13 +52,24 @@ class Section extends Model
     /**
      * Relations whose tables reference a section; linked records lock class and section name and block deletion.
      *
-     * A schema test fails when a table gains a section_id column without being listed here.
+     * A schema test fails when a table gains a section_id column without being listed here or in DEPENDENT_RELATIONS.
      *
      * @var list<string>
      */
     public const array LINKED_RELATIONS = [
         'enrollments',
         'attendanceSessions',
+    ];
+
+    /**
+     * Relations whose rows only describe the section, such as who teaches each subject, and are deleted along with it.
+     *
+     * They neither lock the section's class and name nor block deleting the section.
+     *
+     * @var list<string>
+     */
+    public const array DEPENDENT_RELATIONS = [
+        'teachingAssignments',
     ];
 
     /**
@@ -204,6 +215,16 @@ class Section extends Model
     public function attendanceSessions(): HasMany
     {
         return $this->hasMany(AttendanceSession::class);
+    }
+
+    /**
+     * Get who teaches each subject to this section.
+     *
+     * @return HasMany<TeachingAssignment, $this>
+     */
+    public function teachingAssignments(): HasMany
+    {
+        return $this->hasMany(TeachingAssignment::class);
     }
 
     /**

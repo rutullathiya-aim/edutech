@@ -161,7 +161,7 @@ test('permission seeder creates all setup permissions idempotently', function ()
     $this->seed(PermissionSeeder::class);
 
     expect(Role::count())->toBe(6)
-        ->and(Permission::count())->toBe(22)
+        ->and(Permission::count())->toBe(25)
         ->and(Permission::pluck('name')->sort()->values()->all())->toBe([
             'academic_years.manage',
             'academic_years.view',
@@ -171,6 +171,9 @@ test('permission seeder creates all setup permissions idempotently', function ()
             'attendance.view',
             'classes.manage',
             'classes.view',
+            'exams.enter_marks',
+            'exams.manage',
+            'exams.view',
             'fees.cancel',
             'fees.collect',
             'fees.manage',
@@ -236,6 +239,9 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::FeesCollect,
             SchoolPermission::FeesManage,
             SchoolPermission::FeesCancel,
+            SchoolPermission::ExamsView,
+            SchoolPermission::ExamsManage,
+            SchoolPermission::ExamsEnterMarks,
         ],
         [],
     ],
@@ -264,6 +270,9 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::FeesCollect,
             SchoolPermission::FeesManage,
             SchoolPermission::FeesCancel,
+            SchoolPermission::ExamsView,
+            SchoolPermission::ExamsManage,
+            SchoolPermission::ExamsEnterMarks,
         ],
         [],
     ],
@@ -294,6 +303,9 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::AttendanceManage,
             SchoolPermission::FeesManage,
             SchoolPermission::FeesCancel,
+            SchoolPermission::ExamsView,
+            SchoolPermission::ExamsManage,
+            SchoolPermission::ExamsEnterMarks,
         ],
     ],
     'Teacher' => [
@@ -307,6 +319,7 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::StudentsView,
             SchoolPermission::AttendanceView,
             SchoolPermission::AttendanceMark,
+            SchoolPermission::ExamsEnterMarks,
         ],
         [
             SchoolPermission::AcademicYearsManage,
@@ -323,6 +336,8 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::FeesCollect,
             SchoolPermission::FeesManage,
             SchoolPermission::FeesCancel,
+            SchoolPermission::ExamsView,
+            SchoolPermission::ExamsManage,
         ],
     ],
     'Parent' => [
@@ -351,6 +366,9 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::FeesCollect,
             SchoolPermission::FeesManage,
             SchoolPermission::FeesCancel,
+            SchoolPermission::ExamsView,
+            SchoolPermission::ExamsManage,
+            SchoolPermission::ExamsEnterMarks,
         ],
     ],
     'Student' => [
@@ -379,6 +397,9 @@ test('permission seeder assigns the expected permissions to each school role', f
             SchoolPermission::FeesCollect,
             SchoolPermission::FeesManage,
             SchoolPermission::FeesCancel,
+            SchoolPermission::ExamsView,
+            SchoolPermission::ExamsManage,
+            SchoolPermission::ExamsEnterMarks,
         ],
     ],
 ]);

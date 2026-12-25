@@ -8,6 +8,7 @@ use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\Section;
 use App\Models\Subject;
+use App\Models\TeachingAssignment;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 
@@ -17,6 +18,7 @@ enum AcademicsTab: string
     case Classes = 'classes';
     case Sections = 'sections';
     case Subjects = 'subjects';
+    case SubjectTeachers = 'subject-teachers';
     case Holidays = 'holidays';
     case Settings = 'settings';
 
@@ -103,6 +105,7 @@ enum AcademicsTab: string
             self::Classes => SchoolClass::class,
             self::Sections => Section::class,
             self::Subjects => Subject::class,
+            self::SubjectTeachers => TeachingAssignment::class,
             self::Holidays => Holiday::class,
             self::Settings => School::class,
         };
@@ -118,6 +121,7 @@ enum AcademicsTab: string
             self::Classes => __('Classes'),
             self::Sections => __('Sections'),
             self::Subjects => __('Subjects'),
+            self::SubjectTeachers => __('Subject teachers'),
             self::Holidays => __('Holidays'),
             self::Settings => __('Settings'),
         };
@@ -133,6 +137,7 @@ enum AcademicsTab: string
             self::Classes => 'academic-cap',
             self::Sections => 'squares-2x2',
             self::Subjects => 'book-open',
+            self::SubjectTeachers => 'user-group',
             self::Holidays => 'calendar',
             self::Settings => 'cog-6-tooth',
         };

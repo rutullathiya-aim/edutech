@@ -11,6 +11,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\ConcurrencyErrorDetector;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
@@ -191,6 +192,45 @@ trait InteractsWithTenantActions
         return [
             'actor' => $actorMembership,
             'target' => $targetMembership instanceof Membership ? $targetMembership : null,
+        ];
+    }
+
+    /**
+     * Lock the actor's membership and several target users' memberships together in deterministic `id ASC` order.
+     *
+     * Use this instead of lockActorAndTargetMemberships() when one write touches many staff members at once.
+     *
+     * @param  list<string>  $targetUserIds
+     * @return array{actor: Membership, targets: SupportCollection<string, Membership>} Targets keyed by user ID; users without a membership are left out.
+     *
+     * @throws AuthorizationException
+     */
+    protected function lockActorAndManyTargetMemberships(User $actor, string $schoolId, array $targetUserIds): array
+    {
+        $lockedMemberships = Membership::query()
+            ->where('school_id', $schoolId)
+            ->whereIn('user_id', array_values(array_unique([$actor->id, ...$targetUserIds])))
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $actorMembership = $lockedMemberships->firstWhere('user_id', $actor->id);
+
+        if (! $actorMembership instanceof Membership || ! $actorMembership->isActive()) {
+            throw new AuthorizationException(__('Your school membership is not active.'));
+        }
+
+        TenantPermissions::clearCachedRelations([$actor]);
+
+        /** @var SupportCollection<string, Membership> $targets */
+        $targets = $lockedMemberships
+            ->filter(static fn (Membership $membership): bool => in_array($membership->user_id, $targetUserIds, true))
+            ->keyBy('user_id')
+            ->toBase();
+
+        return [
+            'actor' => $actorMembership,
+            'targets' => $targets,
         ];
     }
 

@@ -4,7 +4,6 @@ namespace App\Livewire\Academics;
 
 use App\Actions\Sections\CreateSection;
 use App\Actions\Sections\UpdateSection;
-use App\Enums\SchoolRole;
 use App\Livewire\Forms\SectionForm;
 use App\Models\AcademicYear;
 use App\Models\Membership;
@@ -12,7 +11,7 @@ use App\Models\SchoolClass;
 use App\Models\Scopes\SchoolScope;
 use App\Models\Section;
 use App\Models\User;
-use App\Support\TenantPermissions;
+use App\Queries\TeacherCandidatesQuery;
 use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -243,33 +242,7 @@ class SectionFormModal extends Component
             return new Collection;
         }
 
-        $schoolId = CurrentSchool::idOrFail();
-        $guardName = (string) config('auth.defaults.guard', 'web');
-
-        return TenantPermissions::runForTeamId($schoolId, static fn (): Collection => Membership::query()
-            ->where('school_id', $schoolId)
-            ->effectivelyActiveStaff()
-            ->withSchoolRole(SchoolRole::staffCases(), $schoolId)
-            ->with([
-                'user:id,name',
-                'user.roles' => static function ($query) use ($schoolId, $guardName): void {
-                    $query->where('roles.guard_name', $guardName)
-                        ->wherePivot('school_id', $schoolId)
-                        ->where(static function ($roleScope) use ($schoolId): void {
-                            $roleScope->whereNull('roles.school_id')
-                                ->orWhere('roles.school_id', $schoolId);
-                        });
-                },
-                'staffProfile:id,school_id,membership_id,status',
-            ])
-            ->get()
-            ->sortBy(static function (Membership $membership): string {
-                $priority = $membership->staffRole() === SchoolRole::Teacher ? '0' : '1';
-                $name = strtolower($membership->user->name ?? '');
-
-                return "{$priority}|{$name}";
-            })
-            ->values());
+        return app(TeacherCandidatesQuery::class)->forSchool(CurrentSchool::idOrFail());
     }
 
     /**
@@ -297,15 +270,7 @@ class SectionFormModal extends Component
     #[Computed]
     public function activeClassTeacherRoleLabels(): array
     {
-        return TenantPermissions::runForTeamId(CurrentSchool::idOrFail(), function (): array {
-            $labels = [];
-
-            foreach ($this->activeClassTeacherCandidates as $candidate) {
-                $labels[$candidate->user_id] = $candidate->staffRole()?->label();
-            }
-
-            return $labels;
-        });
+        return app(TeacherCandidatesQuery::class)->roleLabels($this->activeClassTeacherCandidates, CurrentSchool::idOrFail());
     }
 
     /**

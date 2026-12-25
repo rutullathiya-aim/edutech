@@ -10,6 +10,10 @@ use App\Livewire\Attendance\Index as AttendanceIndex;
 use App\Livewire\Attendance\Mark as AttendanceMark;
 use App\Livewire\Dashboard;
 use App\Livewire\Dashboards\Guardian as GuardianDashboard;
+use App\Livewire\Exams\Index as ExamsIndex;
+use App\Livewire\Exams\Marks as ExamsMarks;
+use App\Livewire\Exams\Results as ExamsResults;
+use App\Livewire\Exams\Show as ExamsShow;
 use App\Livewire\Fees\Collect as FeesCollect;
 use App\Livewire\Fees\Reports as FeesReports;
 use App\Livewire\Fees\Setup\Index as FeesSetup;
@@ -24,6 +28,7 @@ use App\Livewire\Students\Import as StudentsImport;
 use App\Livewire\Students\Index as StudentsIndex;
 use App\Livewire\Students\Show\Index as StudentsShow;
 use App\Models\AttendanceSession;
+use App\Models\Exam;
 use App\Models\FeeHead;
 use App\Models\FeeReceipt;
 use App\Models\Membership;
@@ -99,6 +104,25 @@ Route::domain(config('app.app_domain'))->group(function (): void {
                 ->where('date', '\d{4}-\d{2}-\d{2}')
                 ->can('viewAny', AttendanceSession::class)
                 ->name('attendance.mark');
+
+            Route::livewire('exams', ExamsIndex::class)
+                ->can('viewAny', Exam::class)
+                ->name('exams.index');
+
+            Route::livewire('exams/{exam}', ExamsShow::class)
+                ->whereUlid('exam')
+                ->can('viewSetup', Exam::class)
+                ->name('exams.show');
+
+            Route::livewire('exams/{exam}/marks/{section}/{paper}', ExamsMarks::class)
+                ->whereUlid(['exam', 'section', 'paper'])
+                ->can('viewAny', Exam::class)
+                ->name('exams.marks');
+
+            Route::livewire('exams/{exam}/results/{section}', ExamsResults::class)
+                ->whereUlid(['exam', 'section'])
+                ->can('viewAny', Exam::class)
+                ->name('exams.results');
 
             Route::livewire('fees/collect', FeesCollect::class)
                 ->can('create', FeeReceipt::class)

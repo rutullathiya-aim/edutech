@@ -2,6 +2,7 @@
 
 namespace App\Actions\Schools;
 
+use App\Actions\GradeScales\AddStandardGradeScale;
 use App\Concerns\PasswordValidationRules;
 use App\Concerns\ProfileValidationRules;
 use App\Concerns\SchoolValidationRules;
@@ -43,8 +44,10 @@ class RegisterSchool
      */
     private const int TRANSACTION_ATTEMPTS = 3;
 
+    public function __construct(private AddStandardGradeScale $addStandardGradeScale) {}
+
     /**
-     * Validate, normalize, and register a new school, owner user, active membership, Owner role, and audit entry.
+     * Validate, normalize, and register a new school, owner user, active membership, Owner role, standard grade scale, and audit entry.
      *
      * @param  RegistrationInput  $input
      * @param  string|null  $ipAddress  The IP the terms were accepted from, kept as proof of consent.
@@ -97,6 +100,8 @@ class RegisterSchool
                 },
                 alwaysClearRelations: true,
             );
+
+            $this->addStandardGradeScale->forNewSchool($school, $user);
 
             activity('school')
                 ->causedBy($user)

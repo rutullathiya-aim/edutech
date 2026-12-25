@@ -65,6 +65,8 @@ class AcademicYear extends Model
         'feeCharges' => ['due_date'],
         'feeReceipts' => ['paid_on'],
         'receiptSequences' => [],
+        'exams' => [],
+        'examPapers' => ['exam_date'],
     ];
 
     /**
@@ -246,6 +248,26 @@ class AcademicYear extends Model
     public function receiptSequences(): HasMany
     {
         return $this->hasMany(ReceiptSequence::class);
+    }
+
+    /**
+     * Get all exams held in this academic year.
+     *
+     * @return HasMany<Exam, $this>
+     */
+    public function exams(): HasMany
+    {
+        return $this->hasMany(Exam::class);
+    }
+
+    /**
+     * Get all exam papers scheduled in this academic year.
+     *
+     * @return HasMany<ExamPaper, $this>
+     */
+    public function examPapers(): HasMany
+    {
+        return $this->hasMany(ExamPaper::class);
     }
 
     /**

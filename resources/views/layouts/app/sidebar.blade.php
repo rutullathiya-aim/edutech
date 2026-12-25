@@ -64,6 +64,17 @@
                     </flux:sidebar.item>
                 @endcan
 
+                @can('viewAny', \App\Models\Exam::class)
+                    <flux:sidebar.item
+                        icon="document-text"
+                        :href="route('exams.index', ['school' => \App\Tenant\CurrentSchool::idOrFail()])"
+                        :current="request()->routeIs('exams.*')"
+                        wire:navigate
+                        data-test="sidebar-exams">
+                        {{ __('Exams') }}
+                    </flux:sidebar.item>
+                @endcan
+
                 @can('create', \App\Models\FeeReceipt::class)
                     <flux:sidebar.item
                         icon="currency-rupee"

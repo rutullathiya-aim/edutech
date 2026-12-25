@@ -4,6 +4,9 @@ namespace Tests;
 
 use App\Tenant\CurrentSchool;
 use Database\Factories\AcademicYearFactory;
+use Database\Factories\ExamFactory;
+use Database\Factories\ExamPaperComponentFactory;
+use Database\Factories\GradeScaleFactory;
 use Database\Factories\SchoolClassFactory;
 use Database\Factories\SectionFactory;
 use Database\Factories\SubjectFactory;
@@ -22,6 +25,9 @@ abstract class TestCase extends BaseTestCase
         SchoolClassFactory::resetSequence();
         SectionFactory::resetSequence();
         SubjectFactory::resetSequence();
+        ExamFactory::resetSequence();
+        ExamPaperComponentFactory::resetSequence();
+        GradeScaleFactory::resetSequence();
     }
 
     protected function tearDown(): void

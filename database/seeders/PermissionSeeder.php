@@ -73,6 +73,7 @@ class PermissionSeeder extends Seeder
                 ...$viewOnly,
                 SchoolPermission::AttendanceView,
                 SchoolPermission::AttendanceMark,
+                SchoolPermission::ExamsEnterMarks,
             ],
             SchoolRole::Parent->value => [],
             SchoolRole::Student->value => [],

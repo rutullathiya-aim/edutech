@@ -32,6 +32,8 @@
         <livewire:academics.sections :key="'academics-tab-panel-sections'" />
     @elseif ($activeTab === \App\Enums\AcademicsTab::Subjects->value)
         <livewire:academics.subjects :key="'academics-tab-panel-subjects'" />
+    @elseif ($activeTab === \App\Enums\AcademicsTab::SubjectTeachers->value)
+        <livewire:academics.subject-teachers :key="'academics-tab-panel-subject-teachers'" />
     @elseif ($activeTab === \App\Enums\AcademicsTab::Holidays->value)
         <livewire:academics.holidays :key="'academics-tab-panel-holidays'" />
     @elseif ($activeTab === \App\Enums\AcademicsTab::Settings->value)

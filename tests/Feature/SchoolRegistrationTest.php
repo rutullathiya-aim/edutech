@@ -8,6 +8,7 @@ use App\Enums\SchoolRole;
 use App\Enums\SchoolStatus;
 use App\Livewire\Schools\Register;
 use App\Models\Activity;
+use App\Models\GradeScale;
 use App\Models\Membership;
 use App\Models\School;
 use App\Models\User;
@@ -101,7 +102,7 @@ it('redirects authenticated users away from school registration to /schools', fu
         ->assertRedirect(route('schools.index'));
 });
 
-it('registers a school, owner, membership, Owner role, audit log, and queues verification email', function () {
+it('registers a school, owner, membership, Owner role, CBSE grade scale, audit log, and queues verification email', function () {
     $this->seed(RoleSeeder::class);
     Notification::fake();
 
@@ -158,6 +159,17 @@ it('registers a school, owner, membership, Owner role, audit log, and queues ver
         ->and($activity->properties?->get('terms_accepted_ip'))->toBe('127.0.0.1')
         ->and($activity->properties?->get('terms_accepted_user_agent'))->toBeString()->not->toBeEmpty()
         ->and(json_encode($activity->toArray()))->not->toContain('SecurePass#2026');
+
+    $standardScale = GradeScale::query()
+        ->withoutGlobalScopes()
+        ->where('school_id', $school->id)
+        ->with(['bands' => fn ($query) => $query->withoutGlobalScopes()])
+        ->sole();
+
+    expect($standardScale->name)->toBe(GradeScale::STANDARD_NAME)
+        ->and($standardScale->is_default)->toBeTrue()
+        ->and($standardScale->bands->map(fn ($band) => ['grade' => $band->grade, 'min_percent' => $band->min_percent])->all())
+        ->toBe(GradeScale::STANDARD_BANDS);
 
     $this->assertAuthenticatedAs($user);
     Notification::assertSentTo($user, VerifyEmailNotification::class);
