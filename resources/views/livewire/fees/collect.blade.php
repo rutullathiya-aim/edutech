@@ -58,20 +58,18 @@
 
     <div class="grid gap-6 lg:grid-cols-12">
         <flux:card class="space-y-4 p-5 lg:col-span-4">
-            <flux:field>
-                <flux:label>{{ __('Find student') }}</flux:label>
-                <div x-ref="studentSearchInput">
-                    <flux:input
-                        type="search"
-                        wire:model.live.debounce.200ms="search"
-                        wire:keydown.enter.prevent="selectFirstSearchResult"
-                        autofocus
-                        :placeholder="__('Name or admission no...')"
-                        data-test="collect-student-search"
-                    />
-                </div>
-                <flux:error name="search" />
-            </flux:field>
+            <div x-ref="studentSearchInput">
+                <flux:input
+                    type="search"
+                    wire:model.live.debounce.200ms="search"
+                    wire:keydown.enter.prevent="selectFirstSearchResult"
+                    :label="__('Find student')"
+                    autofocus
+                    maxlength="100"
+                    :placeholder="__('Name or admission no...')"
+                    data-test="collect-student-search"
+                />
+            </div>
 
             <div class="divide-y divide-zinc-200 dark:divide-zinc-700" data-test="collect-search-results">
                 @forelse ($this->searchEnrollments as $candidate)
@@ -97,7 +95,7 @@
                             <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
                                 <span>{{ $candidate->academicYear->name }}</span>
                                 @if (! $candidate->academicYear->is_current && $balance > 0)
-                                    <flux:badge size="sm" color="amber">{{ __('Arrears') }}</flux:badge>
+                                    <flux:badge size="sm" color="amber" icon="exclamation-triangle">{{ __('Arrears') }}</flux:badge>
                                 @endif
                             </div>
                         </div>
@@ -110,8 +108,10 @@
                         </div>
                     </button>
                 @empty
-                    <div class="py-6 text-center text-sm text-zinc-500">
-                        {{ __('No matching student enrollments found.') }}
+                    <div class="py-6 text-center text-sm text-zinc-500" data-test="collect-search-empty">
+                        {{ is_string($search) && trim($search) !== ''
+                            ? __('No matching student enrollments found.')
+                            : __('Type a name or admission number to find a student.') }}
                     </div>
                 @endforelse
             </div>
@@ -121,7 +121,7 @@
             @php
                 $enrollment = $this->selectedEnrollment;
                 $preview = $this->allocationPreview;
-                $modeEnum = \App\Enums\PaymentMode::tryFrom($paymentMode) ?? \App\Enums\PaymentMode::Cash;
+                $modeEnum = $this->selectedPaymentMode;
             @endphp
 
             @if (! $enrollment instanceof \App\Models\Enrollment)
@@ -164,113 +164,87 @@
                             data-test="no-owing-charges-notice"
                         />
                     @else
-                        @if ($errors->has('idempotency_key') || $errors->has('allocations'))
+                        @if ($errors->hasAny(['idempotency_key', 'allocations', 'search']))
                             <flux:callout
                                 variant="danger"
                                 icon="exclamation-triangle"
-                                :heading="$errors->first('idempotency_key') ?: $errors->first('allocations')"
+                                :heading="$errors->first('idempotency_key') ?: ($errors->first('allocations') ?: $errors->first('search'))"
                                 data-test="collect-error-banner"
                             />
                         @endif
 
                         <form wire:submit="collectPayment" class="space-y-6">
                             <div class="grid gap-4 sm:grid-cols-3">
-                                <flux:field>
-                                    <flux:label :required="true">{{ __('Amount received (₹)') }}</flux:label>
-                                    <flux:input
-                                        type="text"
-                                        inputmode="decimal"
-                                        wire:model.live.debounce.200ms="amountInput"
-                                        :disabled="$allocationMode === 'manual'"
-                                        data-test="collect-amount-input"
-                                    />
-                                    <flux:error name="amountInput" />
-                                </flux:field>
+                                <flux:input
+                                    type="text"
+                                    inputmode="decimal"
+                                    wire:model.live.debounce.200ms="amountInput"
+                                    :label="__('Amount received (₹)')"
+                                    :disabled="$allocationMode === 'manual'"
+                                    required
+                                    data-test="collect-amount-input"
+                                />
 
-                                <flux:field>
-                                    <flux:label :required="true">{{ __('Payment date') }}</flux:label>
-                                    <x-date-picker
-                                        wire:model="paidOn"
-                                        required
-                                        data-test="collect-paid-on-input"
-                                    />
-                                    <flux:error name="paidOn" />
-                                </flux:field>
+                                <x-date-picker
+                                    wire:model="paidOn"
+                                    :label="__('Payment date')"
+                                    required
+                                    data-test="collect-paid-on-input"
+                                />
 
-                                <flux:field>
-                                    <flux:label :required="true">{{ __('Payment mode') }}</flux:label>
-                                    <flux:select wire:model.live="paymentMode" data-test="collect-mode-select">
-                                        @foreach (\App\Enums\PaymentMode::cases() as $modeOption)
-                                            <flux:select.option :value="$modeOption->value">{{ $modeOption->label() }}</flux:select.option>
-                                        @endforeach
-                                    </flux:select>
-                                    <flux:error name="paymentMode" />
-                                </flux:field>
+                                <flux:select wire:model.live="paymentMode" :label="__('Payment mode')" required data-test="collect-mode-select">
+                                    @foreach (\App\Enums\PaymentMode::cases() as $modeOption)
+                                        <flux:select.option :value="$modeOption->value" wire:key="mode-{{ $modeOption->value }}">{{ $modeOption->label() }}</flux:select.option>
+                                    @endforeach
+                                </flux:select>
                             </div>
 
                             @if ($modeEnum->requiresReference() || $modeEnum->requiresInstrumentDetails())
                                 <div class="grid gap-4 sm:grid-cols-3">
                                     @if ($modeEnum->requiresReference())
-                                        <flux:field>
-                                            <flux:label>{{ $modeEnum->referenceLabel() }}</flux:label>
-                                            <flux:input
-                                                type="text"
-                                                wire:model="reference"
-                                                maxlength="100"
-                                                data-test="collect-reference-input"
-                                            />
-                                            <flux:error name="reference" />
-                                        </flux:field>
+                                        <flux:input
+                                            type="text"
+                                            wire:model="reference"
+                                            :label="$modeEnum->referenceLabel()"
+                                            maxlength="100"
+                                            data-test="collect-reference-input"
+                                        />
                                     @endif
 
                                     @if ($modeEnum->requiresInstrumentDetails() || $modeEnum === \App\Enums\PaymentMode::BankTransfer)
-                                        <flux:field>
-                                            <flux:label>
-                                                {{ $modeEnum->requiresInstrumentDetails() ? __('Bank name') : __('Bank name (optional)') }}
-                                            </flux:label>
-                                            <flux:input
-                                                type="text"
-                                                wire:model="bankName"
-                                                maxlength="100"
-                                                data-test="collect-bank-input"
-                                            />
-                                            <flux:error name="bankName" />
-                                        </flux:field>
+                                        <flux:input
+                                            type="text"
+                                            wire:model="bankName"
+                                            :label="$modeEnum->requiresInstrumentDetails() ? __('Bank name') : __('Bank name (optional)')"
+                                            maxlength="100"
+                                            data-test="collect-bank-input"
+                                        />
                                     @endif
 
                                     @if ($modeEnum->requiresInstrumentDetails())
-                                        <flux:field>
-                                            <flux:label>{{ __('Cheque / DD date') }}</flux:label>
-                                            <x-date-picker
-                                                wire:model="chequeDate"
-                                                data-test="collect-cheque-date-input"
-                                            />
-                                            <flux:error name="chequeDate" />
-                                        </flux:field>
+                                        <x-date-picker
+                                            wire:model="chequeDate"
+                                            :label="__('Cheque / DD date')"
+                                            data-test="collect-cheque-date-input"
+                                        />
                                     @endif
                                 </div>
                             @endif
 
                             <div class="grid gap-4 sm:grid-cols-2">
-                                <flux:field>
-                                    <flux:label>{{ __('Allocation method') }}</flux:label>
-                                    <flux:select wire:model.live="allocationMode" data-test="collect-allocation-mode-select">
-                                        <flux:select.option value="auto">{{ __('Oldest due first (Automatic)') }}</flux:select.option>
-                                        <flux:select.option value="manual">{{ __('Manual per charge') }}</flux:select.option>
-                                    </flux:select>
-                                </flux:field>
+                                <flux:select wire:model.live="allocationMode" :label="__('Allocation method')" data-test="collect-allocation-mode-select">
+                                    <flux:select.option value="auto">{{ __('Oldest due first (Automatic)') }}</flux:select.option>
+                                    <flux:select.option value="manual">{{ __('Manual per charge') }}</flux:select.option>
+                                </flux:select>
 
-                                <flux:field>
-                                    <flux:label>{{ __('Remarks (optional)') }}</flux:label>
-                                    <flux:input
-                                        type="text"
-                                        wire:model="remarks"
-                                        maxlength="255"
-                                        :placeholder="__('Paid by parent at counter')"
-                                        data-test="collect-remarks-input"
-                                    />
-                                    <flux:error name="remarks" />
-                                </flux:field>
+                                <flux:input
+                                    type="text"
+                                    wire:model="remarks"
+                                    :label="__('Remarks (optional)')"
+                                    maxlength="255"
+                                    :placeholder="__('Paid by parent at counter')"
+                                    data-test="collect-remarks-input"
+                                />
                             </div>
 
                             <div class="space-y-2">
@@ -345,6 +319,7 @@
                                 <flux:button
                                     type="submit"
                                     variant="primary"
+                                    :loading="true"
                                     data-test="collect-submit-button"
                                 >
                                     {{ __('Record payment & issue receipt') }}
@@ -377,7 +352,7 @@
                                             <div>
                                                 {{ $receipt->receipt_number_formatted }}
                                                 @if ($receipt->isCancelled())
-                                                    <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                                    <flux:badge size="sm" color="rose" icon="x-circle">{{ __('Cancelled') }}</flux:badge>
                                                 @endif
                                             </div>
                                             @if ($receipt->isCancelled() && $receipt->cancel_reason !== null)
@@ -406,7 +381,7 @@
                                                         <flux:button
                                                             size="sm"
                                                             variant="ghost"
-                                                            wire:click="openCancelReceiptModal({{ \Illuminate\Support\Js::from($receipt->id) }})"
+                                                            x-on:click="$dispatch(@js(\App\Livewire\Fees\CancelReceiptModal::OPEN_EVENT), { receiptId: @js($receipt->id) })"
                                                             data-test="cancel-receipt-{{ $receipt->id }}"
                                                         >
                                                             {{ __('Cancel') }}
@@ -426,6 +401,6 @@
     </div>
 
     @if ($this->canCancelReceipts)
-        @include('livewire.fees.partials.cancel-receipt-modal')
+        <livewire:fees.cancel-receipt-modal />
     @endif
 </div>

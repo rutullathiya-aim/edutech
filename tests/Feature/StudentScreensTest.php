@@ -18,8 +18,10 @@ use App\Enums\SchoolPermission;
 use App\Enums\SchoolRole;
 use App\Enums\SocialCategory;
 use App\Enums\StudentStatus;
+use App\Livewire\Fees\CancelReceiptModal;
 use App\Livewire\Students\Create as StudentsCreate;
 use App\Livewire\Students\Edit as StudentsEdit;
+use App\Livewire\Students\Fees\CancelChargeModal;
 use App\Livewire\Students\GuardianFormModal;
 use App\Livewire\Students\Index as StudentsIndex;
 use App\Livewire\Students\RemovePrimaryGuardianModal;
@@ -659,22 +661,22 @@ test('StudentsShow rejects cross-student fee record IDOR and renders cancel rece
     // Cross-student IDOR attempts from studentA's screen fail with 404 without mutating studentB's records.
     Livewire::actingAs($owner)
         ->test(StudentsShowFees::class, ['student' => $seededA['student']])
-        ->call('removeEnrollmentConcession', $concessionB->id)
+        ->call('confirmRemove', 'concession', $concessionB->id)
         ->assertNotFound();
 
     Livewire::actingAs($owner)
         ->test(StudentsShowFees::class, ['student' => $seededA['student']])
-        ->call('removeOptionalHead', $optionalAssignmentB->id)
+        ->call('confirmRemove', 'optional_head', $optionalAssignmentB->id)
         ->assertNotFound();
 
     Livewire::actingAs($owner)
-        ->test(StudentsShowFees::class, ['student' => $seededA['student']])
-        ->call('openCancelChargeModal', $unpaidChargeB->id)
+        ->test(CancelChargeModal::class, ['studentId' => $seededA['student']->id])
+        ->call('openModal', $unpaidChargeB->id)
         ->assertNotFound();
 
     Livewire::actingAs($owner)
-        ->test(StudentsShowFees::class, ['student' => $seededA['student']])
-        ->call('openCancelReceiptModal', $receiptB->id)
+        ->test(CancelReceiptModal::class, ['studentId' => $seededA['student']->id])
+        ->call('openModal', $receiptB->id)
         ->assertNotFound();
 
     expect($concessionB->fresh())->not->toBeNull()
@@ -710,24 +712,35 @@ test('StudentsShow rejects cross-student fee record IDOR and renders cancel rece
         ->assertSee('data-test="cancel-receipt-modal"', false);
 
     Livewire::actingAs($cancelClerk)
-        ->test(StudentsShowFees::class, ['student' => $studentB])
-        ->call('openCancelReceiptModal', $receiptB->id)
-        ->assertSet('showCancelReceiptModal', true);
+        ->test(CancelReceiptModal::class, ['studentId' => $studentB->id])
+        ->call('openModal', $receiptB->id)
+        ->assertSet('showModal', true);
 
     Livewire::actingAs($cancelClerk)
         ->test(StudentsShowFees::class, ['student' => $studentB])
-        ->call('removeEnrollmentConcession', $concessionB->id)
+        ->call('confirmRemove', 'concession', $concessionB->id)
         ->assertForbidden();
 
     Livewire::actingAs($cancelClerk)
         ->test(StudentsShowFees::class, ['student' => $studentB])
-        ->call('removeOptionalHead', $optionalAssignmentB->id)
+        ->call('confirmRemove', 'optional_head', '01ARZ3NDEKTSV4RRFFQ69G5FAV')
         ->assertForbidden();
 
     Livewire::actingAs($cancelClerk)
-        ->test(StudentsShowFees::class, ['student' => $studentB])
-        ->call('openCancelChargeModal', $unpaidChargeB->id)
+        ->test(CancelChargeModal::class, ['studentId' => $studentB->id])
         ->assertForbidden();
+
+    // A concession removed in another session closes the confirmation with a toast instead of a 404.
+    $removal = Livewire::actingAs($owner)
+        ->test(StudentsShowFees::class, ['student' => $studentB])
+        ->call('confirmRemove', 'concession', $concessionB->id)
+        ->assertSet('showRemoveModal', true);
+
+    $concessionB->delete();
+
+    $removal->call('remove')
+        ->assertSet('showRemoveModal', false)
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'This assignment was already removed in another session. The page has been refreshed.');
 });
 
 test('students index displays stats header, paginates with page clamping, sanitizes tampered filters, and resets filters', function () {
@@ -832,8 +845,7 @@ test('students edit rejects stale saves with optimistic concurrency error and ma
     $accountant = createStudentScreenMember($school, SchoolRole::Accountant);
 
     Livewire::actingAs($accountant)
-        ->test(StudentsShowFees::class, ['student' => $seeded['student']])
-        ->call('openCancelReceiptModal', 'not-a-ulid')
+        ->test(CancelReceiptModal::class, ['studentId' => $seeded['student']->id])
         ->assertForbidden();
 });
 

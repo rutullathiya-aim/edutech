@@ -3,12 +3,10 @@
 namespace App\Livewire\Fees;
 
 use App\Actions\Fees\CollectFeePayment;
-use App\Actions\Fees\Data\CancelFeeReceiptResult;
+use App\Concerns\NormalizesFormInput;
 use App\Enums\PaymentMode;
-use App\Livewire\Fees\Concerns\InteractsWithReceiptCancellation;
 use App\Models\Enrollment;
 use App\Models\FeeCharge;
-use App\Models\FeeHead;
 use App\Models\FeeReceipt;
 use App\Models\School;
 use App\Models\User;
@@ -24,6 +22,7 @@ use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -34,18 +33,19 @@ use Livewire\Component;
  * @property-read School $school
  * @property-read bool $canBackdateAnyOpenYear
  * @property-read bool $canCancelReceipts
+ * @property-read PaymentMode $selectedPaymentMode
  * @property-read Collection<int, Enrollment> $searchEnrollments
  * @property-read Enrollment|null $selectedEnrollment
  * @property-read Collection<int, FeeCharge> $owingCharges
  * @property-read Collection<int, FeeReceipt> $recentReceipts
- * @property-read Collection<int, FeeHead> $activeFeeHeads
- * @property-read bool $canAddBounceChargeOnCancel
  * @property-read array{total_owed_paise: int, payment_paise: int|null, allocated_paise: int, per_charge: array<string, int>, parse_error: bool} $allocationPreview
  */
 #[Title('Collect fees')]
 class Collect extends Component
 {
-    use InteractsWithReceiptCancellation;
+    use NormalizesFormInput;
+
+    private const int MAX_SEARCH_LENGTH = 100;
 
     #[Locked]
     public string $idempotencyKey = '';
@@ -62,33 +62,39 @@ class Collect extends Component
     #[Locked]
     public ?int $lastReceiptAmountPaise = null;
 
-    #[Url(as: 'enrollment')]
-    public string $enrollmentQueryId = '';
+    /** Enrollment ULID preselected from the URL. Typed mixed because the query string is client input. */
+    #[Url(as: 'enrollment', except: '')]
+    public mixed $enrollmentQueryId = '';
 
-    public string $search = '';
+    /** Student search text. Not locked because it is bound with wire:model.live. */
+    public mixed $search = '';
 
-    public string $amountInput = '';
+    /** Payment amount in rupees. Not locked because it is bound with wire:model.live. */
+    public mixed $amountInput = '';
 
-    public string $allocationMode = 'auto';
+    /** 'auto' (oldest due first) or 'manual'. Not locked because it is bound with wire:model.live. */
+    public mixed $allocationMode = 'auto';
 
-    /**
-     * Manual rupee allocations keyed by fee_charge_id.
-     *
-     * @var array<string, string>
-     */
-    public array $manualInputs = [];
+    /** Manual rupee allocations keyed by fee_charge_id. Not locked because the cells are bound with wire:model.live. */
+    public mixed $manualInputs = [];
 
-    public string $paymentMode = PaymentMode::Cash->value;
+    /** Payment mode value. Not locked because it is bound with wire:model.live. */
+    public mixed $paymentMode = PaymentMode::Cash->value;
 
-    public string $paidOn = '';
+    /** Payment date (Y-m-d). Not locked because it is bound with wire:model. */
+    public mixed $paidOn = '';
 
-    public string $reference = '';
+    /** Instrument or transaction reference. Not locked because it is bound with wire:model. */
+    public mixed $reference = '';
 
-    public string $bankName = '';
+    /** Bank name. Not locked because it is bound with wire:model. */
+    public mixed $bankName = '';
 
-    public string $chequeDate = '';
+    /** Cheque or DD date (Y-m-d). Not locked because it is bound with wire:model. */
+    public mixed $chequeDate = '';
 
-    public string $remarks = '';
+    /** Receipt remarks. Not locked because it is bound with wire:model. */
+    public mixed $remarks = '';
 
     /**
      * Re-authorize fee collection access on every Livewire request.
@@ -99,20 +105,30 @@ class Collect extends Component
     }
 
     /**
-     * Authorize collection access, initialize a fresh locked idempotency key, and load optional preselected enrollment.
+     * Initialize a fresh locked idempotency key and load the enrollment preselected in the URL, if it exists.
      */
     public function mount(): void
     {
         $this->idempotencyKey = strtolower((string) Str::ulid());
         $this->paidOn = $this->school->today()->toDateString();
 
-        if ($this->enrollmentQueryId !== '' && Str::isUlid($this->enrollmentQueryId)) {
-            $enrollment = Enrollment::query()->find($this->enrollmentQueryId);
+        $enrollment = is_string($this->enrollmentQueryId) && Str::isUlid($this->enrollmentQueryId)
+            ? Enrollment::query()->find($this->enrollmentQueryId)
+            : null;
 
-            if ($enrollment instanceof Enrollment) {
-                $this->selectEnrollment($enrollment->id);
-            }
+        if ($enrollment instanceof Enrollment) {
+            $this->startCollectionFor($enrollment);
+        } else {
+            $this->enrollmentQueryId = '';
         }
+    }
+
+    /**
+     * Bound the search text and drop tampered non-string payloads.
+     */
+    public function updatedSearch(): void
+    {
+        $this->search = is_string($this->search) ? mb_substr($this->search, 0, self::MAX_SEARCH_LENGTH) : '';
     }
 
     /**
@@ -120,11 +136,11 @@ class Collect extends Component
      */
     public function updatedAllocationMode(): void
     {
-        if (! in_array($this->allocationMode, ['auto', 'manual'], true)) {
+        if ($this->allocationMode !== 'manual') {
             $this->allocationMode = 'auto';
         }
 
-        if ($this->allocationMode === 'manual') {
+        if ($this->isManualAllocation()) {
             $preview = $this->allocationPreview['per_charge'];
             $seeded = [];
 
@@ -144,14 +160,18 @@ class Collect extends Component
      */
     public function updatedManualInputs(): void
     {
-        if ($this->allocationMode !== 'manual') {
+        if (! is_array($this->manualInputs)) {
+            $this->manualInputs = [];
+        }
+
+        if (! $this->isManualAllocation()) {
             return;
         }
 
         $sum = 0;
 
         foreach ($this->owingCharges as $charge) {
-            $raw = trim((string) ($this->manualInputs[$charge->id] ?? ''));
+            $raw = $this->manualInputFor($charge->id);
 
             if ($raw === '') {
                 continue;
@@ -175,7 +195,9 @@ class Collect extends Component
      */
     public function updatedPaymentMode(): void
     {
-        $mode = PaymentMode::tryFrom($this->paymentMode) ?? PaymentMode::Cash;
+        unset($this->selectedPaymentMode);
+        $mode = $this->selectedPaymentMode;
+        $this->paymentMode = $mode->value;
 
         if ($mode === PaymentMode::Cash) {
             $this->reference = '';
@@ -193,7 +215,9 @@ class Collect extends Component
     }
 
     /**
-     * Select an enrollment for fee collection and initialize a fresh form token and full-balance default.
+     * Select an enrollment for fee collection.
+     *
+     * @throws ModelNotFoundException<Enrollment>
      */
     public function selectEnrollment(mixed $enrollmentId): void
     {
@@ -201,26 +225,18 @@ class Collect extends Component
             throw (new ModelNotFoundException)->setModel(Enrollment::class, [$enrollmentId]);
         }
 
-        $enrollment = Enrollment::query()->findOrFail($enrollmentId);
+        $this->startCollectionFor(Enrollment::query()->findOrFail($enrollmentId));
+    }
 
-        $this->resetValidation();
-        $this->selectedEnrollmentId = $enrollment->id;
-        $this->idempotencyKey = strtolower((string) Str::ulid());
-        $this->allocationMode = 'auto';
-        $this->manualInputs = [];
-        $this->lastReceiptId = null;
-        $this->lastReceiptNumber = null;
-        $this->lastReceiptAmountPaise = null;
-
+    /**
+     * Re-read balances and receipts after a receipt on this screen was cancelled or found already cancelled.
+     */
+    #[On(CancelReceiptModal::RECEIPT_CANCELLED_EVENT)]
+    public function refreshAfterReceiptCancelled(): void
+    {
         $this->clearEnrollmentCaches();
-
-        $totalOwed = 0;
-
-        foreach ($this->owingCharges as $charge) {
-            $totalOwed += $charge->owedPaise();
-        }
-
-        $this->amountInput = $totalOwed > 0 ? Money::toRupeeInput($totalOwed) : '';
+        unset($this->searchEnrollments);
+        $this->prefillRemainingBalance();
     }
 
     /**
@@ -243,10 +259,14 @@ class Collect extends Component
         $totalOwed = $this->allocationPreview['total_owed_paise'];
         $this->amountInput = $totalOwed > 0 ? Money::toRupeeInput($totalOwed) : '';
 
-        if ($this->allocationMode === 'manual') {
+        if ($this->isManualAllocation()) {
+            $filled = [];
+
             foreach ($this->owingCharges as $charge) {
-                $this->manualInputs[$charge->id] = Money::toRupeeInput($charge->owedPaise());
+                $filled[$charge->id] = Money::toRupeeInput($charge->owedPaise());
             }
+
+            $this->manualInputs = $filled;
         }
 
         unset($this->allocationPreview);
@@ -263,8 +283,6 @@ class Collect extends Component
             abort(403);
         }
 
-        $this->authorize('create', FeeReceipt::class);
-
         $enrollment = $this->selectedEnrollment;
 
         if (! $enrollment instanceof Enrollment) {
@@ -273,25 +291,19 @@ class Collect extends Component
             ]);
         }
 
-        $rawAmount = trim($this->amountInput);
-
-        try {
-            $amountPaise = Money::toPaise($rawAmount);
-        } catch (InvalidArgumentException) {
-            throw ValidationException::withMessages([
-                'amountInput' => __('Enter a valid payment amount in rupees (e.g. 5000 or 5,000.50).'),
-            ]);
-        }
-
-        $mode = PaymentMode::tryFrom($this->paymentMode) ?? PaymentMode::Cash;
+        $amountPaise = $this->paiseInput(
+            $this->amountInput,
+            'amountInput',
+            __('Enter a valid payment amount in rupees (e.g. 5000 or 5,000.50).'),
+        );
 
         $manualAllocations = null;
 
-        if ($this->allocationMode === 'manual') {
+        if ($this->isManualAllocation()) {
             $manualAllocations = [];
 
             foreach ($this->owingCharges as $charge) {
-                $rawCell = trim((string) ($this->manualInputs[$charge->id] ?? ''));
+                $rawCell = $this->manualInputFor($charge->id);
 
                 if ($rawCell === '') {
                     continue;
@@ -319,14 +331,14 @@ class Collect extends Component
                 actor: $actor,
                 enrollment: $enrollment,
                 amountPaise: $amountPaise,
-                paymentMode: $mode,
-                paidOn: $this->paidOn,
+                paymentMode: $this->selectedPaymentMode,
+                paidOn: $this->stringInput($this->paidOn),
                 idempotencyKey: $this->idempotencyKey,
                 manualAllocations: $manualAllocations,
-                reference: $this->reference !== '' ? $this->reference : null,
-                bankName: $this->bankName !== '' ? $this->bankName : null,
-                chequeDate: $this->chequeDate !== '' ? $this->chequeDate : null,
-                remarks: $this->remarks !== '' ? $this->remarks : null,
+                reference: $this->optionalTextInput($this->reference),
+                bankName: $this->optionalTextInput($this->bankName),
+                chequeDate: $this->optionalTextInput($this->chequeDate),
+                remarks: $this->optionalTextInput($this->remarks),
             );
         } catch (ValidationException $exception) {
             $mapped = [];
@@ -366,14 +378,7 @@ class Collect extends Component
 
         $this->clearEnrollmentCaches();
         unset($this->searchEnrollments);
-
-        $remainingOwed = 0;
-
-        foreach ($this->owingCharges as $charge) {
-            $remainingOwed += $charge->owedPaise();
-        }
-
-        $this->amountInput = $remainingOwed > 0 ? Money::toRupeeInput($remainingOwed) : '';
+        $this->prefillRemainingBalance();
 
         Flux::toast(
             variant: 'success',
@@ -403,14 +408,38 @@ class Collect extends Component
     }
 
     /**
-     * Search student enrollments with computed pending fee balance (ordering owing arrears first).
+     * Determine whether the signed-in user may cancel fee receipts.
+     */
+    #[Computed]
+    public function canCancelReceipts(): bool
+    {
+        return auth()->user()?->can('cancel', FeeReceipt::class) ?? false;
+    }
+
+    /**
+     * Resolve the chosen payment mode, falling back to cash for a tampered value.
+     */
+    #[Computed]
+    public function selectedPaymentMode(): PaymentMode
+    {
+        return is_string($this->paymentMode)
+            ? (PaymentMode::tryFrom($this->paymentMode) ?? PaymentMode::Cash)
+            : PaymentMode::Cash;
+    }
+
+    /**
+     * Search student enrollments with their pending fee balance, owing enrollments first. A blank search runs no query.
      *
      * @return Collection<int, Enrollment>
      */
     #[Computed]
     public function searchEnrollments(): Collection
     {
-        $like = LikePattern::escaped($this->search);
+        $like = LikePattern::escaped($this->stringInput($this->search));
+
+        if ($like === null) {
+            return new Collection;
+        }
 
         return Enrollment::query()
             ->select('enrollments.*')
@@ -420,11 +449,9 @@ class Collect extends Component
                     ->whereColumn('fee_charges.enrollment_id', 'enrollments.id')
                     ->whereNull('fee_charges.cancelled_at'),
             ])
-            ->when($like !== null, static function ($query) use ($like): void {
-                $query->whereHas('student', static function ($studentQuery) use ($like): void {
-                    $studentQuery->whereRaw("name LIKE ? ESCAPE '!'", [$like])
-                        ->orWhereRaw("admission_no LIKE ? ESCAPE '!'", [$like]);
-                });
+            ->whereHas('student', static function ($studentQuery) use ($like): void {
+                $studentQuery->whereRaw("name LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("admission_no LIKE ? ESCAPE '!'", [$like]);
             })
             ->with([
                 'student:id,school_id,admission_no,name',
@@ -440,7 +467,7 @@ class Collect extends Component
                 $join->on('st_sort.id', '=', 'enrollments.student_id')
                     ->on('st_sort.school_id', '=', 'enrollments.school_id');
             })
-            ->orderByRaw('CASE WHEN COALESCE((SELECT SUM(fc.amount_paise - fc.concession_paise - fc.paid_paise) FROM fee_charges fc WHERE fc.enrollment_id = enrollments.id AND fc.cancelled_at IS NULL), 0) > 0 THEN 0 ELSE 1 END')
+            ->orderByRaw('balance_paise > 0 DESC')
             ->orderBy('ay_sort.starts_on')
             ->orderBy('st_sort.name')
             ->limit(10)
@@ -544,7 +571,7 @@ class Collect extends Component
 
         $paymentPaise = null;
         $parseError = false;
-        $trimmedAmount = trim($this->amountInput);
+        $trimmedAmount = trim($this->stringInput($this->amountInput));
 
         if ($trimmedAmount !== '') {
             try {
@@ -558,9 +585,9 @@ class Collect extends Component
         $perCharge = [];
         $allocatedTotal = 0;
 
-        if ($this->allocationMode === 'manual') {
+        if ($this->isManualAllocation()) {
             foreach ($this->owingCharges as $charge) {
-                $raw = trim((string) ($this->manualInputs[$charge->id] ?? ''));
+                $raw = $this->manualInputFor($charge->id);
 
                 if ($raw === '') {
                     $perCharge[$charge->id] = 0;
@@ -613,32 +640,28 @@ class Collect extends Component
     }
 
     /**
-     * Restrict receipt cancellation lookup to receipts belonging to the selected enrollment when active.
-     *
-     * @throws ModelNotFoundException<FeeReceipt>
+     * Make an enrollment the collection target with a fresh form token and its full balance as the default amount.
      */
-    protected function findCancellableReceiptOrFail(mixed $receiptId): FeeReceipt
+    private function startCollectionFor(Enrollment $enrollment): void
     {
-        if (! is_string($receiptId) || ! Str::isUlid($receiptId)) {
-            throw (new ModelNotFoundException)->setModel(FeeReceipt::class, [$receiptId]);
-        }
+        $this->resetValidation();
+        $this->selectedEnrollmentId = $enrollment->id;
+        $this->idempotencyKey = strtolower((string) Str::ulid());
+        $this->allocationMode = 'auto';
+        $this->manualInputs = [];
+        $this->lastReceiptId = null;
+        $this->lastReceiptNumber = null;
+        $this->lastReceiptAmountPaise = null;
 
-        return FeeReceipt::query()
-            ->when(
-                $this->selectedEnrollmentId !== '',
-                fn ($query) => $query->where('enrollment_id', $this->selectedEnrollmentId),
-            )
-            ->findOrFail($receiptId);
+        $this->clearEnrollmentCaches();
+        $this->prefillRemainingBalance();
     }
 
     /**
-     * Refresh owing balances and receipt list after cancelling a receipt.
+     * Put the selected enrollment's remaining balance into the amount input.
      */
-    protected function afterReceiptCancelled(CancelFeeReceiptResult $result): void
+    private function prefillRemainingBalance(): void
     {
-        $this->clearEnrollmentCaches();
-        unset($this->searchEnrollments);
-
         $remainingOwed = 0;
 
         foreach ($this->owingCharges as $charge) {
@@ -646,6 +669,34 @@ class Collect extends Component
         }
 
         $this->amountInput = $remainingOwed > 0 ? Money::toRupeeInput($remainingOwed) : '';
+    }
+
+    /**
+     * Determine whether the payment is allocated per charge by hand.
+     */
+    private function isManualAllocation(): bool
+    {
+        return $this->allocationMode === 'manual';
+    }
+
+    /**
+     * Read one manual allocation cell as trimmed text.
+     */
+    private function manualInputFor(string $chargeId): string
+    {
+        $value = is_array($this->manualInputs) ? ($this->manualInputs[$chargeId] ?? '') : '';
+
+        return trim($this->stringInput($value));
+    }
+
+    /**
+     * Read an optional text input, turning blanks into null.
+     */
+    private function optionalTextInput(mixed $value): ?string
+    {
+        $text = $this->stringInput($value);
+
+        return $text !== '' ? $text : null;
     }
 
     /**

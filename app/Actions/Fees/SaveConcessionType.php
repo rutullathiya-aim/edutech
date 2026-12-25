@@ -25,6 +25,8 @@ class SaveConcessionType
     /**
      * Create or update a school-scoped concession type inside a locked transaction.
      *
+     * Updates require the `expectedVersion` token read when the edit started, so concurrent edits are never silently overwritten.
+     *
      * @param  list<string>  $feeHeadIds
      */
     public function handle(
@@ -35,6 +37,7 @@ class SaveConcessionType
         array $feeHeadIds,
         bool $isActive = true,
         ?ConcessionType $existing = null,
+        ?string $expectedVersion = null,
     ): ConcessionType {
         $school = CurrentSchool::getOrFail();
 
@@ -99,6 +102,7 @@ class SaveConcessionType
             $isActive,
             $existing,
             $ability,
+            $expectedVersion,
         ): ConcessionType {
             School::query()
                 ->whereKey($school->id)
@@ -110,6 +114,15 @@ class SaveConcessionType
                 : null;
 
             $this->authorizeLockedActor($actor, $school->id, $ability, $lockedConcession ?? ConcessionType::class);
+
+            if ($lockedConcession instanceof ConcessionType) {
+                $this->ensureExpectedVersion(
+                    $lockedConcession->versionToken(),
+                    $expectedVersion,
+                    'concession_type',
+                    __('This concession was updated in another session. Reopen the modal and try again.'),
+                );
+            }
 
             $validHeadCount = FeeHead::query()
                 ->whereIn('id', $normalizedHeadIds)

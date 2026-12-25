@@ -12,7 +12,7 @@ use App\Livewire\Dashboard;
 use App\Livewire\Dashboards\Guardian as GuardianDashboard;
 use App\Livewire\Fees\Collect as FeesCollect;
 use App\Livewire\Fees\Reports as FeesReports;
-use App\Livewire\Fees\Setup as FeesSetup;
+use App\Livewire\Fees\Setup\Index as FeesSetup;
 use App\Livewire\Invitations\Accept as AcceptInvitationPage;
 use App\Livewire\Schools\Index as SchoolsIndex;
 use App\Livewire\Schools\Register as SchoolsRegister;
@@ -106,12 +106,12 @@ Route::domain(config('app.app_domain'))->group(function (): void {
 
             Route::get('fees/receipts/{receipt}/print', [PrintFeeReceiptController::class, 'show'])
                 ->whereUlid('receipt')
-                ->can('view', 'receipt')
+                ->can('viewAny', FeeReceipt::class)
                 ->name('fees.receipts.print');
 
             Route::post('fees/receipts/{receipt}/print', [PrintFeeReceiptController::class, 'recordPrint'])
                 ->whereUlid('receipt')
-                ->can('view', 'receipt')
+                ->can('viewAny', FeeReceipt::class)
                 ->name('fees.receipts.record-print');
 
             Route::livewire('fees/setup', FeesSetup::class)

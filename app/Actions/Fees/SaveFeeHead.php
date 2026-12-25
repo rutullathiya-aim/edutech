@@ -21,6 +21,8 @@ class SaveFeeHead
 
     /**
      * Create or update a school fee head inside a locked transaction with explicit auditing.
+     *
+     * Updates require the `expectedVersion` token read when the edit started, so concurrent edits are never silently overwritten.
      */
     public function handle(
         User $actor,
@@ -31,6 +33,7 @@ class SaveFeeHead
         int $sortOrder,
         bool $isActive = true,
         ?FeeHead $existing = null,
+        ?string $expectedVersion = null,
     ): FeeHead {
         $school = CurrentSchool::getOrFail();
 
@@ -88,6 +91,7 @@ class SaveFeeHead
             $isActive,
             $existing,
             $ability,
+            $expectedVersion,
         ): FeeHead {
             School::query()
                 ->whereKey($school->id)
@@ -99,6 +103,15 @@ class SaveFeeHead
                 : null;
 
             $this->authorizeLockedActor($actor, $school->id, $ability, $lockedHead ?? FeeHead::class);
+
+            if ($lockedHead instanceof FeeHead) {
+                $this->ensureExpectedVersion(
+                    $lockedHead->versionToken(),
+                    $expectedVersion,
+                    'fee_head',
+                    __('This fee head was updated in another session. Reopen the modal and try again.'),
+                );
+            }
 
             $duplicateExists = FeeHead::query()
                 ->whereRaw('LOWER(name) = ?', [mb_strtolower($trimmedName)])

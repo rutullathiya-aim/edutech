@@ -23,30 +23,17 @@
     </div>
 
     <div class="flex flex-wrap gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-700" data-test="fee-reports-tabs">
-        <flux:button
-            size="sm"
-            :variant="$activeTab === 'day-book' ? 'primary' : 'ghost'"
-            wire:click="setTab('day-book')"
-            data-test="tab-day-book"
-        >
-            {{ __('Day book') }}
-        </flux:button>
-        <flux:button
-            size="sm"
-            :variant="$activeTab === 'defaulters' ? 'primary' : 'ghost'"
-            wire:click="setTab('defaulters')"
-            data-test="tab-defaulters"
-        >
-            {{ __('Defaulters') }}
-        </flux:button>
-        <flux:button
-            size="sm"
-            :variant="$activeTab === 'class-summary' ? 'primary' : 'ghost'"
-            wire:click="setTab('class-summary')"
-            data-test="tab-class-summary"
-        >
-            {{ __('Class-wise summary') }}
-        </flux:button>
+        @foreach (\App\Enums\FeeReportTab::cases() as $reportTab)
+            <flux:button
+                size="sm"
+                :variant="$activeTab === $reportTab->value ? 'primary' : 'ghost'"
+                wire:click="setTab({{ \Illuminate\Support\Js::from($reportTab->value) }})"
+                wire:key="report-tab-{{ $reportTab->value }}"
+                data-test="tab-{{ $reportTab->value }}"
+            >
+                {{ $reportTab->label() }}
+            </flux:button>
+        @endforeach
     </div>
 
     @if ($activeTab === 'day-book')
@@ -57,17 +44,15 @@
         <flux:card class="space-y-4 p-6" data-test="day-book-filters">
             <div class="flex flex-wrap items-end justify-between gap-4">
                 <div class="flex flex-wrap items-end gap-4">
-                    <flux:field>
-                        <flux:label>{{ __('From date') }}</flux:label>
-                        <x-date-picker wire:model.live="dayBookStart" data-test="day-book-start-input" />
-                        <flux:error name="dayBookStart" />
-                    </flux:field>
+                    <div>
+                        <x-date-picker wire:model.live="dayBookStart" :label="__('From date')" :invalid="isset($dayBook['errors']['dayBookStart'])" data-test="day-book-start-input" />
+                        <flux:error :message="$dayBook['errors']['dayBookStart'] ?? null" data-test="day-book-start-error" />
+                    </div>
 
-                    <flux:field>
-                        <flux:label>{{ __('To date') }}</flux:label>
-                        <x-date-picker wire:model.live="dayBookEnd" data-test="day-book-end-input" />
-                        <flux:error name="dayBookEnd" />
-                    </flux:field>
+                    <div>
+                        <x-date-picker wire:model.live="dayBookEnd" :label="__('To date')" :invalid="isset($dayBook['errors']['dayBookEnd'])" data-test="day-book-end-input" />
+                        <flux:error :message="$dayBook['errors']['dayBookEnd'] ?? null" data-test="day-book-end-error" />
+                    </div>
 
                     <div class="flex gap-2">
                         <flux:button size="sm" variant="outline" wire:click="selectToday" data-test="day-book-today-btn">
@@ -83,6 +68,8 @@
                     variant="outline"
                     icon="arrow-down-tray"
                     wire:click="exportDayBook"
+                    wire:loading.attr="disabled"
+                    wire:target="exportDayBook"
                     data-test="export-day-book-button"
                 >
                     {{ __('Export Excel (.xlsx)') }}
@@ -235,7 +222,7 @@
             <flux:card class="space-y-3 border-rose-200 p-6 dark:border-rose-900/50" data-test="day-book-cancelled-receipts">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <flux:heading size="lg">{{ __('Cancelled receipts (excluded from totals)') }}</flux:heading>
-                    <flux:badge color="rose" size="sm">{{ \App\Support\Money::format($dayBook['cancelled_total_paise']) }}</flux:badge>
+                    <flux:badge color="rose" size="sm" icon="x-circle">{{ \App\Support\Money::format($dayBook['cancelled_total_paise']) }}</flux:badge>
                 </div>
 
                 <flux:table>
@@ -252,7 +239,7 @@
                             <flux:table.row :key="'db-cancelled-'.$cancelled['id']">
                                 <flux:table.cell variant="strong">
                                     {{ $cancelled['receipt_number_formatted'] }}
-                                    <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                    <flux:badge size="sm" color="rose" icon="x-circle">{{ __('Cancelled') }}</flux:badge>
                                 </flux:table.cell>
                                 <flux:table.cell>{{ \App\Support\IndianDate::format($cancelled['paid_on']) }}</flux:table.cell>
                                 <flux:table.cell>{{ $cancelled['student_name'] }} ({{ $cancelled['admission_no'] }})</flux:table.cell>
@@ -277,58 +264,51 @@
         <flux:card class="space-y-4 p-6" data-test="defaulters-filters">
             <div class="flex flex-wrap items-end justify-between gap-4">
                 <div class="grid flex-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                    <flux:field>
-                        <flux:label>{{ __('Academic year') }}</flux:label>
-                        <flux:select wire:model.live="defaultersYearId" data-test="defaulters-year-select">
-                            @foreach ($this->academicYears as $yearOption)
-                                <flux:select.option :value="$yearOption->id">{{ $yearOption->name }}</flux:select.option>
-                            @endforeach
-                        </flux:select>
-                    </flux:field>
+                    <flux:select wire:model.live="defaultersYearId" :label="__('Academic year')" data-test="defaulters-year-select">
+                        @foreach ($this->academicYears as $yearOption)
+                            <flux:select.option :value="$yearOption->id" wire:key="defaulters-year-{{ $yearOption->id }}">{{ $yearOption->name }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
 
-                    <flux:field>
-                        <flux:label>{{ __('As of date') }}</flux:label>
-                        <x-date-picker wire:model.live="defaultersAsOfDate" data-test="defaulters-as-of-input" />
-                        <flux:error name="defaultersAsOfDate" />
-                    </flux:field>
+                    <div>
+                        <x-date-picker wire:model.live="defaultersAsOfDate" :label="__('As of date')" :invalid="isset($defaulters['errors']['defaultersAsOfDate'])" data-test="defaulters-as-of-input" />
+                        <flux:error :message="$defaulters['errors']['defaultersAsOfDate'] ?? null" data-test="defaulters-as-of-error" />
+                    </div>
 
-                    <flux:field>
-                        <flux:label>{{ __('Class') }}</flux:label>
-                        <flux:select wire:model.live="defaultersClassId" data-test="defaulters-class-select">
-                            <flux:select.option value="">{{ __('All classes') }}</flux:select.option>
-                            @foreach ($this->classes as $classOption)
-                                <flux:select.option :value="$classOption->id">{{ $classOption->name }}</flux:select.option>
-                            @endforeach
-                        </flux:select>
-                    </flux:field>
+                    <flux:select wire:model.live="defaultersClassId" :label="__('Class')" data-test="defaulters-class-select">
+                        <flux:select.option value="">{{ __('All classes') }}</flux:select.option>
+                        @foreach ($this->classes as $classOption)
+                            <flux:select.option :value="$classOption->id" wire:key="defaulters-class-{{ $classOption->id }}">{{ $classOption->name }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
 
-                    <flux:field>
-                        <flux:label>{{ __('Section') }}</flux:label>
-                        <flux:select wire:model.live="defaultersSectionId" data-test="defaulters-section-select">
+                    <div>
+                        <flux:select wire:model.live="defaultersSectionId" :label="__('Section')" data-test="defaulters-section-select">
                             <flux:select.option value="">{{ __('All sections') }}</flux:select.option>
                             @foreach ($this->defaultersSections as $sectionOption)
-                                <flux:select.option :value="$sectionOption->id">{{ $sectionOption->schoolClass->name }} - {{ $sectionOption->name }}</flux:select.option>
+                                <flux:select.option :value="$sectionOption->id" wire:key="defaulters-section-{{ $sectionOption->id }}">{{ $sectionOption->schoolClass->name }} - {{ $sectionOption->name }}</flux:select.option>
                             @endforeach
                         </flux:select>
-                        <flux:error name="defaultersSectionId" />
-                    </flux:field>
+                        <flux:error :message="$defaulters['errors']['defaultersSectionId'] ?? null" />
+                    </div>
 
-                    <flux:field>
-                        <flux:label>{{ __('Instalment') }}</flux:label>
-                        <flux:select wire:model.live="defaultersInstallmentId" data-test="defaulters-installment-select">
+                    <div>
+                        <flux:select wire:model.live="defaultersInstallmentId" :label="__('Instalment')" data-test="defaulters-installment-select">
                             <flux:select.option value="">{{ __('All due instalments') }}</flux:select.option>
                             @foreach ($this->defaultersInstallments as $instOption)
-                                <flux:select.option :value="$instOption->id">{{ $instOption->name }}</flux:select.option>
+                                <flux:select.option :value="$instOption->id" wire:key="defaulters-installment-{{ $instOption->id }}">{{ $instOption->name }}</flux:select.option>
                             @endforeach
                         </flux:select>
-                        <flux:error name="defaultersInstallmentId" />
-                    </flux:field>
+                        <flux:error :message="$defaulters['errors']['defaultersInstallmentId'] ?? null" />
+                    </div>
                 </div>
 
                 <flux:button
                     variant="outline"
                     icon="arrow-down-tray"
                     wire:click="exportDefaulters"
+                    wire:loading.attr="disabled"
+                    wire:target="exportDefaulters"
                     data-test="export-defaulters-button"
                 >
                     {{ __('Export Excel (.xlsx)') }}
@@ -437,19 +417,20 @@
 
         <flux:card class="space-y-4 p-6" data-test="class-summary-filters">
             <div class="flex flex-wrap items-end justify-between gap-4">
-                <flux:field class="min-w-48">
-                    <flux:label>{{ __('Academic year') }}</flux:label>
-                    <flux:select wire:model.live="summaryYearId" data-test="class-summary-year-select">
+                <div class="min-w-48">
+                    <flux:select wire:model.live="summaryYearId" :label="__('Academic year')" data-test="class-summary-year-select">
                         @foreach ($this->academicYears as $yearOption)
-                            <flux:select.option :value="$yearOption->id">{{ $yearOption->name }}</flux:select.option>
+                            <flux:select.option :value="$yearOption->id" wire:key="summary-year-{{ $yearOption->id }}">{{ $yearOption->name }}</flux:select.option>
                         @endforeach
                     </flux:select>
-                </flux:field>
+                </div>
 
                 <flux:button
                     variant="outline"
                     icon="arrow-down-tray"
                     wire:click="exportClassSummary"
+                    wire:loading.attr="disabled"
+                    wire:target="exportClassSummary"
                     data-test="export-class-summary-button"
                 >
                     {{ __('Export Excel (.xlsx)') }}

@@ -62,8 +62,7 @@ function createFeeCollectMember(School $school, SchoolRole $role, MembershipStat
 {
     $user = User::factory()->create();
 
-    Membership::factory()
-        ->state(['status' => $status])
+    ($status === MembershipStatus::Disabled ? Membership::factory()->disabled() : Membership::factory()->active())
         ->for($user)
         ->for($school)
         ->create();
@@ -772,4 +771,67 @@ test('Parent receipt print view preserves office counter ORIGINAL status while d
             'print_count' => 1,
             'was_already_printed' => false,
         ]);
+});
+
+test('receipt print pages are not cached and check fee access before looking up the receipt', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx = createFeeCollectionFixture();
+    ['school' => $school, 'accountant' => $accountant, 'teacher' => $teacher, 'enrollment' => $enrollment] = $fx;
+
+    $receipt = app(CollectFeePayment::class)->handle(
+        actor: $accountant,
+        enrollment: $enrollment,
+        amountPaise: 500_000,
+        paymentMode: PaymentMode::Cash,
+        paidOn: '2026-07-15',
+        idempotencyKey: strtolower((string) Str::ulid()),
+    );
+
+    $response = $this->actingAs($accountant)
+        ->get(route('fees.receipts.print', ['school' => $school->id, 'receipt' => $receipt->id]))
+        ->assertOk();
+
+    expect($response->headers->get('Cache-Control'))->toContain('no-store');
+
+    // Staff without fees.view get 403 for real and unknown receipt IDs alike, so IDs cannot be probed.
+    $this->actingAs($teacher)
+        ->get(route('fees.receipts.print', ['school' => $school->id, 'receipt' => $receipt->id]))
+        ->assertForbidden();
+
+    $this->actingAs($teacher)
+        ->get(route('fees.receipts.print', ['school' => $school->id, 'receipt' => '01ARZ3NDEKTSV4RRFFQ69G5FAV']))
+        ->assertForbidden();
+});
+
+test('collect screen ignores tampered input and runs no search until text is typed', function () {
+    CarbonImmutable::setTestNow('2026-07-15 10:00:00');
+    $fx = createFeeCollectionFixture();
+    ['accountant' => $accountant, 'enrollment' => $enrollment] = $fx;
+
+    $component = Livewire::withQueryParams(['enrollment' => ['not-a-ulid']])
+        ->actingAs($accountant)
+        ->test(FeesCollect::class)
+        ->assertOk()
+        ->assertSet('enrollmentQueryId', '')
+        ->assertSet('selectedEnrollmentId', '')
+        ->assertSee('data-test="collect-search-empty"', false);
+
+    expect($component->get('searchEnrollments'))->toHaveCount(0);
+
+    $component->set('search', ['ADM-101'])
+        ->assertSet('search', '')
+        ->set('search', 'ADM-101');
+
+    expect($component->get('searchEnrollments')->pluck('id')->all())->toBe([$enrollment->id]);
+
+    $component->call('selectEnrollment', $enrollment->id)
+        ->set('paymentMode', ['cash'])
+        ->assertSet('paymentMode', PaymentMode::Cash->value)
+        ->set('allocationMode', 'bogus')
+        ->assertSet('allocationMode', 'auto')
+        ->set('manualInputs', 'not-an-array')
+        ->assertSet('manualInputs', [])
+        ->set('amountInput', ['10000'])
+        ->call('collectPayment')
+        ->assertHasErrors(['amountInput']);
 });

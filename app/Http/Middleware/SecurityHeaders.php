@@ -23,8 +23,8 @@ class SecurityHeaders
         $isTokenPage = $request->is('reset-password/*', 'invitations/*', 'email/verify/*');
         $response->headers->set('Referrer-Policy', $isTokenPage ? 'no-referrer' : 'strict-origin-when-cross-origin');
 
-        // Keep token pages out of the browser's own cache, which matters on shared school computers.
-        if ($isTokenPage) {
+        // Keep token pages and printable fee receipts out of the browser's own cache, which matters on shared school computers.
+        if ($isTokenPage || $request->is('*/fees/receipts/*', '*/family/receipts/*')) {
             $response->headers->set('Cache-Control', 'no-store, private');
         }
 

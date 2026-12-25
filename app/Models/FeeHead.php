@@ -121,4 +121,21 @@ class FeeHead extends Model
     {
         return $this->hasMany(EnrollmentOptionalHead::class);
     }
+
+    /**
+     * Build a deterministic optimistic-concurrency version token for this persisted fee head state.
+     */
+    public function versionToken(): string
+    {
+        return hash('sha256', json_encode([
+            (string) ($this->getKey() ?? ''),
+            $this->name,
+            $this->code,
+            $this->applies_to->value,
+            $this->is_optional,
+            $this->sort_order,
+            $this->is_active,
+            $this->updated_at?->format('U.u') ?? '',
+        ], JSON_THROW_ON_ERROR));
+    }
 }

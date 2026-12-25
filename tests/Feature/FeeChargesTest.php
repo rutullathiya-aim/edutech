@@ -15,7 +15,10 @@ use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
-use App\Livewire\Fees\Setup as FeesSetup;
+use App\Livewire\Fees\Setup\ConcessionFormModal;
+use App\Livewire\Fees\Setup\GenerateChargesModal;
+use App\Livewire\Students\Fees\AssignConcessionModal;
+use App\Livewire\Students\Fees\OptionalHeadModal;
 use App\Livewire\Students\Show\Fees as StudentShowFees;
 use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
@@ -62,8 +65,7 @@ function createFeeChargeMember(School $school, SchoolRole $role, MembershipStatu
 {
     $user = User::factory()->create();
 
-    Membership::factory()
-        ->state(['status' => $status])
+    ($status === MembershipStatus::Disabled ? Membership::factory()->disabled() : Membership::factory()->active())
         ->for($user)
         ->for($school)
         ->create();
@@ -529,27 +531,30 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
     CurrentSchool::set($school);
     setPermissionsTeamId($school->id);
 
-    $setup = Livewire::actingAs($admin)->test(FeesSetup::class);
-
-    $setup->call('setTab', 'concessions')
-        ->call('openCreateConcessionModal')
-        ->set('concessionName', 'Staff Child')
-        ->set('concessionKind', ConcessionKind::Percent->value)
-        ->set('concessionValueInput', '10')
-        ->set('concessionFeeHeadIds', [$tuition->id])
-        ->call('saveConcessionType')
-        ->assertHasNoErrors();
+    Livewire::actingAs($admin)
+        ->test(ConcessionFormModal::class)
+        ->call('openCreateModal')
+        ->set('form.name', 'Staff Child')
+        ->set('form.kind', ConcessionKind::Percent->value)
+        ->set('form.value', '10')
+        ->set('form.fee_head_ids', [$tuition->id])
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched(ConcessionFormModal::CONCESSIONS_CHANGED_EVENT);
 
     $concession = ConcessionType::query()->where('name', 'Staff Child')->firstOrFail();
     expect($concession->value)->toBe(1_000);
 
-    $setup->call('setTab', 'structure')
-        ->call('openGenerateModal')
-        ->assertSet('previewChargesCount', 4)
-        ->assertSet('previewStudentsCount', 1)
-        ->assertSet('previewNetPaise', 4_000_000)
-        ->call('confirmGenerateCharges')
-        ->assertSet('showGenerateModal', false);
+    $generate = Livewire::actingAs($admin)
+        ->test(GenerateChargesModal::class)
+        ->call('openModal', $year->id);
+
+    expect($generate->instance()->preview?->chargesCreated)->toBe(4)
+        ->and($generate->instance()->preview?->studentsAffected)->toBe(1)
+        ->and($generate->instance()->preview?->netAmountPaise)->toBe(4_000_000);
+
+    $generate->call('confirm')
+        ->assertSet('showModal', false);
 
     expect(FeeCharge::query()->where('enrollment_id', $enrollment->id)->count())->toBe(4);
 
@@ -573,24 +578,32 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
         ->assertDontSee('data-test="assign-optional-head-button"', false);
 
     Livewire::actingAs($accountant)
-        ->test(StudentShowFees::class, ['student' => $student])
-        ->call('openAssignConcessionModal')
+        ->test(AssignConcessionModal::class, ['studentId' => $student->id])
         ->assertForbidden();
 
     // 4) Owner sees yearly preview when setting optional override, assigns concession & optional head, and syncs charges.
+    Livewire::actingAs($owner)
+        ->test(AssignConcessionModal::class, ['studentId' => $student->id])
+        ->call('openModal', $enrollment->id)
+        ->set('concessionTypeId', $concession->id)
+        ->set('reason', 'Staff child approval')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('showModal', false)
+        ->assertDispatched(StudentShowFees::LEDGER_CHANGED_EVENT);
+
+    Livewire::actingAs($owner)
+        ->test(OptionalHeadModal::class, ['studentId' => $student->id])
+        ->call('openModal', $enrollment->id)
+        ->set('feeHeadId', $bus->id)
+        ->set('overrideAmount', '1,800')
+        ->assertSee('₹1,800.00 per instalment × 4 instalments = ₹7,200.00 yearly total')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched(StudentShowFees::LEDGER_CHANGED_EVENT);
+
     $showOwner = Livewire::actingAs($owner)
         ->test(StudentShowFees::class, ['student' => $student])
-        ->call('openAssignConcessionModal')
-        ->set('assignConcessionTypeId', $concession->id)
-        ->set('assignConcessionReason', 'Staff child approval')
-        ->call('saveEnrollmentConcession')
-        ->assertHasNoErrors()
-        ->call('openOptionalHeadModal')
-        ->set('optionalFeeHeadId', $bus->id)
-        ->set('optionalOverrideInput', '1,800')
-        ->assertSee('₹1,800.00 per instalment × 4 instalments = ₹7,200.00 yearly total')
-        ->call('saveOptionalHead')
-        ->assertHasNoErrors()
         ->call('syncStudentCharges')
         ->assertSee('₹43,200.00');
 
@@ -601,8 +614,10 @@ test('Fees\Setup manages concessions and generates charges via preview modal; St
 
     // Removing optional head + syncing cancels the unpaid Bus charges cleanly on the ledger.
     $optAssignment = EnrollmentOptionalHead::query()->where('enrollment_id', $enrollment->id)->firstOrFail();
-    $showOwner->call('removeOptionalHead', $optAssignment->id)
-        ->assertHasNoErrors()
+    $showOwner->call('confirmRemove', 'optional_head', $optAssignment->id)
+        ->assertSet('showRemoveModal', true)
+        ->call('remove')
+        ->assertSet('showRemoveModal', false)
         ->call('syncStudentCharges')
         ->assertSee('₹36,000.00');
     expect(EnrollmentOptionalHead::query()->where('enrollment_id', $enrollment->id)->count())->toBe(0)

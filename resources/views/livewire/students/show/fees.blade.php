@@ -4,7 +4,7 @@
     $ledger = $this->feeLedger;
     $feeEnrollment = $ledger['enrollment'];
     $isYearClosed = $ledger['is_year_closed'];
-    $assignedConcessionIds = $ledger['concessions']->pluck('concession_type_id')->all();
+    $canChangeLedger = $this->canManageFees && ! $isYearClosed;
 @endphp
 
 <div class="space-y-6" data-test="fees-tab-content">
@@ -50,8 +50,8 @@
 
             <div class="flex flex-wrap items-center gap-2">
                 @if ($isYearClosed)
-                    <flux:badge color="amber" size="sm" data-test="fee-closed-year-badge">
-                        &#9679; {{ __('Closed academic year (read-only)') }}
+                    <flux:badge color="amber" size="sm" icon="lock-closed" data-test="fee-closed-year-badge">
+                        {{ __('Closed academic year (read-only)') }}
                     </flux:badge>
                 @elseif ($this->canManageFees)
                     <flux:button
@@ -59,6 +59,8 @@
                         variant="outline"
                         icon="arrow-path"
                         wire:click="syncStudentCharges"
+                        wire:loading.attr="disabled"
+                        wire:target="syncStudentCharges"
                         data-test="sync-student-charges-button"
                     >
                         {{ __("Sync this student's charges") }}
@@ -115,12 +117,12 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <flux:heading size="lg">{{ __('Fee charges by instalment') }}</flux:heading>
 
-                @if ($this->canManageFees && ! $ledger['is_year_closed'])
+                @if ($canChangeLedger)
                     <flux:button
                         size="sm"
                         variant="ghost"
                         icon="plus"
-                        wire:click="openManualChargeModal"
+                        wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\Fees\ManualChargeModal::OPEN_EVENT) }}, { enrollmentId: {{ \Illuminate\Support\Js::from($feeEnrollment->id) }} })"
                         data-test="add-manual-charge-button"
                     >
                         {{ __('Add manual charge') }}
@@ -155,7 +157,7 @@
                                     <flux:table.column align="end">{{ __('Concession') }}</flux:table.column>
                                     <flux:table.column align="end">{{ __('Paid') }}</flux:table.column>
                                     <flux:table.column align="end">{{ __('Owed') }}</flux:table.column>
-                                    @if ($this->canManageFees && ! $ledger['is_year_closed'])
+                                    @if ($canChangeLedger)
                                         <flux:table.column align="end">{{ __('Action') }}</flux:table.column>
                                     @endif
                                 </flux:table.columns>
@@ -167,10 +169,10 @@
                                                 <div>
                                                     <span>{{ $charge->feeHead->name }}</span>
                                                     @if ($charge->kind !== \App\Enums\FeeChargeKind::Structure)
-                                                        <flux:badge size="sm" color="sky">{{ $charge->kind->label() }}</flux:badge>
+                                                        <flux:badge size="sm" color="sky" icon="tag">{{ $charge->kind->label() }}</flux:badge>
                                                     @endif
                                                     @if ($charge->isCancelled())
-                                                        <flux:badge size="sm" color="zinc">{{ __('Cancelled') }}</flux:badge>
+                                                        <flux:badge size="sm" color="zinc" icon="x-circle">{{ __('Cancelled') }}</flux:badge>
                                                     @endif
                                                 </div>
                                                 @if ($charge->description !== null && $charge->description !== '')
@@ -185,13 +187,13 @@
                                             <flux:table.cell align="end">{{ \App\Support\Money::format($charge->concession_paise) }}</flux:table.cell>
                                             <flux:table.cell align="end">{{ \App\Support\Money::format($charge->paid_paise) }}</flux:table.cell>
                                             <flux:table.cell align="end" class="font-semibold">{{ \App\Support\Money::format($charge->owedPaise()) }}</flux:table.cell>
-                                            @if ($this->canManageFees && ! $ledger['is_year_closed'])
+                                            @if ($canChangeLedger)
                                                 <flux:table.cell align="end">
                                                     @if (! $charge->isCancelled() && $charge->paid_paise === 0)
                                                         <flux:button
                                                             size="sm"
                                                             variant="ghost"
-                                                            wire:click="openCancelChargeModal({{ \Illuminate\Support\Js::from($charge->id) }})"
+                                                            wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\Fees\CancelChargeModal::OPEN_EVENT) }}, { chargeId: {{ \Illuminate\Support\Js::from($charge->id) }} })"
                                                             data-test="cancel-charge-{{ $charge->id }}"
                                                         >
                                                             {{ __('Cancel') }}
@@ -214,12 +216,12 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <flux:heading size="lg">{{ __('Concessions') }}</flux:heading>
 
-                    @if ($this->canManageFees && ! $isYearClosed)
+                    @if ($canChangeLedger)
                         <flux:button
                             size="sm"
                             variant="primary"
                             icon="plus"
-                            wire:click="openAssignConcessionModal"
+                            wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\Fees\AssignConcessionModal::OPEN_EVENT) }}, { enrollmentId: {{ \Illuminate\Support\Js::from($feeEnrollment->id) }} })"
                             data-test="assign-concession-button"
                         >
                             {{ __('Assign') }}
@@ -236,19 +238,18 @@
                                 <div class="space-y-1">
                                     <div class="font-medium text-zinc-900 dark:text-white">
                                         {{ $assignment->concessionType->name }}
-                                        <flux:badge size="sm" color="green">{{ $this->formatConcessionValue($assignment->concessionType) }}</flux:badge>
+                                        <flux:badge size="sm" color="green" icon="receipt-percent">{{ $assignment->concessionType->formattedValue() }}</flux:badge>
                                     </div>
                                     <div class="text-xs text-zinc-500">
                                         {{ $assignment->reason }} · {{ __('Approved by :name', ['name' => $assignment->approvedBy->name]) }}
                                     </div>
                                 </div>
 
-                                @if ($this->canManageFees && ! $isYearClosed)
+                                @if ($canChangeLedger)
                                     <flux:button
                                         size="sm"
                                         variant="ghost"
-                                        wire:click="removeEnrollmentConcession({{ \Illuminate\Support\Js::from($assignment->id) }})"
-                                        wire:confirm="{{ __('Remove concession :name from this student?', ['name' => $assignment->concessionType->name]) }}"
+                                        wire:click="confirmRemove('concession', {{ \Illuminate\Support\Js::from($assignment->id) }})"
                                         data-test="remove-concession-{{ $assignment->id }}"
                                     >
                                         {{ __('Remove') }}
@@ -264,12 +265,12 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <flux:heading size="lg">{{ __('Optional fee heads') }}</flux:heading>
 
-                    @if ($this->canManageFees && ! $isYearClosed)
+                    @if ($canChangeLedger)
                         <flux:button
                             size="sm"
                             variant="primary"
                             icon="plus"
-                            wire:click="openOptionalHeadModal"
+                            wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Students\Fees\OptionalHeadModal::OPEN_EVENT) }}, { enrollmentId: {{ \Illuminate\Support\Js::from($feeEnrollment->id) }} })"
                             data-test="assign-optional-head-button"
                         >
                             {{ __('Add optional head') }}
@@ -295,12 +296,11 @@
                                     </div>
                                 </div>
 
-                                @if ($this->canManageFees && ! $isYearClosed)
+                                @if ($canChangeLedger)
                                     <flux:button
                                         size="sm"
                                         variant="ghost"
-                                        wire:click="removeOptionalHead({{ \Illuminate\Support\Js::from($optionalAssignment->id) }})"
-                                        wire:confirm="{{ __('Remove optional head :name from this student?', ['name' => $optionalAssignment->feeHead->name]) }}"
+                                        wire:click="confirmRemove('optional_head', {{ \Illuminate\Support\Js::from($optionalAssignment->id) }})"
                                         data-test="remove-optional-head-{{ $optionalAssignment->id }}"
                                     >
                                         {{ __('Remove') }}
@@ -351,7 +351,7 @@
                                     <div>
                                         {{ $receipt->receipt_number_formatted }}
                                         @if ($receipt->isCancelled())
-                                            <flux:badge size="sm" color="rose">{{ __('Cancelled') }}</flux:badge>
+                                            <flux:badge size="sm" color="rose" icon="x-circle">{{ __('Cancelled') }}</flux:badge>
                                         @endif
                                     </div>
                                     @if ($receipt->isCancelled() && $receipt->cancel_reason !== null)
@@ -380,7 +380,7 @@
                                                 <flux:button
                                                     size="sm"
                                                     variant="ghost"
-                                                    wire:click="openCancelReceiptModal({{ \Illuminate\Support\Js::from($receipt->id) }})"
+                                                    wire:click="$dispatch({{ \Illuminate\Support\Js::from(\App\Livewire\Fees\CancelReceiptModal::OPEN_EVENT) }}, { receiptId: {{ \Illuminate\Support\Js::from($receipt->id) }} })"
                                                     data-test="cancel-receipt-{{ $receipt->id }}"
                                                 >
                                                     {{ __('Cancel') }}
@@ -398,232 +398,38 @@
     @endif
 
     @if ($this->canManageFees)
-        <flux:modal wire:model.self="showAssignConcessionModal" @close="resetAssignConcessionModal" class="w-full max-w-md">
-            @if ($showAssignConcessionModal)
-                <form wire:submit="saveEnrollmentConcession" class="space-y-5">
+        <livewire:students.fees.assign-concession-modal :student-id="$studentId" :key="'assign-concession-modal'" />
+        <livewire:students.fees.optional-head-modal :student-id="$studentId" :key="'optional-head-modal'" />
+        <livewire:students.fees.manual-charge-modal :student-id="$studentId" :key="'manual-charge-modal'" />
+        <livewire:students.fees.cancel-charge-modal :student-id="$studentId" :key="'cancel-charge-modal'" />
+
+        <flux:modal name="remove-fee-assignment-modal" wire:model="showRemoveModal" class="w-full max-w-md" data-test="remove-fee-assignment-modal">
+            @if ($showRemoveModal)
+                <div class="space-y-6">
                     <div>
-                        <flux:heading size="lg">{{ __('Assign concession') }}</flux:heading>
-                        <flux:subheading>{{ __('Apply a school concession rule to this enrollment year.') }}</flux:subheading>
+                        <flux:heading size="lg">{{ __('Remove :name?', ['name' => $removingLabel ?? '']) }}</flux:heading>
+                        <flux:text class="mt-2">
+                            {{ $removingKind === 'concession'
+                                ? __('The concession stops applying to this student. Reapply concessions afterwards to update unpaid charges.')
+                                : __('The student is opted out of this optional fee head. Sync charges afterwards to update unpaid charges.') }}
+                        </flux:text>
                     </div>
 
-                    <div class="space-y-4">
-                        <flux:field>
-                            <flux:label>{{ __('Concession type') }}</flux:label>
-                            <flux:select wire:model="assignConcessionTypeId" data-test="assign-concession-select">
-                                <flux:select.option value="">{{ __('Select concession...') }}</flux:select.option>
-                                @foreach ($this->activeConcessionTypes as $typeOption)
-                                    @if (! in_array($typeOption->id, $assignedConcessionIds ?? [], true))
-                                        <flux:select.option :value="$typeOption->id" wire:key="concession-type-{{ $typeOption->id }}">
-                                            {{ $typeOption->name }} ({{ $this->formatConcessionValue($typeOption) }})
-                                        </flux:select.option>
-                                    @endif
-                                @endforeach
-                            </flux:select>
-                            <flux:error name="assignConcessionTypeId" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Approval reason') }}</flux:label>
-                            <flux:input
-                                type="text"
-                                wire:model="assignConcessionReason"
-                                maxlength="150"
-                                :placeholder="__('Sibling enrolled in Class 5 / Principal approval #42')"
-                                data-test="assign-concession-reason-input"
-                            />
-                            <flux:error name="assignConcessionReason" />
-                        </flux:field>
-                    </div>
-
-                    <div class="flex justify-end gap-2 pt-2">
+                    <div class="flex justify-end gap-2">
                         <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Cancel') }}
-                            </flux:button>
+                            <flux:button variant="filled" type="button" wire:loading.attr="disabled" wire:target="remove">{{ __('Keep') }}</flux:button>
                         </flux:modal.close>
-                        <flux:button type="submit" variant="primary" data-test="save-assign-concession-button">
-                            {{ __('Assign concession') }}
+
+                        <flux:button variant="danger" type="button" wire:click="remove" :loading="true" data-test="confirm-remove-fee-assignment-button">
+                            {{ __('Remove') }}
                         </flux:button>
                     </div>
-                </form>
-            @endif
-        </flux:modal>
-
-        <flux:modal wire:model.self="showOptionalHeadModal" @close="resetOptionalHeadModal" class="w-full max-w-md">
-            @if ($showOptionalHeadModal)
-                @php
-                    $optionalPreview = $this->optionalHeadPreviewSummary();
-                @endphp
-
-                <form wire:submit="saveOptionalHead" class="space-y-5">
-                    <div>
-                        <flux:heading size="lg">{{ __('Optional fee head') }}</flux:heading>
-                        <flux:subheading>{{ __('Opt student into an optional head or set a per-instalment override amount.') }}</flux:subheading>
-                    </div>
-
-                    <div class="space-y-4">
-                        <flux:field>
-                            <flux:label>{{ __('Fee head') }}</flux:label>
-                            <flux:select wire:model.live="optionalFeeHeadId" data-test="optional-head-select">
-                                <flux:select.option value="">{{ __('Select optional fee head...') }}</flux:select.option>
-                                @foreach ($this->activeOptionalFeeHeads as $optionalHeadOption)
-                                    <flux:select.option :value="$optionalHeadOption->id" wire:key="opt-head-{{ $optionalHeadOption->id }}">
-                                        {{ $optionalHeadOption->name }} ({{ $optionalHeadOption->code }})
-                                    </flux:select.option>
-                                @endforeach
-                            </flux:select>
-                            <flux:error name="optionalFeeHeadId" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Amount per instalment (₹)') }}</flux:label>
-                            <flux:input
-                                type="text"
-                                inputmode="decimal"
-                                wire:model.live.debounce.250ms="optionalOverrideInput"
-                                :placeholder="__('Leave blank for class fee structure amount')"
-                                data-test="optional-override-input"
-                            />
-                            <flux:description>{{ __('Charged once per applicable instalment. Leave blank to use the class structure rate.') }}</flux:description>
-                            <flux:error name="optionalOverrideInput" />
-                        </flux:field>
-
-                        @if ($optionalPreview['installment_count'] > 0 && ! $optionalPreview['parse_error'])
-                            <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-300" data-test="optional-override-yearly-preview">
-                                @if ($optionalPreview['is_override'] && $optionalPreview['per_installment_paise'] !== null && $optionalPreview['yearly_total_paise'] !== null)
-                                    {{ __(':amount per instalment × :count :unit = :yearly yearly total', [
-                                        'amount' => \App\Support\Money::format($optionalPreview['per_installment_paise']),
-                                        'count' => $optionalPreview['installment_count'],
-                                        'unit' => $optionalPreview['installment_count'] === 1 ? __('instalment') : __('instalments'),
-                                        'yearly' => \App\Support\Money::format($optionalPreview['yearly_total_paise']),
-                                    ]) }}
-                                @elseif ($optionalPreview['yearly_total_paise'] !== null)
-                                    {{ __('Class default: :yearly yearly total across :count :unit.', [
-                                        'yearly' => \App\Support\Money::format($optionalPreview['yearly_total_paise']),
-                                        'count' => $optionalPreview['installment_count'],
-                                        'unit' => $optionalPreview['installment_count'] === 1 ? __('instalment') : __('instalments'),
-                                    ]) }}
-                                @endif
-                            </div>
-                        @endif
-                    </div>
-
-                    <div class="flex justify-end gap-2 pt-2">
-                        <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Cancel') }}
-                            </flux:button>
-                        </flux:modal.close>
-                        <flux:button type="submit" variant="primary" data-test="save-optional-head-button">
-                            {{ __('Save optional head') }}
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
-
-        <flux:modal wire:model.self="showManualChargeModal" @close="resetManualChargeModal" class="w-full max-w-md" data-test="manual-charge-modal">
-            @if ($showManualChargeModal)
-                <form wire:submit="saveManualCharge" class="space-y-5">
-                    <div>
-                        <flux:heading size="lg">{{ __('Add manual charge') }}</flux:heading>
-                        <flux:subheading>{{ __('Create an ad-hoc charge such as ID card, excursion, or library fine.') }}</flux:subheading>
-                    </div>
-
-                    <div class="space-y-4">
-                        <flux:field>
-                            <flux:label>{{ __('Fee head') }}</flux:label>
-                            <flux:select wire:model="manualFeeHeadId" data-test="manual-charge-head-select">
-                                <flux:select.option value="">{{ __('Select fee head...') }}</flux:select.option>
-                                @foreach ($this->activeFeeHeads as $feeHeadOption)
-                                    <flux:select.option :value="$feeHeadOption->id" wire:key="manual-head-{{ $feeHeadOption->id }}">
-                                        {{ $feeHeadOption->name }} ({{ $feeHeadOption->code }})
-                                    </flux:select.option>
-                                @endforeach
-                            </flux:select>
-                            <flux:error name="manualFeeHeadId" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Amount (₹)') }}</flux:label>
-                            <flux:input
-                                type="text"
-                                inputmode="decimal"
-                                wire:model="manualAmountInput"
-                                placeholder="500.00"
-                                data-test="manual-charge-amount-input"
-                            />
-                            <flux:error name="manualAmountInput" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Due date') }}</flux:label>
-                            <x-date-picker wire:model="manualDueDate" data-test="manual-charge-due-date-input" />
-                            <flux:error name="manualDueDate" />
-                        </flux:field>
-
-                        <flux:field>
-                            <flux:label>{{ __('Description') }}</flux:label>
-                            <flux:input
-                                type="text"
-                                wire:model="manualDescription"
-                                :placeholder="__('Replacement school ID card')"
-                                data-test="manual-charge-description-input"
-                            />
-                            <flux:error name="manualDescription" />
-                        </flux:field>
-                    </div>
-
-                    <div class="flex justify-end gap-2 pt-2">
-                        <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Cancel') }}
-                            </flux:button>
-                        </flux:modal.close>
-                        <flux:button type="submit" variant="primary" data-test="save-manual-charge-button">
-                            {{ __('Add charge') }}
-                        </flux:button>
-                    </div>
-                </form>
-            @endif
-        </flux:modal>
-
-        <flux:modal wire:model.self="showCancelChargeModal" @close="resetCancelChargeModal" class="w-full max-w-md" data-test="cancel-charge-modal">
-            @if ($showCancelChargeModal)
-                <form wire:submit="confirmCancelCharge" class="space-y-5">
-                    <div>
-                        <flux:heading size="lg">{{ __('Cancel fee charge') }}</flux:heading>
-                        <flux:subheading>{{ __('Cancelled charges remain visible in the audit history and no longer count toward balance owed.') }}</flux:subheading>
-                    </div>
-
-                    <flux:field>
-                        <flux:label>{{ __('Cancellation reason') }}</flux:label>
-                        <flux:input
-                            type="text"
-                            wire:model="cancelChargeReason"
-                            :placeholder="__('Student waived / billed under wrong head')"
-                            data-test="cancel-charge-reason-input"
-                        />
-                        <flux:description>{{ __('Minimum 5 characters.') }}</flux:description>
-                        <flux:error name="cancelChargeReason" />
-                    </flux:field>
-
-                    <div class="flex justify-end gap-2 pt-2">
-                        <flux:modal.close>
-                            <flux:button type="button" variant="ghost">
-                                {{ __('Keep charge') }}
-                            </flux:button>
-                        </flux:modal.close>
-                        <flux:button type="submit" variant="danger" data-test="confirm-cancel-charge-button">
-                            {{ __('Cancel charge') }}
-                        </flux:button>
-                    </div>
-                </form>
+                </div>
             @endif
         </flux:modal>
     @endif
 
     @if ($this->canCancelReceipts)
-        @include('livewire.fees.partials.cancel-receipt-modal')
+        <livewire:fees.cancel-receipt-modal :student-id="$studentId" :key="'cancel-receipt-modal'" />
     @endif
 </div>

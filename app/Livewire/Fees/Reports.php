@@ -6,8 +6,8 @@ use App\Actions\Fees\Reports\ExportFeeReportXlsx;
 use App\Actions\Fees\Reports\GetClassSummaryReport;
 use App\Actions\Fees\Reports\GetDayBookReport;
 use App\Actions\Fees\Reports\GetDefaultersReport;
+use App\Enums\FeeReportTab;
 use App\Models\AcademicYear;
-use App\Models\FeeCharge;
 use App\Models\FeeInstallment;
 use App\Models\FeeReceipt;
 use App\Models\School;
@@ -19,10 +19,10 @@ use App\Tenant\CurrentSchool;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -31,6 +31,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * School fee reports: Day Book, Defaulters (with sensitive phone gating), and Class-wise Summary + XLSX exports.
+ *
+ * Filters are typed mixed because they come from the query string and wire:model; the helpers below type them.
+ * Report computeds never write to the error bag: they return their filter errors under an `errors` key.
  *
  * @property-read School $school
  * @property-read EloquentCollection<int, AcademicYear> $academicYears
@@ -47,35 +50,82 @@ class Reports extends Component
 {
     use WithPagination;
 
-    #[Url(as: 'tab', except: 'day-book')]
+    private const array EMPTY_DAY_BOOK = [
+        'active_count' => 0,
+        'total_collected_paise' => 0,
+        'cancelled_count' => 0,
+        'cancelled_total_paise' => 0,
+        'by_mode' => [],
+        'by_collector' => [],
+        'active_receipts' => [],
+        'active_paginator' => null,
+        'cancelled_receipts' => [],
+        'cancelled_paginator' => null,
+        'errors' => [],
+    ];
+
+    private const array EMPTY_DEFAULTERS = [
+        'academic_year_name' => '',
+        'defaulters_count' => 0,
+        'total_outstanding_paise' => 0,
+        'rows' => [],
+        'paginator' => null,
+        'errors' => [],
+    ];
+
+    private const array EMPTY_CLASS_SUMMARY = [
+        'academic_year_name' => '',
+        'rows' => [],
+        'totals' => [
+            'students_count' => 0,
+            'demanded_paise' => 0,
+            'concession_paise' => 0,
+            'net_demanded_paise' => 0,
+            'collected_paise' => 0,
+            'outstanding_paise' => 0,
+            'collection_percentage' => null,
+        ],
+    ];
+
+    /** Server-locked visible tab, kept in the URL; changed only through setTab(). */
+    #[Locked]
+    #[Url(as: 'tab', keep: true, history: false)]
     public string $activeTab = 'day-book';
 
+    /** Day Book start date (Y-m-d). Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $dayBookStart = '';
+    public mixed $dayBookStart = '';
 
+    /** Day Book end date (Y-m-d). Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $dayBookEnd = '';
+    public mixed $dayBookEnd = '';
 
+    /** Defaulters academic year ULID. Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $defaultersYearId = '';
+    public mixed $defaultersYearId = '';
 
+    /** Defaulters as-of date (Y-m-d). Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $defaultersAsOfDate = '';
+    public mixed $defaultersAsOfDate = '';
 
+    /** Defaulters class ULID filter. Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $defaultersClassId = '';
+    public mixed $defaultersClassId = '';
 
+    /** Defaulters section ULID filter. Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $defaultersSectionId = '';
+    public mixed $defaultersSectionId = '';
 
+    /** Defaulters instalment ULID filter. Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $defaultersInstallmentId = '';
+    public mixed $defaultersInstallmentId = '';
 
+    /** Class summary academic year ULID. Not locked because it is bound with wire:model.live. */
     #[Url(except: '')]
-    public string $summaryYearId = '';
+    public mixed $summaryYearId = '';
 
     /**
-     * Re-authorize viewing fee reports on every Livewire request.
+     * Re-authorize viewing fee reports on every Livewire request, exports included.
      */
     public function boot(): void
     {
@@ -83,39 +133,25 @@ class Reports extends Component
     }
 
     /**
-     * Authorize viewing fee reports and initialize sane date and academic-year defaults.
+     * Normalize the URL filters and fill date and academic-year defaults.
      */
     public function mount(): void
     {
-        $this->activeTab = in_array($this->activeTab, ['day-book', 'defaulters', 'class-summary'], true)
-            ? $this->activeTab
-            : 'day-book';
+        $this->activeTab = FeeReportTab::resolve($this->activeTab)->value;
 
-        $todayStr = $this->school->today()->toDateString();
+        $today = $this->school->today()->toDateString();
+        $this->dayBookStart = $this->textFilter($this->dayBookStart) ?: $today;
+        $this->dayBookEnd = $this->textFilter($this->dayBookEnd) ?: $today;
+        $this->defaultersAsOfDate = $this->textFilter($this->defaultersAsOfDate) ?: $today;
+        $this->defaultersClassId = $this->ulidFilter($this->defaultersClassId) ?? '';
+        $this->defaultersSectionId = $this->ulidFilter($this->defaultersSectionId) ?? '';
+        $this->defaultersInstallmentId = $this->ulidFilter($this->defaultersInstallmentId) ?? '';
 
-        if ($this->dayBookStart === '') {
-            $this->dayBookStart = $todayStr;
-        }
-
-        if ($this->dayBookEnd === '') {
-            $this->dayBookEnd = $todayStr;
-        }
-
-        if ($this->defaultersAsOfDate === '') {
-            $this->defaultersAsOfDate = $todayStr;
-        }
-
-        $defaultYear = $this->academicYears->firstWhere('is_current', true)
-            ?? $this->academicYears->first();
+        $defaultYear = $this->academicYears->firstWhere('is_current', true) ?? $this->academicYears->first();
         $defaultYearId = $defaultYear instanceof AcademicYear ? $defaultYear->id : '';
 
-        if ($this->defaultersYearId === '' || ! $this->academicYears->contains('id', $this->defaultersYearId)) {
-            $this->defaultersYearId = $defaultYearId;
-        }
-
-        if ($this->summaryYearId === '' || ! $this->academicYears->contains('id', $this->summaryYearId)) {
-            $this->summaryYearId = $defaultYearId;
-        }
+        $this->defaultersYearId = $this->knownYearId($this->defaultersYearId) ?? $defaultYearId;
+        $this->summaryYearId = $this->knownYearId($this->summaryYearId) ?? $defaultYearId;
     }
 
     /**
@@ -123,9 +159,8 @@ class Reports extends Component
      */
     public function updatedDayBookStart(): void
     {
-        $this->resetPage('activePage');
-        $this->resetPage('cancelledPage');
-        unset($this->dayBookReport);
+        $this->dayBookStart = $this->textFilter($this->dayBookStart);
+        $this->resetDayBookPages();
     }
 
     /**
@@ -133,16 +168,16 @@ class Reports extends Component
      */
     public function updatedDayBookEnd(): void
     {
-        $this->resetPage('activePage');
-        $this->resetPage('cancelledPage');
-        unset($this->dayBookReport);
+        $this->dayBookEnd = $this->textFilter($this->dayBookEnd);
+        $this->resetDayBookPages();
     }
 
     /**
-     * Clear dependent section and instalment filters and pagination when Defaulters academic year changes.
+     * Clear dependent section and instalment filters and pagination when the Defaulters academic year changes.
      */
     public function updatedDefaultersYearId(): void
     {
+        $this->defaultersYearId = $this->knownYearId($this->defaultersYearId) ?? '';
         $this->defaultersSectionId = '';
         $this->defaultersInstallmentId = '';
         $this->resetPage('defaultersPage');
@@ -150,10 +185,11 @@ class Reports extends Component
     }
 
     /**
-     * Clear section filter and pagination when Defaulters class filter changes.
+     * Clear the section filter and pagination when the Defaulters class filter changes.
      */
     public function updatedDefaultersClassId(): void
     {
+        $this->defaultersClassId = $this->ulidFilter($this->defaultersClassId) ?? '';
         $this->defaultersSectionId = '';
         $this->resetPage('defaultersPage');
         unset($this->defaultersSections, $this->defaultersReport);
@@ -164,6 +200,7 @@ class Reports extends Component
      */
     public function updatedDefaultersAsOfDate(): void
     {
+        $this->defaultersAsOfDate = $this->textFilter($this->defaultersAsOfDate);
         $this->resetPage('defaultersPage');
         unset($this->defaultersReport);
     }
@@ -173,6 +210,7 @@ class Reports extends Component
      */
     public function updatedDefaultersSectionId(): void
     {
+        $this->defaultersSectionId = $this->ulidFilter($this->defaultersSectionId) ?? '';
         $this->resetPage('defaultersPage');
         unset($this->defaultersReport);
     }
@@ -182,19 +220,26 @@ class Reports extends Component
      */
     public function updatedDefaultersInstallmentId(): void
     {
+        $this->defaultersInstallmentId = $this->ulidFilter($this->defaultersInstallmentId) ?? '';
         $this->resetPage('defaultersPage');
         unset($this->defaultersReport);
     }
 
     /**
-     * Switch the visible report tab cleanly.
+     * Normalize the class summary year to one of the school's years.
      */
-    public function setTab(mixed $tab = 'day-book'): void
+    public function updatedSummaryYearId(): void
     {
-        if (is_string($tab) && in_array($tab, ['day-book', 'defaulters', 'class-summary'], true)) {
-            $this->activeTab = $tab;
-            $this->resetValidation();
-        }
+        $this->summaryYearId = $this->knownYearId($this->summaryYearId) ?? '';
+        unset($this->classSummaryReport);
+    }
+
+    /**
+     * Switch the visible report tab.
+     */
+    public function setTab(mixed $tab): void
+    {
+        $this->activeTab = FeeReportTab::resolve($tab)->value;
     }
 
     /**
@@ -202,13 +247,10 @@ class Reports extends Component
      */
     public function selectToday(): void
     {
-        $todayStr = $this->school->today()->toDateString();
-        $this->dayBookStart = $todayStr;
-        $this->dayBookEnd = $todayStr;
-        $this->resetValidation();
-        $this->resetPage('activePage');
-        $this->resetPage('cancelledPage');
-        unset($this->dayBookReport);
+        $today = $this->school->today()->toDateString();
+        $this->dayBookStart = $today;
+        $this->dayBookEnd = $today;
+        $this->resetDayBookPages();
     }
 
     /**
@@ -219,10 +261,7 @@ class Reports extends Component
         $today = $this->school->today();
         $this->dayBookStart = $today->startOfMonth()->toDateString();
         $this->dayBookEnd = $today->toDateString();
-        $this->resetValidation();
-        $this->resetPage('activePage');
-        $this->resetPage('cancelledPage');
-        unset($this->dayBookReport);
+        $this->resetDayBookPages();
     }
 
     /**
@@ -230,21 +269,12 @@ class Reports extends Component
      */
     public function exportDayBook(ExportFeeReportXlsx $exporter): ?StreamedResponse
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $this->authorize('viewAny', FeeReceipt::class);
+        $actor = $this->actor();
 
         try {
-            return $exporter->downloadDayBook($actor, $this->dayBookStart, $this->dayBookEnd);
+            return $exporter->downloadDayBook($actor, $this->textFilter($this->dayBookStart), $this->textFilter($this->dayBookEnd));
         } catch (ValidationException $exception) {
-            $firstMessage = collect($exception->errors())->flatten()->first();
-            Flux::toast(variant: 'danger', text: is_string($firstMessage) ? $firstMessage : __('Unable to export day book.'));
-
-            return null;
+            return $this->exportFailed($exception, __('Unable to export day book.'));
         }
     }
 
@@ -253,36 +283,26 @@ class Reports extends Component
      */
     public function exportDefaulters(ExportFeeReportXlsx $exporter): ?StreamedResponse
     {
-        $actor = auth()->user();
+        $actor = $this->actor();
+        $filters = $this->defaultersFilters();
 
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        $this->authorize('viewAny', FeeCharge::class);
-
-        if (! Str::isUlid($this->defaultersYearId)) {
-            throw (new ModelNotFoundException)->setModel(AcademicYear::class, [$this->defaultersYearId]);
-        }
-
-        $year = AcademicYear::query()->findOrFail($this->defaultersYearId);
-        $schoolClass = $this->defaultersClassId !== '' && Str::isUlid($this->defaultersClassId)
-            ? SchoolClass::query()->findOrFail($this->defaultersClassId)
-            : null;
-        $section = $this->defaultersSectionId !== '' && Str::isUlid($this->defaultersSectionId)
-            ? Section::query()->findOrFail($this->defaultersSectionId)
-            : null;
-        $installment = $this->defaultersInstallmentId !== '' && Str::isUlid($this->defaultersInstallmentId)
-            ? FeeInstallment::query()->findOrFail($this->defaultersInstallmentId)
-            : null;
-
-        try {
-            return $exporter->downloadDefaulters($actor, $year, $this->defaultersAsOfDate, $schoolClass, $section, $installment);
-        } catch (ValidationException $exception) {
-            $firstMessage = collect($exception->errors())->flatten()->first();
-            Flux::toast(variant: 'danger', text: is_string($firstMessage) ? $firstMessage : __('Unable to export defaulters list.'));
+        if (! $filters['year'] instanceof AcademicYear) {
+            Flux::toast(variant: 'danger', text: __('Select an academic year to export.'));
 
             return null;
+        }
+
+        try {
+            return $exporter->downloadDefaulters(
+                $actor,
+                $filters['year'],
+                $this->textFilter($this->defaultersAsOfDate),
+                $filters['class'],
+                $filters['section'],
+                $filters['installment'],
+            );
+        } catch (ValidationException $exception) {
+            return $this->exportFailed($exception, __('Unable to export defaulters list.'));
         }
     }
 
@@ -291,27 +311,19 @@ class Reports extends Component
      */
     public function exportClassSummary(ExportFeeReportXlsx $exporter): ?StreamedResponse
     {
-        $actor = auth()->user();
+        $actor = $this->actor();
+        $year = $this->findYear($this->summaryYearId);
 
-        if (! $actor instanceof User) {
-            abort(403);
+        if (! $year instanceof AcademicYear) {
+            Flux::toast(variant: 'danger', text: __('Select an academic year to export.'));
+
+            return null;
         }
-
-        $this->authorize('viewAny', FeeCharge::class);
-
-        if (! Str::isUlid($this->summaryYearId)) {
-            throw (new ModelNotFoundException)->setModel(AcademicYear::class, [$this->summaryYearId]);
-        }
-
-        $year = AcademicYear::query()->findOrFail($this->summaryYearId);
 
         try {
             return $exporter->downloadClassSummary($actor, $year);
         } catch (ValidationException $exception) {
-            $firstMessage = collect($exception->errors())->flatten()->first();
-            Flux::toast(variant: 'danger', text: is_string($firstMessage) ? $firstMessage : __('Unable to export class-wise summary.'));
-
-            return null;
+            return $this->exportFailed($exception, __('Unable to export class-wise summary.'));
         }
     }
 
@@ -325,7 +337,7 @@ class Reports extends Component
     }
 
     /**
-     * List school academic years newest first.
+     * List school academic years, current first, then newest.
      *
      * @return EloquentCollection<int, AcademicYear>
      */
@@ -333,6 +345,7 @@ class Reports extends Component
     public function academicYears(): EloquentCollection
     {
         return AcademicYear::query()
+            ->select(['id', 'school_id', 'name', 'is_current', 'starts_on'])
             ->orderByDesc('is_current')
             ->orderByDesc('starts_on')
             ->get();
@@ -347,6 +360,7 @@ class Reports extends Component
     public function classes(): EloquentCollection
     {
         return SchoolClass::query()
+            ->select(['id', 'school_id', 'name', 'sort_order'])
             ->active()
             ->ordered()
             ->orderBy('name')
@@ -361,17 +375,18 @@ class Reports extends Component
     #[Computed]
     public function defaultersSections(): EloquentCollection
     {
-        if ($this->defaultersYearId === '' || ! Str::isUlid($this->defaultersYearId)) {
+        $yearId = $this->ulidFilter($this->defaultersYearId);
+
+        if ($yearId === null) {
             return new EloquentCollection;
         }
 
-        $classFilter = $this->defaultersClassId !== '' && Str::isUlid($this->defaultersClassId)
-            ? $this->defaultersClassId
-            : '';
+        $classId = $this->ulidFilter($this->defaultersClassId);
 
         return Section::query()
-            ->where('academic_year_id', $this->defaultersYearId)
-            ->when($classFilter !== '', fn ($query) => $query->where('class_id', $classFilter))
+            ->select(['id', 'school_id', 'academic_year_id', 'class_id', 'name'])
+            ->where('academic_year_id', $yearId)
+            ->when($classId !== null, fn ($query) => $query->where('class_id', $classId))
             ->with('schoolClass:id,name,sort_order')
             ->orderBy('name')
             ->get()
@@ -387,12 +402,15 @@ class Reports extends Component
     #[Computed]
     public function defaultersInstallments(): EloquentCollection
     {
-        if ($this->defaultersYearId === '' || ! Str::isUlid($this->defaultersYearId)) {
+        $yearId = $this->ulidFilter($this->defaultersYearId);
+
+        if ($yearId === null) {
             return new EloquentCollection;
         }
 
         return FeeInstallment::query()
-            ->where('academic_year_id', $this->defaultersYearId)
+            ->select(['id', 'school_id', 'academic_year_id', 'name', 'due_date', 'sort_order'])
+            ->where('academic_year_id', $yearId)
             ->ordered()
             ->get();
     }
@@ -407,99 +425,77 @@ class Reports extends Component
     }
 
     /**
-     * Compute the Day Book report safely, mapping range errors into Livewire validation state.
+     * Compute the Day Book report, returning range errors under `errors` keyed by filter property.
      *
      * @return array<string, mixed>
      */
     #[Computed]
     public function dayBookReport(): array
     {
-        $actor = auth()->user();
-
-        if (! $actor instanceof User) {
-            return $this->emptyDayBook();
-        }
+        $startDate = $this->textFilter($this->dayBookStart);
+        $endDate = $this->textFilter($this->dayBookEnd);
 
         try {
-            return app(GetDayBookReport::class)->handle(
-                actor: $actor,
-                startDate: $this->dayBookStart,
-                endDate: $this->dayBookEnd,
+            return [...app(GetDayBookReport::class)->handle(
+                actor: $this->actor(),
+                startDate: $startDate,
+                endDate: $endDate,
                 maxRangeDays: GetDayBookReport::SCREEN_MAX_DAYS,
                 perPage: GetDayBookReport::DEFAULT_PER_PAGE,
                 activePage: $this->getPage('activePage'),
                 cancelledPage: $this->getPage('cancelledPage'),
-            );
+            ), 'errors' => []];
         } catch (ValidationException $exception) {
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
+            return [
+                ...self::EMPTY_DAY_BOOK,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'errors' => $this->firstErrors($exception, [
                     'start_date' => 'dayBookStart',
                     'end_date' => 'dayBookEnd',
-                    default => $key,
-                };
-
-                foreach ($messages as $message) {
-                    $this->addError($targetKey, $message);
-                }
-            }
-
-            return $this->emptyDayBook();
+                ], 'dayBookStart'),
+            ];
         }
     }
 
     /**
-     * Compute the Defaulters report safely for the selected filters.
+     * Compute the Defaulters report for the selected filters, returning filter errors under `errors`.
      *
      * @return array<string, mixed>
      */
     #[Computed]
     public function defaultersReport(): array
     {
-        $actor = auth()->user();
-        $year = $this->defaultersYearId !== '' && Str::isUlid($this->defaultersYearId)
-            ? AcademicYear::query()->find($this->defaultersYearId)
-            : null;
+        $actor = $this->actor();
+        $asOfDate = $this->textFilter($this->defaultersAsOfDate);
+        $filters = $this->defaultersFilters();
+        $empty = [
+            ...self::EMPTY_DEFAULTERS,
+            'as_of_date' => $asOfDate,
+            'can_view_guardian_phone' => $actor->can('viewSensitive', Student::class),
+        ];
 
-        if (! $actor instanceof User || ! $year instanceof AcademicYear) {
-            return $this->emptyDefaulters($actor);
+        if (! $filters['year'] instanceof AcademicYear) {
+            return $empty;
         }
 
-        $schoolClass = $this->defaultersClassId !== '' && Str::isUlid($this->defaultersClassId)
-            ? SchoolClass::query()->find($this->defaultersClassId)
-            : null;
-        $section = $this->defaultersSectionId !== '' && Str::isUlid($this->defaultersSectionId)
-            ? Section::query()->find($this->defaultersSectionId)
-            : null;
-        $installment = $this->defaultersInstallmentId !== '' && Str::isUlid($this->defaultersInstallmentId)
-            ? FeeInstallment::query()->find($this->defaultersInstallmentId)
-            : null;
-
         try {
-            return app(GetDefaultersReport::class)->handle(
+            return [...app(GetDefaultersReport::class)->handle(
                 actor: $actor,
-                academicYear: $year,
-                asOfDate: $this->defaultersAsOfDate,
-                schoolClass: $schoolClass,
-                section: $section,
-                installment: $installment,
+                academicYear: $filters['year'],
+                asOfDate: $asOfDate,
+                schoolClass: $filters['class'],
+                section: $filters['section'],
+                installment: $filters['installment'],
                 perPage: GetDefaultersReport::DEFAULT_PER_PAGE,
                 page: $this->getPage('defaultersPage'),
-            );
+            ), 'errors' => []];
         } catch (ValidationException $exception) {
-            foreach ($exception->errors() as $key => $messages) {
-                $targetKey = match ($key) {
-                    'as_of_date' => 'defaultersAsOfDate',
-                    'section_id' => 'defaultersSectionId',
-                    'fee_installment_id' => 'defaultersInstallmentId',
-                    default => $key,
-                };
-
-                foreach ($messages as $message) {
-                    $this->addError($targetKey, $message);
-                }
-            }
-
-            return $this->emptyDefaulters($actor);
+            return [...$empty, 'errors' => $this->firstErrors($exception, [
+                'as_of_date' => 'defaultersAsOfDate',
+                'section_id' => 'defaultersSectionId',
+                'fee_installment_id' => 'defaultersInstallmentId',
+            ], 'defaultersAsOfDate')];
         }
     }
 
@@ -511,28 +507,13 @@ class Reports extends Component
     #[Computed]
     public function classSummaryReport(): array
     {
-        $actor = auth()->user();
-        $year = $this->summaryYearId !== '' && Str::isUlid($this->summaryYearId)
-            ? AcademicYear::query()->find($this->summaryYearId)
-            : null;
+        $year = $this->findYear($this->summaryYearId);
 
-        if (! $actor instanceof User || ! $year instanceof AcademicYear) {
-            return [
-                'academic_year_name' => '',
-                'rows' => [],
-                'totals' => [
-                    'students_count' => 0,
-                    'demanded_paise' => 0,
-                    'concession_paise' => 0,
-                    'net_demanded_paise' => 0,
-                    'collected_paise' => 0,
-                    'outstanding_paise' => 0,
-                    'collection_percentage' => null,
-                ],
-            ];
+        if (! $year instanceof AcademicYear) {
+            return self::EMPTY_CLASS_SUMMARY;
         }
 
-        return app(GetClassSummaryReport::class)->handle($actor, $year);
+        return app(GetClassSummaryReport::class)->handle($this->actor(), $year);
     }
 
     /**
@@ -544,43 +525,112 @@ class Reports extends Component
     }
 
     /**
-     * Return an empty fallback structure when Day Book validation fails in the UI.
-     *
-     * @return array<string, mixed>
+     * Resolve the signed-in user or abort.
      */
-    private function emptyDayBook(): array
+    private function actor(): User
     {
+        $actor = auth()->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        return $actor;
+    }
+
+    /**
+     * Read a text filter, treating anything that is not a string as empty.
+     */
+    private function textFilter(mixed $value): string
+    {
+        return is_string($value) ? trim($value) : '';
+    }
+
+    /**
+     * Read a ULID filter, or null when it is blank or malformed.
+     */
+    private function ulidFilter(mixed $value): ?string
+    {
+        $text = $this->textFilter($value);
+
+        return Str::isUlid($text) ? $text : null;
+    }
+
+    /**
+     * Return the ULID when it names one of the school's academic years, else null.
+     */
+    private function knownYearId(mixed $value): ?string
+    {
+        $yearId = $this->ulidFilter($value);
+
+        return $yearId !== null && $this->academicYears->contains('id', $yearId) ? $yearId : null;
+    }
+
+    /**
+     * Load the full academic year a filter names, or null when it is missing.
+     */
+    private function findYear(mixed $value): ?AcademicYear
+    {
+        $yearId = $this->ulidFilter($value);
+
+        return $yearId !== null ? AcademicYear::query()->find($yearId) : null;
+    }
+
+    /**
+     * Resolve the Defaulters filters to models, dropping any that no longer exist.
+     *
+     * @return array{year: AcademicYear|null, class: SchoolClass|null, section: Section|null, installment: FeeInstallment|null}
+     */
+    private function defaultersFilters(): array
+    {
+        $classId = $this->ulidFilter($this->defaultersClassId);
+        $sectionId = $this->ulidFilter($this->defaultersSectionId);
+        $installmentId = $this->ulidFilter($this->defaultersInstallmentId);
+
         return [
-            'start_date' => $this->dayBookStart,
-            'end_date' => $this->dayBookEnd,
-            'active_count' => 0,
-            'total_collected_paise' => 0,
-            'cancelled_count' => 0,
-            'cancelled_total_paise' => 0,
-            'by_mode' => [],
-            'by_collector' => [],
-            'active_receipts' => [],
-            'active_paginator' => null,
-            'cancelled_receipts' => [],
-            'cancelled_paginator' => null,
+            'year' => $this->findYear($this->defaultersYearId),
+            'class' => $classId !== null ? SchoolClass::query()->find($classId) : null,
+            'section' => $sectionId !== null ? Section::query()->find($sectionId) : null,
+            'installment' => $installmentId !== null ? FeeInstallment::query()->find($installmentId) : null,
         ];
     }
 
     /**
-     * Return an empty fallback structure when Defaulters validation or setup is incomplete.
+     * Map an action's validation errors to the first message per filter property.
      *
-     * @return array<string, mixed>
+     * @param  array<string, string>  $fieldMap
+     * @return array<string, string>
      */
-    private function emptyDefaulters(?User $actor): array
+    private function firstErrors(ValidationException $exception, array $fieldMap, string $fallbackField): array
     {
-        return [
-            'academic_year_name' => '',
-            'as_of_date' => $this->defaultersAsOfDate,
-            'can_view_guardian_phone' => $actor instanceof User && $actor->can('viewSensitive', Student::class),
-            'defaulters_count' => 0,
-            'total_outstanding_paise' => 0,
-            'rows' => [],
-            'paginator' => null,
-        ];
+        $errors = [];
+
+        foreach ($exception->errors() as $key => $messages) {
+            $field = $fieldMap[$key] ?? $fallbackField;
+            $errors[$field] ??= (string) ($messages[0] ?? '');
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Report a failed export with a toast.
+     */
+    private function exportFailed(ValidationException $exception, string $fallbackMessage): null
+    {
+        $firstMessage = collect($exception->errors())->flatten()->first();
+        Flux::toast(variant: 'danger', text: is_string($firstMessage) ? $firstMessage : $fallbackMessage);
+
+        return null;
+    }
+
+    /**
+     * Reset both Day Book paginators and drop the cached report.
+     */
+    private function resetDayBookPages(): void
+    {
+        $this->resetPage('activePage');
+        $this->resetPage('cancelledPage');
+        unset($this->dayBookReport);
     }
 }

@@ -20,22 +20,13 @@ class PrintFeeReceiptController extends Controller
 
     /**
      * Render the read-only printable A5 fee receipt without mutating print state.
+     *
+     * The route checks `viewAny` before this runs and passes the raw receipt ID, so the lookup's 404 only reaches
+     * staff who may view receipts at all.
      */
-    public function show(Request $request, School $school, FeeReceipt $receipt): View
+    public function show(Request $request, School $school, string $receipt): View
     {
-        $activeSchool = CurrentSchool::getOrFail();
-
-        if ($school->id !== $activeSchool->id || $receipt->school_id !== $activeSchool->id) {
-            abort(404);
-        }
-
-        $actor = $request->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        Gate::forUser($actor)->authorize('view', $receipt);
+        [$activeSchool, $actor, $receipt] = $this->resolveViewableReceipt($request, $school, $receipt);
 
         $printableReceipt = $receipt->load([
             'academicYear:id,name',
@@ -64,21 +55,9 @@ class PrintFeeReceiptController extends Controller
     /**
      * Atomically record a confirmed receipt print via CSRF-protected POST before opening browser print dialog.
      */
-    public function recordPrint(Request $request, School $school, FeeReceipt $receipt): JsonResponse
+    public function recordPrint(Request $request, School $school, string $receipt): JsonResponse
     {
-        $activeSchool = CurrentSchool::getOrFail();
-
-        if ($school->id !== $activeSchool->id || $receipt->school_id !== $activeSchool->id) {
-            abort(404);
-        }
-
-        $actor = $request->user();
-
-        if (! $actor instanceof User) {
-            abort(403);
-        }
-
-        Gate::forUser($actor)->authorize('view', $receipt);
+        [$activeSchool, $actor, $receipt] = $this->resolveViewableReceipt($request, $school, $receipt);
 
         /** @var array{print_count: int, was_already_printed: bool} $state */
         $state = DB::transaction(function () use ($actor, $activeSchool, $receipt): array {
@@ -106,5 +85,33 @@ class PrintFeeReceiptController extends Controller
         }, self::TRANSACTION_ATTEMPTS);
 
         return response()->json($state);
+    }
+
+    /**
+     * Resolve the active school, the signed-in actor, and a receipt of that school the actor may view.
+     *
+     * @return array{0: School, 1: User, 2: FeeReceipt}
+     */
+    private function resolveViewableReceipt(Request $request, School $school, string $receiptId): array
+    {
+        $activeSchool = CurrentSchool::getOrFail();
+
+        if ($school->id !== $activeSchool->id) {
+            abort(404);
+        }
+
+        $actor = $request->user();
+
+        if (! $actor instanceof User) {
+            abort(403);
+        }
+
+        $receipt = FeeReceipt::query()
+            ->where('school_id', $activeSchool->id)
+            ->findOrFail($receiptId);
+
+        Gate::forUser($actor)->authorize('view', $receipt);
+
+        return [$activeSchool, $actor, $receipt];
     }
 }

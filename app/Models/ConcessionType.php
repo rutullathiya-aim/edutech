@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\ConcessionKind;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\ScopedBySchool;
+use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Database\Factories\ConcessionTypeFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -142,5 +143,46 @@ class ConcessionType extends Model
     public function enrollmentConcessions(): HasMany
     {
         return $this->hasMany(EnrollmentConcession::class);
+    }
+
+    /**
+     * Format the concession value for display, as a percentage such as "12.5%" or a rupee amount.
+     */
+    public function formattedValue(): string
+    {
+        return $this->kind === ConcessionKind::Percent
+            ? self::basisPointsToPercentInput($this->value).'%'
+            : Money::format($this->value);
+    }
+
+    /**
+     * Format basis points (100 = 1%) as the shortest percentage input, such as "10" or "12.5".
+     */
+    public static function basisPointsToPercentInput(int $basisPoints): string
+    {
+        $whole = intdiv($basisPoints, 100);
+        $remainder = $basisPoints % 100;
+
+        if ($remainder === 0) {
+            return (string) $whole;
+        }
+
+        return $whole.'.'.rtrim(sprintf('%02d', $remainder), '0');
+    }
+
+    /**
+     * Build a deterministic optimistic-concurrency version token for this persisted concession type state.
+     */
+    public function versionToken(): string
+    {
+        return hash('sha256', json_encode([
+            (string) ($this->getKey() ?? ''),
+            $this->name,
+            $this->kind->value,
+            $this->value,
+            $this->fee_head_ids,
+            $this->is_active,
+            $this->updated_at?->format('U.u') ?? '',
+        ], JSON_THROW_ON_ERROR));
     }
 }

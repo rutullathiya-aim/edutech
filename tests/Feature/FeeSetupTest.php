@@ -10,7 +10,10 @@ use App\Enums\FeeChargeKind;
 use App\Enums\FeeHeadAppliesTo;
 use App\Enums\MembershipStatus;
 use App\Enums\SchoolRole;
-use App\Livewire\Fees\Setup as FeesSetup;
+use App\Livewire\Fees\Setup\FeeHeadFormModal;
+use App\Livewire\Fees\Setup\Index as FeesSetup;
+use App\Livewire\Fees\Setup\InstallmentFormModal;
+use App\Livewire\Fees\Setup\Structure;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\Enrollment;
@@ -53,8 +56,7 @@ function createFeeSetupMember(School $school, SchoolRole $role, MembershipStatus
 {
     $user = User::factory()->create();
 
-    Membership::factory()
-        ->state(['status' => $status])
+    ($status === MembershipStatus::Disabled ? Membership::factory()->disabled() : Membership::factory()->active())
         ->for($user)
         ->for($school)
         ->create();
@@ -156,8 +158,14 @@ test('SaveFeeHead, SetFeeHeadActive, and DeleteFeeHead enforce validation, usage
 
     // Identical re-save writes zero extra audit logs.
     $logCountBeforeNoOp = Activity::query()->count();
-    $saveHead->handle($adminA, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1, true, $tuition);
+    $saveHead->handle($adminA, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1, true, $tuition, $tuition->versionToken());
     expect(Activity::query()->count())->toBe($logCountBeforeNoOp);
+
+    // Updates without a version token, or with a stale one, are refused.
+    expect(fn () => $saveHead->handle($adminA, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1, true, $tuition))
+        ->toThrow(ValidationException::class)
+        ->and(fn () => $saveHead->handle($adminA, 'Tuition Fee', 'TUI', FeeHeadAppliesTo::All, false, 1, true, $tuition, 'stale-token'))
+        ->toThrow(ValidationException::class);
 
     // Unused head can be deleted cleanly.
     $tempHead = $saveHead->handle($adminA, 'Temp Fee', 'TMP', FeeHeadAppliesTo::NewAdmissions, true, 9);
@@ -472,16 +480,16 @@ test('Step 1 validations enforce unique head codes, strict instalment date forma
         'created_by' => $admin->id,
     ]);
 
-    expect(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-12', 5, 100_00, 1, $q1))
+    expect(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-12', 5, 100_00, 1, $q1, $q1->versionToken()))
         ->toThrow(ValidationException::class)
-        ->and(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-10', 5, 100_00, 2, $q1))
+        ->and(fn () => $saveInstallment->handle($admin, $year, 'Q1', '2026-04-10', 5, 100_00, 2, $q1, $q1->versionToken()))
         ->toThrow(ValidationException::class)
         ->and(fn () => app(DeleteFeeInstallment::class)->handle($admin, $q1))
         ->toThrow(ValidationException::class)
         ->and(fn () => app(DeleteFeeHead::class)->handle($admin, $tuition))
         ->toThrow(ValidationException::class);
 
-    $updatedQ1 = $saveInstallment->handle($admin, $year, 'Quarter 1', '2026-04-10', 10, 250_00, 1, $q1);
+    $updatedQ1 = $saveInstallment->handle($admin, $year, 'Quarter 1', '2026-04-10', 10, 250_00, 1, $q1, $q1->versionToken());
     expect($updatedQ1->name)->toBe('Quarter 1')
         ->and($updatedQ1->grace_days)->toBe(10)
         ->and($updatedQ1->late_fee_paise)->toBe(250_00);
@@ -555,47 +563,51 @@ test('Fees\Setup Livewire screen creates heads and instalments, validates grid i
     ]);
     $schoolClass = SchoolClass::factory()->for($school)->create(['name' => 'Class 5', 'sort_order' => 5]);
 
-    $component = Livewire::actingAs($admin)
+    Livewire::actingAs($admin)
         ->test(FeesSetup::class)
-        ->assertOk();
+        ->assertOk()
+        ->assertSet('activeTab', 'structure')
+        ->call('setTab', 'heads')
+        ->assertSet('activeTab', 'heads')
+        ->call('setTab', 'not-a-tab')
+        ->assertSet('activeTab', 'structure');
 
     // Add Tuition fee head via modal.
-    $component->call('setTab', 'heads')
-        ->call('openCreateHeadModal')
-        ->set('headName', 'Tuition Fee')
-        ->set('headCode', 'tui')
-        ->set('headAppliesTo', FeeHeadAppliesTo::All->value)
-        ->set('headSortOrder', 1)
-        ->call('saveHead')
-        ->assertHasNoErrors();
+    Livewire::actingAs($admin)
+        ->test(FeeHeadFormModal::class)
+        ->call('openCreateModal')
+        ->set('form.name', 'Tuition Fee')
+        ->set('form.code', 'tui')
+        ->set('form.applies_to', FeeHeadAppliesTo::All->value)
+        ->set('form.sort_order', '1')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched(FeeHeadFormModal::FEE_HEADS_CHANGED_EVENT);
 
     $head = FeeHead::query()->where('name', 'Tuition Fee')->firstOrFail();
 
-    // Add Q1 and Q2 instalments via modal (with ₹250 late fee).
-    $component->call('setTab', 'installments')
-        ->call('openCreateInstallmentModal')
-        ->set('installmentName', 'Q1 Apr–Jun')
-        ->set('installmentDueDate', '2026-04-10')
-        ->set('installmentGraceDays', 5)
-        ->set('installmentLateFee', '250.50')
-        ->set('installmentSortOrder', 1)
-        ->call('saveInstallment')
-        ->assertHasNoErrors();
-
-    $component->call('openCreateInstallmentModal')
-        ->set('installmentName', 'Q2 Jul–Sep')
-        ->set('installmentDueDate', '2026-07-10')
-        ->set('installmentGraceDays', 5)
-        ->set('installmentLateFee', '250.50')
-        ->set('installmentSortOrder', 2)
-        ->call('saveInstallment')
-        ->assertHasNoErrors();
+    // Add Q1 and Q2 instalments via modal (with ₹250.50 late fee).
+    foreach ([['Q1 Apr–Jun', '2026-04-10', '1'], ['Q2 Jul–Sep', '2026-07-10', '2']] as [$name, $dueDate, $sortOrder]) {
+        Livewire::actingAs($admin)
+            ->test(InstallmentFormModal::class)
+            ->call('openCreateModal', $year->id)
+            ->set('form.name', $name)
+            ->set('form.due_date', $dueDate)
+            ->set('form.grace_days', '5')
+            ->set('form.late_fee', '250.50')
+            ->set('form.sort_order', $sortOrder)
+            ->call('save')
+            ->assertHasNoErrors();
+    }
 
     $q1 = FeeInstallment::query()->where('name', 'Q1 Apr–Jun')->firstOrFail();
     $q2 = FeeInstallment::query()->where('name', 'Q2 Jul–Sep')->firstOrFail();
 
     // Reject bad decimal precision in structure grid cell.
-    $component->call('setTab', 'structure')
+    $component = Livewire::actingAs($admin)
+        ->test(Structure::class)
+        ->assertSet('academic_year_id', $year->id)
+        ->assertSet('class_id', $schoolClass->id)
         ->set("gridInputs.{$head->id}.{$q1->id}", '12.555')
         ->call('saveStructure')
         ->assertHasErrors(["gridInputs.{$head->id}.{$q1->id}"]);
@@ -624,9 +636,97 @@ test('Fees\Setup Livewire screen creates heads and instalments, validates grid i
         'ends_on' => '2026-03-31',
     ]);
 
-    $component->set('selectedAcademicYearId', $closedYear->id)
+    $component->set('academic_year_id', $closedYear->id)
         ->assertSee('data-test="closed-year-notice"', false)
         ->assertDontSee('data-test="save-fee-structure-button"', false);
+
+    // Tampered year and class filters fall back to the defaults instead of erroring.
+    $component->set('academic_year_id', ['not', 'a', 'string'])
+        ->assertSet('academic_year_id', $year->id)
+        ->set('class_id', '01ARZ3NDEKTSV4RRFFQ69G5FAV')
+        ->assertSet('class_id', $schoolClass->id);
+});
+
+test('fee setup modals refresh instead of overwriting a record changed in another session', function () {
+    $school = School::factory()->active()->create();
+    $admin = createFeeSetupMember($school, SchoolRole::Admin);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    $year = AcademicYear::factory()->for($school)->current()->create([
+        'name' => '2026-27',
+        'starts_on' => '2026-04-01',
+        'ends_on' => '2027-03-31',
+    ]);
+    $schoolClass = SchoolClass::factory()->for($school)->create(['name' => 'Class 5', 'sort_order' => 5]);
+    $head = FeeHead::factory()->for($school)->create(['name' => 'Tuition Fee', 'code' => 'TUI', 'sort_order' => 1]);
+    $installment = FeeInstallment::factory()->for($school)->for($year)->create([
+        'name' => 'Q1',
+        'due_date' => '2026-04-10',
+        'sort_order' => 1,
+    ]);
+
+    // Fee head edited elsewhere after the modal opened: the save is refused and the tab refreshes.
+    $headModal = Livewire::actingAs($admin)
+        ->test(FeeHeadFormModal::class)
+        ->call('openEditModal', $head->id)
+        ->set('form.name', 'Tuition (mine)');
+
+    $this->travel(1)->seconds();
+    $head->update(['name' => 'Tuition (theirs)']);
+
+    $headModal->call('save')
+        ->assertHasErrors(['form.fee_head'])
+        ->assertDispatched(FeeHeadFormModal::FEE_HEADS_CHANGED_EVENT);
+
+    expect($head->fresh()->name)->toBe('Tuition (theirs)');
+
+    // Instalment deleted elsewhere after the modal opened: the modal closes with a toast instead of a 404.
+    $installmentModal = Livewire::actingAs($admin)
+        ->test(InstallmentFormModal::class)
+        ->call('openEditModal', $installment->id)
+        ->set('form.name', 'Quarter 1');
+
+    $installment->delete();
+
+    $installmentModal->call('save')
+        ->assertSet('showFormModal', false)
+        ->assertDispatched(InstallmentFormModal::INSTALLMENTS_CHANGED_EVENT)
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'This instalment no longer exists.');
+
+    // Structure grid changed elsewhere after it was loaded: the save is refused and the grid reloads.
+    $secondInstallment = FeeInstallment::factory()->for($school)->for($year)->create([
+        'name' => 'Q2',
+        'due_date' => '2026-07-10',
+        'sort_order' => 2,
+    ]);
+
+    $grid = Livewire::actingAs($admin)
+        ->test(Structure::class)
+        ->set("gridInputs.{$head->id}.{$secondInstallment->id}", '500');
+
+    app(SaveFeeStructure::class)->handle($admin, $year, $schoolClass, [
+        ['fee_head_id' => $head->id, 'fee_installment_id' => $secondInstallment->id, 'amount_paise' => 900_00],
+    ]);
+
+    $grid->call('saveStructure')
+        ->assertSet("gridInputs.{$head->id}.{$secondInstallment->id}", '900')
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'This fee structure was changed in another session. Review the latest amounts and save again.');
+
+    expect(FeeStructureLine::query()->where('fee_installment_id', $secondInstallment->id)->value('amount_paise'))->toBe(900_00);
+});
+
+test('fee setup modals return 403 before resolving IDs for staff without fees.manage', function () {
+    $school = School::factory()->active()->create();
+    $accountant = createFeeSetupMember($school, SchoolRole::Accountant);
+
+    CurrentSchool::set($school);
+    setPermissionsTeamId($school->id);
+
+    Livewire::actingAs($accountant)
+        ->test(FeeHeadFormModal::class)
+        ->assertForbidden();
 });
 
 test('SaveFeeInstallment rejects nonexistent calendar overflow dates', function () {

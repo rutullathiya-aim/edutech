@@ -23,6 +23,8 @@ class SaveFeeInstallment
 
     /**
      * Create or update a billing instalment ensuring open year, within-year due date, and strictly increasing dates by sort_order.
+     *
+     * Updates require the `expectedVersion` token read when the edit started, so concurrent edits are never silently overwritten.
      */
     public function handle(
         User $actor,
@@ -33,6 +35,7 @@ class SaveFeeInstallment
         int $lateFeePaise,
         int $sortOrder,
         ?FeeInstallment $existing = null,
+        ?string $expectedVersion = null,
     ): FeeInstallment {
         $school = CurrentSchool::getOrFail();
 
@@ -109,6 +112,7 @@ class SaveFeeInstallment
             $sortOrder,
             $existing,
             $ability,
+            $expectedVersion,
         ): FeeInstallment {
             $lockedYear = AcademicYear::query()
                 ->where('school_id', $school->id)
@@ -136,6 +140,15 @@ class SaveFeeInstallment
                 throw ValidationException::withMessages([
                     'academic_year_id' => __('Cannot modify instalments in a closed academic year.'),
                 ]);
+            }
+
+            if ($lockedInstallment instanceof FeeInstallment) {
+                $this->ensureExpectedVersion(
+                    $lockedInstallment->versionToken(),
+                    $expectedVersion,
+                    'fee_installment',
+                    __('This instalment was updated in another session. Reopen the modal and try again.'),
+                );
             }
 
             if ($lockedInstallment instanceof FeeInstallment) {

@@ -25,6 +25,8 @@ class SaveFeeStructure
     /**
      * Replace a class's fee structure grid for an open academic year atomically, storing only positive amounts.
      *
+     * When `expectedVersion` is given (the setup screen always sends it), the save is refused if the grid changed since it was read.
+     *
      * @param  list<array{fee_head_id: string, fee_installment_id: string, amount_paise: int}>  $lines
      */
     public function handle(
@@ -32,6 +34,7 @@ class SaveFeeStructure
         AcademicYear $academicYear,
         SchoolClass $schoolClass,
         array $lines,
+        ?string $expectedVersion = null,
     ): SaveFeeStructureResult {
         $school = CurrentSchool::getOrFail();
 
@@ -86,7 +89,7 @@ class SaveFeeStructure
             ];
         }
 
-        return DB::transaction(function () use ($actor, $school, $academicYear, $schoolClass, $submittedMap): SaveFeeStructureResult {
+        return DB::transaction(function () use ($actor, $school, $academicYear, $schoolClass, $submittedMap, $expectedVersion): SaveFeeStructureResult {
             $lockedYear = AcademicYear::query()
                 ->where('school_id', $school->id)
                 ->whereKey($academicYear->id)
@@ -138,6 +141,15 @@ class SaveFeeStructure
                 ->where('class_id', $lockedClass->id)
                 ->lockForUpdate()
                 ->get();
+
+            if ($expectedVersion !== null) {
+                $this->ensureExpectedVersion(
+                    FeeStructureLine::gridVersionToken($existingLines),
+                    $expectedVersion,
+                    'fee_structure',
+                    __('This fee structure was changed in another session. Review the latest amounts and save again.'),
+                );
+            }
 
             /** @var array<string, FeeStructureLine> $existingByKey */
             $existingByKey = [];

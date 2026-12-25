@@ -6,6 +6,7 @@ use App\Models\Membership;
 use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Shared post-lock actor verification and locking discipline for fee transactions.
@@ -41,5 +42,25 @@ trait AuthorizesLockedFeeActions
         $actor->unsetRelation('roles')->unsetRelation('permissions');
 
         Gate::forUser($actor)->authorize($ability, $arguments);
+    }
+
+    /**
+     * Refuse the write when the version token read at edit time no longer matches the locked record.
+     *
+     * @throws ValidationException
+     */
+    protected function ensureExpectedVersion(string $currentVersion, mixed $expectedVersion, string $errorKey, string $staleMessage): void
+    {
+        if (! is_string($expectedVersion) || $expectedVersion === '') {
+            throw ValidationException::withMessages([
+                $errorKey => __('A valid version token is required to save this change.'),
+            ]);
+        }
+
+        if (! hash_equals($currentVersion, $expectedVersion)) {
+            throw ValidationException::withMessages([
+                $errorKey => $staleMessage,
+            ]);
+        }
     }
 }

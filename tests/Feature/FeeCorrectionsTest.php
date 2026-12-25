@@ -19,9 +19,13 @@ use App\Enums\PaymentMode;
 use App\Enums\SchoolPermission;
 use App\Enums\SchoolRole;
 use App\Enums\StudentStatus;
+use App\Livewire\Fees\CancelReceiptModal;
 use App\Livewire\Fees\Collect as FeesCollect;
-use App\Livewire\Fees\Setup as FeesSetup;
+use App\Livewire\Fees\Setup\ApplyLateFeesModal;
+use App\Livewire\Fees\Setup\Receipts as FeeReceiptSettings;
 use App\Livewire\Students\Edit as StudentEdit;
+use App\Livewire\Students\Fees\CancelChargeModal;
+use App\Livewire\Students\Fees\ManualChargeModal;
 use App\Livewire\Students\Show\Fees as StudentShowFees;
 use App\Livewire\Students\Show\Index as StudentShow;
 use App\Models\AcademicYear;
@@ -68,8 +72,7 @@ function createFeeCorrectionsMember(School $school, SchoolRole $role, Membership
 {
     $user = User::factory()->create();
 
-    Membership::factory()
-        ->state(['status' => $status])
+    ($status === MembershipStatus::Disabled ? Membership::factory()->disabled() : Membership::factory()->active())
         ->for($user)
         ->for($school)
         ->create();
@@ -555,22 +558,23 @@ test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, 
 
     // 1) Fees\Setup: update receipt prefix and apply overdue Q1 late fee from the modal.
     Livewire::actingAs($admin)
-        ->test(FeesSetup::class)
-        ->set('receiptPrefixInput', 'gps')
-        ->call('saveReceiptPrefix')
+        ->test(FeeReceiptSettings::class)
+        ->set('receipt_prefix', 'gps')
+        ->call('save')
         ->assertHasNoErrors();
 
     expect($school->fresh()->receiptPrefix())->toBe('GPS');
 
     Livewire::actingAs($admin)
-        ->test(FeesSetup::class)
-        ->set('activeTab', 'installments')
-        ->call('openLateFeeModal', $q1->id)
-        ->set('lateFeeHeadId', $lateHead->id)
-        ->set('lateFeeAsOfDate', '2026-07-20')
+        ->test(ApplyLateFeesModal::class)
+        ->call('openModal', $year->id)
+        ->set('feeHeadId', $lateHead->id)
+        ->set('installmentId', $q1->id)
+        ->set('asOfDate', '2026-07-20')
         ->assertSee('₹500.00')
-        ->call('confirmApplyLateFees')
-        ->assertHasNoErrors();
+        ->call('confirm')
+        ->assertHasNoErrors()
+        ->assertSet('showModal', false);
 
     expect(FeeCharge::query()->where('kind', FeeChargeKind::LateFee)->count())->toBe(1);
 
@@ -585,17 +589,31 @@ test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, 
     );
     expect($receipt->receipt_number_formatted)->toBe('GPS/2026-27/0001');
 
-    Livewire::actingAs($admin)
+    $collect = Livewire::actingAs($admin)
         ->test(FeesCollect::class, ['enrollmentQueryId' => $enrollment->id])
-        ->assertSee('GPS/2026-27/0001')
-        ->call('openCancelReceiptModal', $receipt->id)
-        ->set('cancelReceiptReason', 'Wrong cash denomination recorded')
-        ->call('confirmCancelReceipt')
+        ->assertSee('GPS/2026-27/0001');
+
+    Livewire::actingAs($admin)
+        ->test(CancelReceiptModal::class)
+        ->call('openModal', $receipt->id)
+        ->set('reason', 'Wrong cash denomination recorded')
+        ->call('confirm')
         ->assertHasNoErrors()
+        ->assertSet('showModal', false)
+        ->assertDispatched(CancelReceiptModal::RECEIPT_CANCELLED_EVENT);
+
+    $collect->dispatch(CancelReceiptModal::RECEIPT_CANCELLED_EVENT)
         ->assertSee('Cancelled')
         ->assertSee('Wrong cash denomination recorded');
 
     expect($receipt->fresh()->isCancelled())->toBeTrue();
+
+    // Cancelling the same receipt again from a stale screen closes the modal with a toast instead of failing.
+    Livewire::actingAs($admin)
+        ->test(CancelReceiptModal::class)
+        ->call('openModal', $receipt->id)
+        ->assertSet('showModal', false)
+        ->assertDispatched('toast-show', fn (string $event, array $params): bool => ($params['slots']['text'] ?? null) === 'This receipt has already been cancelled.');
 
     // 3) Issue a second receipt, then cancel from Students\Show with bounce fee + add manual charge + cancel unpaid Q3 charge.
     $receipt2 = app(CollectFeePayment::class)->handle(
@@ -618,28 +636,47 @@ test('Step 4 Livewire UI covers receipt prefix, Apply late fees, manual charge, 
         ->assertSee('data-test="fee-ledger-groups"', false);
 
     Livewire::actingAs($admin)
+        ->test(ManualChargeModal::class, ['studentId' => $student->id])
+        ->call('openModal', $enrollment->id)
+        ->set('feeHeadId', $tuition->id)
+        ->set('amount', '250.00')
+        ->set('dueDate', '2026-07-28')
+        ->set('description', 'Science fair workbook')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched(StudentShowFees::LEDGER_CHANGED_EVENT);
+
+    Livewire::actingAs($admin)
+        ->test(CancelChargeModal::class, ['studentId' => $student->id])
+        ->call('openModal', $q3Charge->id)
+        ->set('reason', 'Term fee waived')
+        ->call('confirm')
+        ->assertHasNoErrors()
+        ->assertDispatched(StudentShowFees::LEDGER_CHANGED_EVENT);
+
+    Livewire::actingAs($admin)
+        ->test(CancelReceiptModal::class, ['studentId' => $student->id])
+        ->call('openModal', $receipt2->id)
+        ->set('reason', 'Cheque bounced on clearing')
+        ->set('addBounceCharge', true)
+        ->set('bounceFeeHeadId', $bounceHead->id)
+        ->set('bounceAmount', '300')
+        ->call('confirm')
+        ->assertHasNoErrors();
+
+    Livewire::actingAs($admin)
         ->test(StudentShowFees::class, ['student' => $student])
-        ->call('openManualChargeModal')
-        ->set('manualFeeHeadId', $tuition->id)
-        ->set('manualAmountInput', '250.00')
-        ->set('manualDueDate', '2026-07-28')
-        ->set('manualDescription', 'Science fair workbook')
-        ->call('saveManualCharge')
-        ->assertHasNoErrors()
         ->assertSee('Science fair workbook')
-        ->call('openCancelChargeModal', $q3Charge->id)
-        ->set('cancelChargeReason', 'Term fee waived')
-        ->call('confirmCancelCharge')
-        ->assertHasNoErrors()
         ->assertSee('Cancelled: Term fee waived')
-        ->call('openCancelReceiptModal', $receipt2->id)
-        ->set('cancelReceiptReason', 'Cheque bounced on clearing')
-        ->set('cancelReceiptAddBounce', true)
-        ->set('cancelReceiptBounceHeadId', $bounceHead->id)
-        ->set('cancelReceiptBounceAmountInput', '300')
-        ->call('confirmCancelReceipt')
-        ->assertHasNoErrors()
         ->assertSee('Bounce charge ('.$receipt2->receipt_number_formatted.')');
+
+    // A receipt of another student cannot be opened from this student's ledger.
+    $otherStudent = Student::factory()->for($school)->create(['admission_no' => 'ADM-999', 'admission_date' => '2025-04-01']);
+
+    Livewire::actingAs($admin)
+        ->test(CancelReceiptModal::class, ['studentId' => $otherStudent->id])
+        ->call('openModal', $receipt2->id)
+        ->assertNotFound();
 
     expect($q3Charge->fresh()->isCancelled())->toBeTrue()
         ->and($receipt2->fresh()->isCancelled())->toBeTrue();

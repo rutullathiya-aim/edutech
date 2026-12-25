@@ -95,4 +95,27 @@ class FeeStructureLine extends Model
     {
         return $this->belongsTo(FeeInstallment::class, 'fee_installment_id');
     }
+
+    /**
+     * Build an optimistic-concurrency version token for one class grid from its persisted lines.
+     *
+     * @param  iterable<FeeStructureLine>  $lines
+     */
+    public static function gridVersionToken(iterable $lines): string
+    {
+        $entries = [];
+
+        foreach ($lines as $line) {
+            $entries[] = [
+                $line->fee_head_id,
+                $line->fee_installment_id,
+                $line->amount_paise,
+                $line->updated_at?->format('U.u') ?? '',
+            ];
+        }
+
+        sort($entries);
+
+        return hash('sha256', json_encode($entries, JSON_THROW_ON_ERROR));
+    }
 }

@@ -61,8 +61,7 @@ function createFeeReportsMember(School $school, SchoolRole $role, string $name =
 {
     $user = User::factory()->create(['name' => $name]);
 
-    Membership::factory()
-        ->state(['status' => $status])
+    ($status === MembershipStatus::Disabled ? Membership::factory()->disabled() : Membership::factory()->active())
         ->for($user)
         ->for($school)
         ->create();
@@ -584,4 +583,40 @@ test('Dashboard displays fee tiles to fee viewers, reports route enforces RBAC a
     setPermissionsTeamId($otherSchool->id);
     expect(fn () => app(GetDefaultersReport::class)->handle($otherAdmin, $year, '2026-07-20'))->toThrow(ModelNotFoundException::class)
         ->and(fn () => app(GetClassSummaryReport::class)->handle($otherAdmin, $year))->toThrow(ModelNotFoundException::class);
+});
+
+test('fee reports normalize tampered filters and show range errors without touching the error bag', function () {
+    CarbonImmutable::setTestNow('2026-07-20 10:00:00');
+    $fx = createFeeReportsFixture();
+    ['admin' => $admin, 'year' => $year] = $fx;
+
+    $component = Livewire::withQueryParams([
+        'tab' => 'not-a-tab',
+        'dayBookStart' => ['2026-07-01'],
+        'defaultersYearId' => '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        'defaultersClassId' => 'not-a-ulid',
+    ])
+        ->actingAs($admin)
+        ->test(FeesReports::class)
+        ->assertOk()
+        ->assertSet('activeTab', 'day-book')
+        ->assertSet('dayBookStart', '2026-07-20')
+        ->assertSet('defaultersYearId', $year->id)
+        ->assertSet('defaultersClassId', '');
+
+    // The tab is locked: it only changes through setTab, which rejects unknown values.
+    $component->call('setTab', ['defaulters'])
+        ->assertSet('activeTab', 'day-book')
+        ->call('setTab', 'class-summary')
+        ->assertSet('activeTab', 'class-summary');
+
+    $component->call('setTab', 'day-book')
+        ->set('dayBookStart', '2026-07-20')
+        ->set('dayBookEnd', '2026-07-01')
+        ->assertHasNoErrors();
+
+    $dayBookErrors = $component->get('dayBookReport')['errors'];
+
+    expect($dayBookErrors)->not->toBe([]);
+    $component->assertSee(array_values($dayBookErrors)[0]);
 });

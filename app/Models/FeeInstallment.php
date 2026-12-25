@@ -134,4 +134,21 @@ class FeeInstallment extends Model
     {
         return $this->hasMany(FeeCharge::class);
     }
+
+    /**
+     * Build a deterministic optimistic-concurrency version token for this persisted instalment state.
+     */
+    public function versionToken(): string
+    {
+        return hash('sha256', json_encode([
+            (string) ($this->getKey() ?? ''),
+            $this->academic_year_id,
+            $this->name,
+            $this->due_date->toDateString(),
+            $this->grace_days,
+            $this->late_fee_paise,
+            $this->sort_order,
+            $this->updated_at?->format('U.u') ?? '',
+        ], JSON_THROW_ON_ERROR));
+    }
 }
