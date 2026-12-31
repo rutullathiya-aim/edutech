@@ -1,0 +1,116 @@
+name: deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Build frontend assets
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package release
+        run: |
+          tar -czf /tmp/release.tar.gz \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.agents' \
+            --exclude='.claude' \
+            --exclude='.vscode' \
+            --exclude='node_modules' \
+            --exclude='vendor' \
+            --exclude='storage' \
+            --exclude='bootstrap/cache/*' \
+            --exclude='public/hot' \
+            --exclude='public/fonts-manifest.dev.json' \
+            --exclude='public/storage' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='database/seeders/DemoSeeder.php' \
+            --exclude='database/seeders/avatars' \
+            --exclude='ssh.txt' \
+            --exclude='tests' \
+            --exclude='docs' \
+            --exclude='AGENTS.md' \
+            --exclude='CLAUDE.md' \
+            --exclude='boost.json' \
+            --exclude='.mcp.json' \
+            .
+
+      - name: Configure SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for var in DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_SSH_KEY; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required GitHub secret: $var"
+              exit 1
+            fi
+          done
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$DEPLOY_PORT" "$DEPLOY_HOST" > ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload and deploy to SiteGround
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" -o BatchMode=yes \
+            /tmp/release.tar.gz "${DEPLOY_USER}@${DEPLOY_HOST}:~/release.tar.gz"
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" -o BatchMode=yes \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s <<'EOF'
+          set -euo pipefail
+          APP_DIR="$HOME/edutech"
+          mkdir -p "$APP_DIR/bootstrap/cache"
+          tar -xzf "$HOME/release.tar.gz" -C "$APP_DIR"
+          rm -f "$HOME/release.tar.gz" "$APP_DIR/public/hot" "$APP_DIR/public/fonts-manifest.dev.json"
+          cd "$APP_DIR"
+          php "$HOME/bin/composer.phar" install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+          php artisan migrate --force --no-interaction
+          php artisan db:seed --class=RoleSeeder --force --no-interaction
+          php artisan db:seed --class=PermissionSeeder --force --no-interaction
+          php artisan optimize:clear --no-interaction
+          php artisan optimize --no-interaction
+          EOF
+          rm -f ~/.ssh/deploy_key /tmp/release.tar.gz
